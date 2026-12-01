@@ -1,5 +1,5 @@
 ---
-description: Jira for a plan — read the Epic, run the human-gated Q&A loop, sync one Story per phase or per milestone, move issues through the workflow, set up a Jira dev dashboard
+description: Jira for a plan — read the Epic, run the human-gated Q&A loop, sync Stories by plan, milestone or phase, move issues through the workflow, set up a Jira dev dashboard
 argument-hint: <check | read KEY | qa-draft | qa-post | qa-pull | qa-status | sync-stories | transition | transition-milestone | dashboard-setup> [args]
 stage: plan
 ---
@@ -25,10 +25,21 @@ The request is **$ARGUMENTS**. With no argument, run `check`, then ask which ste
   `jira_story_type: Task`) in its frontmatter; `--issue-type <type>` beats both for one run.
 - **Granularity:** one Story per phase by default. A plan that would flood Jira with 10 to 15 tiny tickets sets
   `jira_granularity: milestone` (or a run passes `--granularity milestone`, the alias `--by-milestone`): then one
-  Story stands for each deliverable milestone of the plan's `## Tracker` (its `Milestone` column).
+  Story stands for each deliverable milestone of the plan's `## Tracker` (its `Milestone` column). For low-noise
+  tracking of an entire feature as one Story, set `jira_granularity: plan` (or pass `--granularity plan`, the alias
+  `--by-plan`): one Story stands for the whole plan, labelled `caddis-<plan>-plan`, with a human-readable summary
+  (`jira_summary:` in frontmatter, or the `# H1` heading stripped of `— Implementation Plan` and trailing short codes)
+  and a plain-English Goal, Decisions and Delivery checklist.
 - **Component is optional.** Many Jira projects have no components. It is sent only when `--component <name>`
-  (repeat it, or use commas) or `jira_component:` (a name or a list) names one. When it is unset, `components` is
+  (repeat it, or use commas) or `jira_component:` (a name or a list) names one. Names are matched case-insensitively
+  against the project's components and sent using Jira's canonical component name. When it is unset, `components` is
   left out of every request, never sent empty. `--component none` unsets the plan's value for one run.
+- **Affects Version/s is optional (unless required on the create screen).** Pass `--affects-version <name>` (repeat
+  it, or use commas) or set `jira_affects_version:` (a name or list) in plan frontmatter. Names are matched
+  case-insensitively against the create screen's allowed versions (or project versions) and sent as Jira's canonical
+  name (`versions`). On update, missing versions are added without removing user-set versions. When unset, `versions`
+  is omitted — unless Jira marks `versions` required on the create screen, in which case `--dry-run` fails loudly with
+  the allowed versions. `--affects-version none` unsets the plan's value for one run.
 - **Nothing private goes to Jira.** No personal data, secrets, host names, internal URLs, file paths, SQL or table
   names in a question or a Story. The leak lint blocks them; reword the text, never bypass the lint.
 - **A person approves every Q&A post.** `qa-post --approve` is a human step. It is refused whenever
@@ -63,6 +74,20 @@ The request is **$ARGUMENTS**. With no argument, run `check`, then ask which ste
    Exit gate as Acceptance Criteria when the field is on the create screen, Story Points from the phase risk, the
    Epic link, and the label `caddis-<plan>-p<n>`. It writes `**Jira Story:** <KEY>` under each new phase heading.
    A re-run updates; it never duplicates.
+   - **By plan (recommended for feature-level tracking).** `sync-stories --plan <path> --by-plan --dry-run` (or
+     `--granularity plan`, or `jira_granularity: plan` in frontmatter) creates or updates one Story for the whole plan,
+     labelled `caddis-<plan>-plan` with marker `caddis:<plan>#PLAN`:
+     - **Readable summary:** uses `jira_summary:` from plan frontmatter directly (no `[<plan> ...]` prefix). If unset,
+       derives the title from the plan's `# H1` heading by stripping trailing `— Implementation Plan` / `- Implementation
+       Plan` and trailing parenthetical short codes such as `(CV2, CV2C)`, falling back to the title-cased slug.
+     - **Clean body & Acceptance Criteria:** pulls plain-English prose from `## Goal` (stripping code fences, Markdown
+       tables and inline backticks; leak lint still runs and blocks genuine leaks), includes a Decisions bullet block
+       when the plan has `## Confirmed decisions` / `## Decisions for Jira` / `## Owner answers recorded`, and builds a
+       concise Delivery checklist from Tracker milestones (or phases when there is no `Milestone` column) with `done` /
+       `in progress` / `todo` status — never copying raw shell exit-gate commands into Jira.
+     - **Key stamping & Story Points:** stamps `jira_story: <KEY>` in plan frontmatter on create (matching by both key
+       and label on re-runs), and sets Story Points from the highest-risk phase. `caddis_gate.py gate2` checks this
+       frontmatter key offline and the single Story online.
    - **By milestone.** `sync-stories --plan <path> --by-milestone --dry-run` (or `jira_granularity: milestone`) groups
      the phases by their Tracker `Milestone` cell and plans one row per milestone: summary
      `[<plan> milestone <ID>] <title>`, the milestone's phases and their exit gates in the description, Story Points
@@ -71,17 +96,20 @@ The request is **$ARGUMENTS**. With no argument, run `check`, then ask which ste
      and one plan-level Story when only the frontmatter asks. Each phase of a milestone gets the same
      `**Jira Story:** <KEY>` line, so one Story can be linked from many phases and PRs. It never deletes a Story.
      `caddis_gate.py gate2` reads `jira_granularity:` and `jira_component:` from the plan only (not the command line):
-     set `jira_granularity: milestone` in the plan, or the gate expects one Story per phase.
-   - **With a component.** `sync-stories --plan <path> --by-milestone --component Billing` checks the name against the
-     project's components (a name Jira does not know is exit 4), sets `components` on a new Story and adds a missing
-     component to an existing one. It never removes a component a person set.
+     set `jira_granularity: milestone` (or `jira_granularity: plan`) in the plan, or the gate expects one Story per
+     phase.
+   - **With a component.** `sync-stories --plan <path> --by-milestone --component Billing` checks the name
+     case-insensitively against the project's components, emits Jira's canonical component name (a name Jira does not
+     know is exit 4), sets `components` on a new Story and adds a missing component to an existing one. It never
+     removes a component a person set.
 5. **Move an issue.** `transition <KEY> --to "<status>" --dry-run` names the transition; without `--dry-run` it moves
    the issue. Add `--fix-version <version>` to set the release version too. Re-running it is a no-op.
-   When a milestone is delivered, move its single Story:
+   When a milestone or plan is delivered, move its single Story:
    `transition-milestone --plan <path> --milestone <ID> --to "<status>" --fix-version <version> --dry-run`
    finds the Story by its label `caddis-<plan>-m-<milestone>` under the plan's Epic (else by the key stamped on its
-   phases), sets the fix version and moves it. Without `--dry-run` it writes; `NOT SYNCED` (exit 1) means run
-   `sync-stories --by-milestone` first.
+   phases), sets the fix version and moves it. Pass `--milestone plan` for a `jira_granularity: plan` Story (matches
+   `caddis-<plan>-plan` or frontmatter `jira_story:`). Without `--dry-run` it writes; `NOT SYNCED` (exit 1) means run
+   `sync-stories --by-milestone` (or `--by-plan`) first.
 6. **Set up a dev dashboard.** `dashboard-setup` builds four saved JQL filters and a dev dashboard for any scope. It
    needs at least one selector, and they combine with AND: `--project <KEY>`, `--component <NAME>` (optional, repeat
    or use commas), `--epics <K1,K2>` (the issues under those Epics: `"Epic Link" in (...)` on Data Center,

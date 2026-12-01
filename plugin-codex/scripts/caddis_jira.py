@@ -15,11 +15,15 @@ ledger `.caddis/qa/<KEY>.yaml` (JSON, which is valid YAML: ids Q1.. never reused
 PARKED, at most 7 OPEN per round). `qa-post --epic <KEY> --round <N>` previews the comment and prints its sha256;
 `--approve <8 or 64 hex>` posts it only when the hash matches the text now and the leak lint is clean. qa-post is
 refused whenever CADDIS_HEADLESS is set. `qa-pull` reads replies (GET only); `qa-status --gate` exits 1 while a
-blocking question is OPEN. `sync-stories --plan <p> [--issue-type T] [--granularity phase|milestone] [--component C]
+blocking question is OPEN. `sync-stories --plan <p> [--issue-type T] [--granularity phase|milestone|plan] [--component C] [--affects-version V]
 [--dry-run]` makes one Story per plan phase, idempotent by the label `caddis-<plan>-p<n>`, and never deletes. With
 `--granularity milestone` (or `--by-milestone`, or `jira_granularity: milestone` in the plan) it makes one Story per
-deliverable milestone of the plan's Tracker, labelled `caddis-<plan>-m-<milestone>`. A component is optional: it is
-sent only when `--component` or `jira_component:` names one, and `components` is absent from the request otherwise.
+deliverable milestone of the plan's Tracker, labelled `caddis-<plan>-m-<milestone>`. With `--granularity plan` (or
+`--by-plan`, or `jira_granularity: plan` in the plan) it makes one Story for the whole plan, labelled
+`caddis-<plan>-plan`, with a human-readable summary (`jira_summary:` or the plan's `# H1`) and a plain-English
+Goal, Decisions and Delivery checklist. A component or affects version is optional: each is sent only when
+`--component` / `jira_component:` or `--affects-version` / `jira_affects_version:` names one, matched
+case-insensitively to Jira's canonical name, and omitted from the request otherwise.
 `transition <KEY> --to <status>` moves an issue; `transition-milestone --plan <p> --milestone <ID> --to <status>
 [--fix-version <tag>]` moves the Story of one milestone.
 `dashboard-setup` (Phase 2b) builds four saved JQL filters and a dev dashboard for any scope (project, component,
@@ -73,6 +77,7 @@ except ModuleNotFoundError as exc:
     import caddis_exit
 
 import caddis_redact
+import caddis_status
 from caddis_frontmatter import split_document
 from oss_model import _parse_keys_file
 
@@ -500,11 +505,11 @@ class JiraAdapter:
         return [{"id": str(t.get("id") or ""), "name": t.get("name"), "subtask": bool(t.get("subtask"))}
                 for t in values]
 
-    def create_screen_fields(self, project: str, type_id: str) -> set[str] | None:
-        """The field ids on the create screen of one issue type, or None when Jira cannot say (old server)."""
+    def create_screen_meta(self, project: str, type_id: str) -> dict[str, dict] | None:
+        """The create-screen field metadata by field id, or None when Jira cannot say (old server)."""
         if not _PROJECT_KEY.fullmatch(project or "") or not re.fullmatch(r"\d+", type_id or ""):
             return None
-        found: set[str] = set()
+        found: dict[str, dict] = {}
         start = 0
         for _ in range(10):
             try:
@@ -515,12 +520,21 @@ class JiraAdapter:
                     return None
                 raise
             values = data.get("values") or data.get("fields") or []
-            found |= {str(v.get("fieldId") or v.get("key") or "") for v in values if isinstance(v, dict)}
+            for v in values:
+                if isinstance(v, dict):
+                    fid = str(v.get("fieldId") or v.get("key") or "")
+                    if fid:
+                        found[fid] = v
             start += len(values)
             total = data.get("total")
             if not values or data.get("isLast") is True or not isinstance(total, int) or start >= total:
                 break
-        return found - {""}
+        return found
+
+    def create_screen_fields(self, project: str, type_id: str) -> set[str] | None:
+        """The field ids on the create screen of one issue type, or None when Jira cannot say (old server)."""
+        meta = self.create_screen_meta(project, type_id)
+        return set(meta) if meta is not None else None
 
     def project_components(self, project: str) -> list[str] | None:
         """The component names of a project (an empty list when it has none), or None when Jira cannot say."""
@@ -535,6 +549,20 @@ class JiraAdapter:
         if not isinstance(data, list):
             return None
         return [str(c.get("name") or "") for c in data if isinstance(c, dict)]
+
+    def project_versions(self, project: str) -> list[str] | None:
+        """The unarchived version names of a project (an empty list when it has none), or None when Jira cannot say."""
+        if not _PROJECT_KEY.fullmatch(project or ""):
+            return None
+        try:
+            data = self._get(f"/project/{quote(project)}/versions")
+        except JiraError as err:
+            if err.status in (400, 401, 403, 404):
+                return None
+            raise
+        if not isinstance(data, list):
+            return None
+        return [str(v.get("name") or "") for v in data if isinstance(v, dict) and not v.get("archived")]
 
     # -- dashboard-setup reads (the writes go through write())
     @staticmethod
@@ -573,10 +601,13 @@ class JiraAdapter:
     def story_description(self, goal: str, exit_gate: str, marker: str):
         raise NotImplementedError
 
+    def plan_story_description(self, goal: str, decisions: list[str], checklist: list[str], marker: str):
+        raise NotImplementedError
+
     def epic_link(self, epic: str, epic_link_field: str | None) -> dict:
         raise NotImplementedError
 
-    def text_value(self, text: str):
+    def text_value(self, text: str, multiline: bool = False):
         """A plain paragraph in the body format of a multi-line text field (Acceptance Criteria)."""
         raise NotImplementedError
 
@@ -645,12 +676,20 @@ class JiraDCAdapter(JiraAdapter):
         return "\n".join(["h3. Goal", _md_to_wiki(goal) or "-", "", "h3. Exit gate", _md_to_wiki(exit_gate) or "-",
                           "", "----", f"_{STORY_FOOTER}_ \\[{marker}\\]"])
 
+    def plan_story_description(self, goal: str, decisions: list[str], checklist: list[str], marker: str) -> str:
+        lines = ["h3. Goal", _md_to_wiki(goal) or "-"]
+        if decisions:
+            lines += ["", "h3. Decisions"] + [f"* {_md_to_wiki(d)}" for d in decisions]
+        lines += ["", "h3. Delivery checklist"] + ([f"* {_md_to_wiki(c)}" for c in checklist] or ["-"])
+        lines += ["", "----", f"_{STORY_FOOTER}_ \\[{marker}\\]"]
+        return "\n".join(lines)
+
     def epic_link(self, epic: str, epic_link_field: str | None) -> dict:
         if not epic_link_field:
             raise JiraError(None, "no Epic Link field found: set JIRA_EPIC_LINK_FIELD (or [fields] epic_link)")
         return {epic_link_field: epic}
 
-    def text_value(self, text: str) -> str:
+    def text_value(self, text: str, multiline: bool = False) -> str:
         return _md_to_wiki(text)
 
 
@@ -716,10 +755,22 @@ class JiraCloudAdapter(JiraAdapter):
             _adf_heading(3, "Goal"), _adf_para(goal or "-"), _adf_heading(3, "Exit gate"), _adf_para(exit_gate or "-"),
             {"type": "rule"}, _adf_para(f"{STORY_FOOTER} [{marker}]")]}
 
+    def plan_story_description(self, goal: str, decisions: list[str], checklist: list[str], marker: str) -> dict:
+        content: list[dict] = [_adf_heading(3, "Goal")]
+        content += text_to_adf(goal)["content"] if (goal or "").strip() else [_adf_para("-")]
+        if decisions:
+            content += [_adf_heading(3, "Decisions"), _adf_bullets(decisions)]
+        content.append(_adf_heading(3, "Delivery checklist"))
+        content.append(_adf_bullets(checklist) if checklist else _adf_para("-"))
+        content += [{"type": "rule"}, _adf_para(f"{STORY_FOOTER} [{marker}]")]
+        return {"type": "doc", "version": 1, "content": content}
+
     def epic_link(self, epic: str, epic_link_field: str | None) -> dict:
         return {"parent": {"key": epic}}
 
-    def text_value(self, text: str) -> dict:
+    def text_value(self, text: str, multiline: bool = False) -> dict:
+        if multiline and "\n" in (text or ""):
+            return text_to_adf(text)
         return {"type": "doc", "version": 1, "content": [_adf_para(text or "-")]}
 
 
@@ -820,6 +871,18 @@ def resolve_plan_epic(plan) -> str | None:
     else:
         meta, _ = split_document(Path(plan).read_text(encoding="utf-8"))
     raw = str(meta.get("jira_epic") or "").strip().strip('"').strip("'")
+    if raw.lower() in _NONE_VALUES:
+        return None
+    return check_key(raw)
+
+
+def resolve_plan_story(plan) -> str | None:
+    """The plan's frontmatter `jira_story:` key (for `jira_granularity: plan`), or None when absent or `none`."""
+    if isinstance(plan, Mapping):
+        meta = plan
+    else:
+        meta, _ = split_document(Path(plan).read_text(encoding="utf-8"))
+    raw = str(meta.get("jira_story") or "").strip().strip('"').strip("'")
     if raw.lower() in _NONE_VALUES:
         return None
     return check_key(raw)
@@ -982,6 +1045,10 @@ def _adf_para(text: str, strong: str | None = None) -> dict:
 
 def _adf_heading(level: int, text: str) -> dict:
     return {"type": "heading", "attrs": {"level": level}, "content": [{"type": "text", "text": text}]}
+
+
+def _adf_bullets(items: list[str]) -> dict:
+    return {"type": "bulletList", "content": [{"type": "listItem", "content": [_adf_para(item)]} for item in items]}
 
 
 # ---------------------------------------------------------------- Q&A (Phase 2): ledger, editable draft, gate
@@ -1320,13 +1387,17 @@ class PlanPhase:
     risk: str = ""
     status: str = ""
     jira_story: str = ""
-    kind: str = "phase"  # "milestone": one unit of sync that stands for several phases
+    kind: str = "phase"  # "milestone": several phases; "plan": the whole plan as one Story
     members: list[str] = field(default_factory=list)  # a milestone: the ids of its phases
-    unstamped: list[str] = field(default_factory=list)  # a milestone: members with no **Jira Story:** line yet
+    unstamped: list[str] = field(default_factory=list)  # members with no Jira Story key yet
+    decisions: list[str] = field(default_factory=list)  # a plan unit: confirmed decisions for Jira
+    checklist: list[str] = field(default_factory=list)  # a plan unit: plain-English delivery checklist
 
     @property
     def tag(self) -> str:
-        """How a row names this unit: `P1` for a phase, `milestone M1` for a milestone."""
+        """How a row names this unit: `P1` for a phase, `milestone M1` for a milestone, `plan` for a plan."""
+        if self.kind == "plan":
+            return "plan"
         return f"P{self.pid}" if self.kind == "phase" else f"milestone {self.pid}"
 
 
@@ -1405,21 +1476,62 @@ def parse_plan_phases(text: str) -> list[PlanPhase]:
     return phases
 
 
+def write_back_plan_story_key(path: Path, key: str) -> None:
+    """Stamp `jira_story: <KEY>` in the plan's YAML frontmatter (updating an existing line or inserting after
+    `jira_epic:`), keeping the file's original line endings."""
+    key = check_key(key)
+    with open(path, encoding="utf-8", newline="") as fh:
+        raw = fh.read()
+    bom = "\ufeff" if raw.startswith("\ufeff") else ""
+    text = raw[len(bom):]
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines(keepends=True)
+    if lines and lines[0].strip() == "---":
+        end_idx = next((i for i in range(1, len(lines)) if lines[i].strip() == "---"), None)
+    else:
+        end_idx = None
+    if end_idx is None:
+        out = [f"{bom}---{newline}", f"jira_story: {key}{newline}", f"---{newline}"] + lines
+    else:
+        header = list(lines[1:end_idx])
+        replaced = False
+        for i, line in enumerate(header):
+            if re.match(r"^jira_story\s*:", line):
+                line_nl = "\r\n" if line.endswith("\r\n") else "\n"
+                header[i] = f"jira_story: {key}{line_nl}"
+                replaced = True
+                break
+        if not replaced:
+            epic_idx = next((i for i, line in enumerate(header) if re.match(r"^jira_epic\s*:", line)), None)
+            insert_at = epic_idx + 1 if epic_idx is not None else len(header)
+            header.insert(insert_at, f"jira_story: {key}{newline}")
+        out = [bom + lines[0]] + header + lines[end_idx:]
+    tmp = Path(path).with_name(Path(path).name + ".tmp")
+    tmp.write_text("".join(out), encoding="utf-8", newline="")
+    os.replace(tmp, path)
+
+
 def write_back_story_keys(path: Path, keys: dict[str, str]) -> None:
-    """Put `**Jira Story:** <KEY>` under each created phase's heading, so a later rename of the plan or the phase
-    title never makes a second Story. Only the phases in `keys` are touched."""
+    """Put `**Jira Story:** <KEY>` under each created phase's heading (or `jira_story: <KEY>` in frontmatter when
+    `keys` contains `'plan'`), so a later rename of the plan or the phase title never makes a second Story."""
+    phase_keys = dict(keys)
+    plan_key = phase_keys.pop(PLAN_UNIT, None)
+    if plan_key:
+        write_back_plan_story_key(path, plan_key)
+    if not phase_keys:
+        return
     with open(path, encoding="utf-8", newline="") as fh:  # newline="": keep CRLF files CRLF
         lines = fh.read().splitlines(keepends=True)
     out: list[str] = []
     for line in lines:
         out.append(line)
         m = _PHASE_HEAD.match(line.rstrip("\r\n"))
-        if m and m.group(1) in keys:
+        if m and m.group(1) in phase_keys:
             newline = "\r\n" if line.endswith("\r\n") or (not line.endswith("\n") and "\r\n" in "".join(lines)) \
                 else "\n"
             if not line.endswith("\n"):
                 out[-1] = line + newline
-            out.append(f"**Jira Story:** {keys[m.group(1)]}{newline}")
+            out.append(f"**Jira Story:** {phase_keys[m.group(1)]}{newline}")
     tmp = Path(path).with_name(Path(path).name + ".tmp")
     tmp.write_text("".join(out), encoding="utf-8", newline="")
     os.replace(tmp, path)
@@ -1440,13 +1552,18 @@ def plan_slug(plan_path) -> str:
 
 
 def story_label(slug: str, pid: str, kind: str = "phase") -> str:
-    """`caddis-<plan>-p<n>` for a phase, `caddis-<plan>-m-<milestone>` for a milestone: the two never collide."""
+    """`caddis-<plan>-p<n>` for a phase, `caddis-<plan>-m-<milestone>` for a milestone, `caddis-<plan>-plan` for a
+    plan: none of the three forms collide."""
+    if kind == "plan":
+        return f"caddis-{_slug(slug)}-plan"
     if kind == "milestone":
         return f"caddis-{_slug(slug)}-m-{_slug(pid)}"
     return f"caddis-{_slug(slug)}-p{_slug(pid)}"
 
 
 def story_marker(slug: str, pid: str, kind: str = "phase") -> str:
+    if kind == "plan":
+        return f"caddis:{_slug(slug)}#PLAN"
     if kind == "milestone":
         return f"caddis:{_slug(slug)}#M-{_slug(pid)}"
     return f"caddis:{_slug(slug)}#P{pid}"
@@ -1457,7 +1574,16 @@ def _fold(text: str) -> str:
 
 
 def render_story(adapter: JiraAdapter, slug: str, phase: PlanPhase) -> dict:
-    """The summary and description caddis writes for one phase (redacted, in the adapter's body format)."""
+    """The summary and description caddis writes for one unit (redacted, in the adapter's body format)."""
+    if phase.kind == "plan":
+        summary = adapter.clean(phase.title, MAX_SUMMARY)
+        description = adapter.plan_story_description(
+            _safe_text(adapter, phase.goal),
+            [adapter.clean(d, None) for d in phase.decisions],
+            [adapter.clean(c, None) for c in phase.checklist],
+            story_marker(slug, phase.pid, phase.kind),
+        )
+        return {"summary": summary, "description": description}
     summary = adapter.clean(f"[{_slug(slug)} {phase.tag}] {phase.title}", MAX_SUMMARY)
     description = adapter.story_description(adapter.clean(phase.goal, None), adapter.clean(phase.exit_gate, None),
                                             story_marker(slug, phase.pid, phase.kind))
@@ -1488,21 +1614,38 @@ def resolve_issue_type(cli_value: str | None, meta: Mapping, env: Mapping[str, s
     return name, source
 
 
-GRANULARITIES = ("phase", "milestone")
+GRANULARITIES = ("phase", "milestone", "plan")
 _COMPONENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _./&()+-]{0,79}")
 _MILESTONE_SPLIT = re.compile(r"\s+(?:—|–|-)\s+|\s*:\s+")
-PLAN_UNIT = "plan"  # the one deliverable for phases with no milestone of their own
+PLAN_UNIT = "plan"  # the one deliverable for plan granularity (or phases with no milestone)
+_FENCE_LINE = re.compile(r"^\s*(`{3,}|~{3,})")
+_H1_HEAD = re.compile(r"^#\s+(.+?)\s*$")
+_IMPL_PLAN_SUFFIX = re.compile(r"\s*(?:\u2014|\u2013|-|:)\s*Implementation\s+Plan\s*$", re.I)
+_CODE_TOKEN = r"[A-Z]+[0-9][A-Z0-9._+-]*"
+_SHORT_CODE_PAREN = re.compile(rf"\s*\({_CODE_TOKEN}(?:\s*[,/]\s*{_CODE_TOKEN})*\)\s*$")
+_GOAL_HEAD = re.compile(r"^##\s+(?:\d+[.)]?\s+)?Goal\b.*$", re.I)
+_DECISIONS_HEAD = re.compile(
+    r"^##\s+(?:\d+[.)]?\s+)?(?:confirmed\s+decisions|decisions\s+for\s+jira|owner\s+answers(?:\s+recorded)?|"
+    r"recorded\s+decisions)\b.*$", re.I)
+_MILESTONE_HEAD = re.compile(r"^###\s+Milestone\s+([A-Za-z0-9._-]+)\s*(?:\u2014|\u2013|-|:)\s*(.+?)\s*$", re.I)
 
 
-def resolve_granularity(cli_value: str | None, by_milestone: bool, meta: Mapping) -> tuple[str, str]:
-    """(granularity, source): --granularity, --by-milestone, the plan's `jira_granularity:`, then `phase`."""
+def resolve_granularity(cli_value: str | None, by_milestone: bool, meta: Mapping,
+                        by_plan: bool = False) -> tuple[str, str]:
+    """(granularity, source): --granularity, --by-milestone, --by-plan, the plan's `jira_granularity:`, then `phase`."""
+    if by_milestone and by_plan:
+        raise ValueError("do not combine --by-milestone with --by-plan")
     if cli_value and by_milestone and cli_value != "milestone":
-        raise ValueError("--by-milestone means --granularity milestone; do not combine it with --granularity phase")
+        raise ValueError("--by-milestone means --granularity milestone; do not combine it with another --granularity")
+    if cli_value and by_plan and cli_value != "plan":
+        raise ValueError("--by-plan means --granularity plan; do not combine it with another --granularity")
     raw = str(meta.get("jira_granularity") or "").strip().strip('"').strip("'").lower()
     if cli_value:
         return cli_value, "--granularity"
     if by_milestone:
         return "milestone", "--by-milestone"
+    if by_plan:
+        return "plan", "--by-plan"
     if raw and raw not in _NONE_VALUES:
         if raw not in GRANULARITIES:
             raise ValueError(f"jira_granularity: must be one of {', '.join(GRANULARITIES)}, not {raw!r}")
@@ -1532,6 +1675,40 @@ def resolve_components(cli_values: list[str] | None, meta: Mapping) -> list[str]
             if part.lower() not in {n.lower() for n in names}:
                 names.append(part)
     return names
+
+
+def resolve_affects_versions(cli_values: list[str] | None, meta: Mapping) -> list[str]:
+    """The Affects Version/s names to set: --affects-version (repeat it or use commas) beats the plan's
+    `jira_affects_version:` (a string, a `[A, B]` list or a YAML list). Empty or `none` means unset."""
+    if cli_values is not None:
+        raw: list = list(cli_values)
+    else:
+        value = meta.get("jira_affects_version")
+        raw = list(value) if isinstance(value, list) else [value or ""]
+    names: list[str] = []
+    for item in raw:
+        text = str(item or "").strip()
+        if text.startswith("[") and text.endswith("]"):
+            text = text[1:-1]
+        for part in text.split(","):
+            part = part.strip().strip('"').strip("'").strip()
+            if part.lower() in _NONE_VALUES:
+                continue
+            if not _COMPONENT_NAME.fullmatch(part):
+                raise ValueError(f"affects version {part!r} is not a Jira version name")
+            if part.lower() not in {n.lower() for n in names}:
+                names.append(part)
+    return names
+
+
+def _screen_allowed_names(field_meta: Mapping | None) -> list[str] | None:
+    """Allowed option names from one createmeta field entry (`allowedValues`), or None when absent."""
+    if not isinstance(field_meta, Mapping) or "allowedValues" not in field_meta:
+        return None
+    allowed = field_meta.get("allowedValues")
+    if not isinstance(allowed, list):
+        return None
+    return [str(v.get("name") or "") for v in allowed if isinstance(v, dict) and str(v.get("name") or "").strip()]
 
 
 def _milestone_cell(cell: str) -> tuple[str, str]:
@@ -1583,9 +1760,201 @@ def milestone_units(phases: list[PlanPhase], text: str, explicit: bool = False) 
     return units
 
 
-def sync_units(text: str, phases: list[PlanPhase], granularity: str, explicit: bool = False) -> list[PlanPhase]:
-    """The units sync-stories and gate2 plan rows for: the phases, or the milestones of the plan. By phase, two phases
+def _plain_inline(text: str) -> str:
+    """Strip inline Markdown noise (`code`, **bold**, [label](url), HTML comments) while leaving identifiers intact."""
+    s = re.sub(r"<!--.*?-->", "", text or "")
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    s = re.sub(r"`([^`]+)`", r"\1", s)
+    s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+    return re.sub(r"[ \t]+", " ", s).strip()
+
+
+def _extract_h2_sections(body: str, heading_rx: re.Pattern) -> list[str]:
+    """Non-fenced lines inside every `## ` section whose heading matches `heading_rx`."""
+    lines: list[str] = []
+    in_section = False
+    fence = ""
+    for line in (body or "").splitlines():
+        m = _FENCE_LINE.match(line)
+        if not fence and m:
+            fence = m.group(1)
+            continue
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
+                    and not line.strip()[len(m.group(1)):].strip():
+                fence = ""
+            continue
+        if re.match(r"^##\s+", line):
+            in_section = bool(heading_rx.match(line.strip()))
+            continue
+        if in_section:
+            lines.append(line)
+    return lines
+
+
+def plan_story_summary(meta: Mapping, body: str, slug: str = "") -> str:
+    """Human-readable Story summary for `jira_granularity: plan` (no `[<slug> ...]` prefix):
+    `jira_summary:` frontmatter, else the `# H1` heading stripped of `— Implementation Plan` and trailing
+    parenthetical short codes like `(CV2, CV2C)`, else the title-cased slug."""
+    raw = str(meta.get("jira_summary") or "").strip().strip('"').strip("'")
+    if raw and raw.lower() not in _NONE_VALUES:
+        return _fold(raw)
+    fence = ""
+    h1 = ""
+    for line in (body or "").splitlines():
+        m = _FENCE_LINE.match(line)
+        if not fence and m:
+            fence = m.group(1)
+            continue
+        if fence:
+            if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) \
+                    and not line.strip()[len(m.group(1)):].strip():
+                fence = ""
+            continue
+        hm = _H1_HEAD.match(line)
+        if hm:
+            h1 = _TRAILING_MARKS.sub("", hm.group(1)).strip()
+            break
+    if h1:
+        cleaned = _plain_inline(h1)
+        prev = None
+        while cleaned != prev:
+            prev = cleaned
+            cleaned = _IMPL_PLAN_SUFFIX.sub("", cleaned).strip()
+            cleaned = _SHORT_CODE_PAREN.sub("", cleaned).strip()
+        if cleaned:
+            return _fold(cleaned)
+    return _slug(slug).replace("-", " ").title() or "Plan"
+
+
+def _plan_goal_prose(body: str, fallback: str) -> str:
+    """Plain-English prose from `## Goal` (code fences and Markdown tables skipped), else `**Spine for:**`, else fallback."""
+    paragraphs: list[str] = []
+    cur: list[str] = []
+    for raw in _extract_h2_sections(body, _GOAL_HEAD):
+        s = raw.strip()
+        if not s or s.startswith("|") or re.match(r"^#{3,6}\s", s) or re.fullmatch(r"[-*_]{3,}", s):
+            if cur:
+                paragraphs.append(" ".join(cur))
+                cur = []
+            continue
+        s = re.sub(r"^(?:>\s*|[-*+]\s+|\d+\.\s+)", "", s)
+        cleaned = _plain_inline(s)
+        if cleaned:
+            cur.append(cleaned)
+    if cur:
+        paragraphs.append(" ".join(cur))
+    if paragraphs:
+        return "\n\n".join(paragraphs)
+    head = (body or "").split("\n## ", 1)[0]
+    spine = re.search(r"\*\*Spine for:\*\*\s*(.+)$", head, re.M)
+    if spine:
+        cleaned = _plain_inline(spine.group(1))
+        if cleaned:
+            return cleaned
+    return fallback
+
+
+def _plan_decisions(body: str) -> list[str]:
+    """Concise plain-English decision bullets from `## Confirmed decisions` / `## Decisions for Jira` /
+    `## Owner answers recorded`."""
+    items: list[str] = []
+    for raw in _extract_h2_sections(body, _DECISIONS_HEAD):
+        s = raw.strip()
+        if not s or s.startswith("|") or re.match(r"^#{3,6}\s", s) or re.fullmatch(r"[-*_]{3,}", s):
+            continue
+        bullet = re.match(r"^(?:[-*+]\s+|\d+\.\s+)(.+)$", s)
+        text = _plain_inline(bullet.group(1) if bullet else re.sub(r"^>\s*", "", s))
+        if not text:
+            continue
+        if bullet or not items:
+            items.append(text)
+        else:
+            items[-1] = f"{items[-1]} {text}"
+    seen: list[str] = []
+    for item in items:
+        if item not in seen:
+            seen.append(item)
+    return seen
+
+
+def _phase_status_label(status: str) -> str:
+    """Normalize a Tracker Status cell via `caddis_status.status_state` (`done`, `in progress`, `blocked`, `moved`,
+    or `todo`). Bare `pending` (not a `done, pending ...` qualification) stays `todo`."""
+    cleaned = (status or "").strip().strip("*").strip().lstrip("\u2610").strip().lower()
+    if cleaned == "pending":
+        return "todo"
+    state = caddis_status.status_state(status)
+    return "in progress" if state == "in-progress" else state
+
+
+def _milestone_heading_titles(body: str) -> dict[str, str]:
+    titles: dict[str, str] = {}
+    for line in (body or "").splitlines():
+        m = _MILESTONE_HEAD.match(line.strip())
+        if m:
+            name = re.sub(r"\s*\(phases?[^)]*\)\s*$", "", m.group(2), flags=re.I).strip()
+            name = _plain_inline(_TRAILING_MARKS.sub("", name))
+            if name:
+                titles.setdefault(_slug(m.group(1)), name)
+    return titles
+
+
+def plan_unit(text: str, phases: list[PlanPhase], slug: str = "") -> PlanPhase:
+    """Exactly one `PlanPhase` unit (`kind='plan'`, `pid='plan'`) representing the whole plan."""
+    meta, body = split_document(text)
+    title = plan_story_summary(meta, body, slug)
+    goal = _plan_goal_prose(body, f"{title}.")
+    decisions = _plan_decisions(body)
+    story_key = resolve_plan_story(meta) or ""
+    rows = _tracker_rows(body)
+    heading_titles = _milestone_heading_titles(body)
+    groups: dict[str, dict] = {}
+    for p in phases:
+        mid, mtitle = _milestone_cell((rows.get(p.pid.lower()) or {}).get("milestone", ""))
+        key = _slug(mid) if mid else PLAN_UNIT
+        g = groups.setdefault(key, {"id": mid or PLAN_UNIT, "title": mtitle, "phases": []})
+        g["title"] = g["title"] or mtitle
+        g["phases"].append(p)
+    has_milestones = any(k != PLAN_UNIT for k in groups)
+    checklist: list[str] = []
+    if has_milestones:
+        for key, g in groups.items():
+            members: list[PlanPhase] = g["phases"]
+            mid = g["id"]
+            mtitle = _plain_inline(g["title"]) or heading_titles.get(key) or "; ".join(
+                _plain_inline(m.title) for m in members)[:120]
+            states = [_phase_status_label(m.status) for m in members]
+            if all(s == "done" for s in states):
+                mstatus = "done"
+            elif any(s == "blocked" for s in states):
+                mstatus = "blocked"
+            elif any(s in ("done", "in progress") for s in states):
+                mstatus = "in progress"
+            else:
+                mstatus = "todo"
+            label = f"{mid}: {mtitle}" if mid != PLAN_UNIT else f"Other phases: {mtitle}"
+            checklist.append(f"{label} ({mstatus})")
+    else:
+        for p in phases:
+            checklist.append(f"Phase {p.pid}: {_plain_inline(p.title)} ({_phase_status_label(p.status)})")
+    exit_gate = "\n".join(f"- {item}" for item in checklist)
+    riskiest = max(phases, key=lambda m: risk_points(m.risk))
+    all_done = all(_phase_status_label(m.status) == "done" for m in phases)
+    return PlanPhase(
+        pid=PLAN_UNIT, title=title, goal=goal, exit_gate=exit_gate, risk=riskiest.risk,
+        status="done" if all_done else "open", jira_story=story_key, kind="plan",
+        members=[PLAN_UNIT], unstamped=[] if story_key else [PLAN_UNIT],
+        decisions=decisions, checklist=checklist,
+    )
+
+
+def sync_units(text: str, phases: list[PlanPhase], granularity: str, explicit: bool = False,
+               slug: str = "") -> list[PlanPhase]:
+    """The units sync-stories and gate2 plan rows for: phases, milestones, or one plan-level unit. By phase, two phases
     that carry one Story key are refused: a by-milestone sync stamped it, and a by-phase run would fight over it."""
+    if granularity == "plan":
+        return [plan_unit(text, phases, slug)]
     if granularity == "milestone":
         return milestone_units(phases, text, explicit)
     owner: dict[str, str] = {}
@@ -1608,9 +1977,10 @@ def _child_matches(adapter: JiraAdapter, issue: dict, label: str, marker_rx: re.
 
 def plan_story_rows(adapter: JiraAdapter, slug: str, phases: list[PlanPhase], children: list[dict], *, project: str,
                     epic: str, issue_type: str, epic_link_field: str | None, points_field: str | None,
-                    ac_field: str | None = None, components: list[str] | None = None) -> list[dict]:
-    """One row per unit (a phase, or a milestone): CREATE, UPDATE, UNCHANGED, BLOCKED (leak lint) or CONFLICT (two
-    issues match). `components` are sent only when given: no component, no `components` field at all."""
+                    ac_field: str | None = None, components: list[str] | None = None,
+                    affects_versions: list[str] | None = None) -> list[dict]:
+    """One row per unit (a phase, milestone or plan): CREATE, UPDATE, UNCHANGED, BLOCKED (leak lint) or CONFLICT (two
+    issues match). `components` and `affects_versions` are sent only when given: unset means omitted from payloads."""
     origin = _origin(adapter.base_url)
     rows = []
     for phase in phases:
@@ -1621,11 +1991,12 @@ def plan_story_rows(adapter: JiraAdapter, slug: str, phases: list[PlanPhase], ch
                "members": phase.members or [phase.pid], "unstamped": list(phase.unstamped),
                "title": adapter.clean(phase.title, MAX_SUMMARY), "status": phase.status, "label": label,
                "summary": story["summary"], "key": None, "changes": [], "lint": [], "points": None,
-               "components": list(components or [])}
-        for part in (phase.title, phase.goal, phase.exit_gate):
+               "components": list(components or []), "affects_versions": list(affects_versions or [])}
+        for part in (phase.title, phase.goal, phase.exit_gate, *phase.decisions):
             row["lint"] += [f"{h.rule}: {h.excerpt}" for h in leak_lint(part, adapter._secrets, origin)]
         matches = [c for c in children if _child_matches(adapter, c, label, marker_rx, phase.jira_story)]
-        ac_value = adapter.text_value(adapter.clean(phase.exit_gate, None)) if ac_field and phase.exit_gate else None
+        ac_text = _safe_text(adapter, phase.exit_gate) if phase.kind == "plan" else adapter.clean(phase.exit_gate, None)
+        ac_value = adapter.text_value(ac_text, multiline=(phase.kind == "plan")) if ac_field and phase.exit_gate else None
         if row["lint"]:
             row["action"] = "BLOCKED"
             row["key"] = ", ".join(c.get("key", "?") for c in matches) or None
@@ -1650,6 +2021,12 @@ def plan_story_rows(adapter: JiraAdapter, slug: str, phases: list[PlanPhase], ch
                 missing = [c for c in components if c.lower() not in have]
                 if missing:
                     row["changes"].append("component")
+            missing_versions = []
+            if affects_versions:
+                have_v = {str(v.get("name") or "").lower() for v in f.get("versions") or [] if isinstance(v, dict)}
+                missing_versions = [v for v in affects_versions if v.lower() not in have_v]
+                if missing_versions:
+                    row["changes"].append("affects version")
             row["action"] = "UPDATE" if row["changes"] else "UNCHANGED"
             if row["changes"]:
                 body: dict = {"fields": {"summary": story["summary"], "description": story["description"]}}
@@ -1659,6 +2036,8 @@ def plan_story_rows(adapter: JiraAdapter, slug: str, phases: list[PlanPhase], ch
                     body.setdefault("update", {})["labels"] = [{"add": label}]
                 if missing:  # add only: a component a person set in Jira is never removed
                     body.setdefault("update", {})["components"] = [{"add": {"name": c}} for c in missing]
+                if missing_versions:  # add only: a version a person set in Jira is never removed
+                    body.setdefault("update", {})["versions"] = [{"add": {"name": v}} for v in missing_versions]
                 row["body"] = body
         else:
             row["action"] = "CREATE"
@@ -1667,6 +2046,8 @@ def plan_story_rows(adapter: JiraAdapter, slug: str, phases: list[PlanPhase], ch
                       **adapter.epic_link(epic, epic_link_field)}
             if components:
                 fields["components"] = [{"name": c} for c in components]
+            if affects_versions:
+                fields["versions"] = [{"name": v} for v in affects_versions]
             if points_field:
                 row["points"] = fields[points_field] = risk_points(phase.risk)
             if ac_value is not None:
@@ -1699,14 +2080,16 @@ class SyncPlan:
     rows: list[dict]
     fetched_by_key: list[str] = field(default_factory=list)  # stamped Story keys the Epic child query did not list
     components: list[str] = field(default_factory=list)
+    affects_versions: list[str] = field(default_factory=list)
 
 
 def plan_sync(adapter: JiraAdapter, slug: str, phases: list[PlanPhase], epic: str, issue_type: str,
-              components: list[str] | None = None) -> SyncPlan:
+              components: list[str] | None = None, affects_versions: list[str] | None = None) -> SyncPlan:
     """The read half of sync-stories (GET only, no write is ever armed here): read the Epic (a moved Epic is read by
     the key Jira returns), the project's issue types, the field schema and the Epic's children, then plan one row per
     unit (CREATE, UPDATE, UNCHANGED, BLOCKED or CONFLICT). `phases` holds phases or milestone units
-    (`sync_units`). `components` is optional: empty means the project may have none, and none is sent.
+    (`sync_units`). `components` and `affects_versions` are optional: empty means omitted unless Jira requires
+    Affects Version/s on the create screen.
     `caddis_gate.py gate2` calls it as well.
     Raises SyncError (with the exit code) when the sync cannot be planned, and JiraError on a failed request."""
     notes: list[str] = []
@@ -1721,7 +2104,8 @@ def plan_sync(adapter: JiraAdapter, slug: str, phases: list[PlanPhase], epic: st
                         f"{', '.join(str(t['name']) for t in types)})", caddis_exit.ERROR)
     issue_type = str(match[0]["name"])
     fields = discover_fields(adapter.field_list(), getattr(adapter, "field_overrides", None) or {})
-    screen = adapter.create_screen_fields(project, match[0]["id"])
+    screen_meta = adapter.create_screen_meta(project, match[0]["id"])
+    screen = set(screen_meta) if screen_meta is not None else None
     epic_field = fields["epic_link"] if adapter.mode == "dc" else "parent"
     if adapter.mode == "dc" and not epic_field:
         raise SyncError("NOT CONFIGURED: no Epic Link field found; set JIRA_EPIC_LINK_FIELD", caddis_exit.NOT_RUN)
@@ -1738,15 +2122,42 @@ def plan_sync(adapter: JiraAdapter, slug: str, phases: list[PlanPhase], epic: st
             notes.append(f"WARN: the components of project {project} could not be read; "
                          f"{', '.join(components)} not checked")
         else:
-            by_lower = {k.lower(): k for k in known}
-            absent = [c for c in components if c.lower() not in by_lower]
+            by_lower = {k.strip().lower(): k for k in known if k.strip()}
+            absent = [c for c in components if c.strip().lower() not in by_lower]
             if absent:
                 allowed = ", ".join(known) if known else "the project has no components"
                 raise SyncError(f"ERROR: component {', '.join(absent)} is not in project {project} ({allowed}); "
                                 "drop --component / jira_component: for a project without components", caddis_exit.ERROR)
-            components = [by_lower[c.lower()] for c in components]
+            components = [by_lower[c.strip().lower()] for c in components]
+    affects_versions = list(affects_versions or [])
+    versions_meta = (screen_meta or {}).get("versions")
+    versions_required = bool(isinstance(versions_meta, Mapping) and versions_meta.get("required"))
+    if versions_required and not affects_versions:
+        known_v = _screen_allowed_names(versions_meta)
+        if known_v is None:
+            known_v = adapter.project_versions(project)
+        allowed_v = ", ".join(known_v) if known_v else ("the project has no versions" if known_v == [] else "unknown")
+        raise SyncError(f"ERROR: Affects Version/s is required on the {issue_type} create screen in project {project} "
+                        f"(allowed: {allowed_v}); pass --affects-version or set jira_affects_version: in the plan",
+                        caddis_exit.ERROR)
+    if affects_versions:
+        known_v = _screen_allowed_names(versions_meta)
+        if known_v is None:
+            known_v = adapter.project_versions(project)
+        if known_v is None:
+            notes.append(f"WARN: the versions of project {project} could not be read; "
+                         f"{', '.join(affects_versions)} not checked")
+        else:
+            by_lower_v = {k.strip().lower(): k for k in known_v if k.strip()}
+            absent_v = [v for v in affects_versions if v.strip().lower() not in by_lower_v]
+            if absent_v:
+                allowed_v = ", ".join(known_v) if known_v else "the project has no versions"
+                raise SyncError(f"ERROR: affects version {', '.join(absent_v)} is not in project {project} "
+                                f"(allowed: {allowed_v}); drop --affects-version / jira_affects_version: if the "
+                                "project does not use versions", caddis_exit.ERROR)
+            affects_versions = [by_lower_v[v.strip().lower()] for v in affects_versions]
     wanted = (["summary", "description", "labels", "issuetype", "status"] + ([ac_field] if ac_field else [])
-              + (["components"] if components else []))
+              + (["components"] if components else []) + (["versions"] if affects_versions else []))
     jql, found, error = find_children(adapter, resolved, wanted, SYNC_CHILDREN_MAX)
     if found is None:
         raise SyncError(f"ERROR: cannot list the children of {resolved}: {error}", caddis_exit.BLOCKED)
@@ -1763,9 +2174,9 @@ def plan_sync(adapter: JiraAdapter, slug: str, phases: list[PlanPhase], epic: st
                 fetched.append(p.jira_story)
     rows = plan_story_rows(adapter, slug, phases, children, project=project, epic=resolved, issue_type=issue_type,
                            epic_link_field=epic_field, points_field=points_field, ac_field=ac_field,
-                           components=components)
+                           components=components, affects_versions=affects_versions)
     return SyncPlan(resolved, project, issue_type, epic_field, points_field, ac_field, jql, children, notes, rows,
-                    fetched, components)
+                    fetched, components, affects_versions)
 
 
 # ---------------------------------------------------------------- command line
@@ -2108,21 +2519,24 @@ def cmd_sync_stories(args, env, factory) -> int:
     if not phases:
         raise ValueError("the plan has no '### Phase <id> - <title>' sections")
     issue_type, type_source = resolve_issue_type(args.issue_type, meta, env)
-    granularity, gran_source = resolve_granularity(args.granularity, args.by_milestone, meta)
+    granularity, gran_source = resolve_granularity(args.granularity, args.by_milestone, meta, by_plan=args.by_plan)
     components = resolve_components(args.component, meta)
-    units = sync_units(text, phases, granularity, explicit=gran_source.startswith("--"))
+    affects_versions = resolve_affects_versions(args.affects_version, meta)
+    units = sync_units(text, phases, granularity, explicit=gran_source.startswith("--"), slug=slug)
     if args.offline:
         print(f"PLAN: {slug} ({len(phases)} phases, {len(units)} {granularity} units)\nEPIC: {epic}\n"
               f"ISSUE TYPE: {issue_type} ({type_source})\nGRANULARITY: {granularity} ({gran_source})\n"
-              f"COMPONENT: {', '.join(components) or '-'}")
+              f"COMPONENT: {', '.join(components) or '-'}\n"
+              f"AFFECTS VERSION: {', '.join(affects_versions) or '-'}")
         for p in units:
-            print(f"{p.tag} PLANNED [{slug} {p.tag}] {p.title} label={story_label(slug, p.pid, p.kind)} "
+            planned_title = p.title if p.kind == "plan" else f"[{slug} {p.tag}] {p.title}"
+            print(f"{p.tag} PLANNED {planned_title} label={story_label(slug, p.pid, p.kind)} "
                   f"points={risk_points(p.risk)}")
         print("OFFLINE: Jira was not read and nothing was sent")
         return caddis_exit.CLEAN
     adapter = _adapter(env, factory)
     try:
-        sync = plan_sync(adapter, slug, units, epic, issue_type, components)
+        sync = plan_sync(adapter, slug, units, epic, issue_type, components, affects_versions)
     except SyncError as err:
         return _err(err.message, err.code)
     except JiraError as err:
@@ -2149,8 +2563,8 @@ def cmd_sync_stories(args, env, factory) -> int:
                 r["result"] = f"FAILED: {err}"
                 failed = True
                 break
-            if r["kind"] == "milestone" and r["action"] in ("UPDATE", "UNCHANGED") and r["key"]:
-                created.update({pid: r["key"] for pid in r["unstamped"] if pid not in created})  # a new phase joins
+            if r["kind"] in ("milestone", "plan") and r["action"] in ("UPDATE", "UNCHANGED") and r["key"]:
+                created.update({pid: r["key"] for pid in r["unstamped"] if pid not in created})  # a new phase or plan joins
         if created:
             write_back_story_keys(plan_path, created)
     bad = [r for r in rows if r["action"] in ("BLOCKED", "CONFLICT")]
@@ -2159,7 +2573,7 @@ def cmd_sync_stories(args, env, factory) -> int:
               "issue_type_source": type_source, "epic_link_field": epic_field, "story_points_field": points_field,
               "acceptance_criteria_field": ac_field, "children_jql": jql, "dry_run": bool(args.dry_run),
               "granularity": granularity, "granularity_source": gran_source, "components": sync.components,
-              "notes": notes, "rows": rows}
+              "affects_versions": sync.affects_versions, "notes": notes, "rows": rows}
     if args.json:
         print(json.dumps(report, indent=2))
     else:
@@ -2168,6 +2582,7 @@ def cmd_sync_stories(args, env, factory) -> int:
         print(f"ISSUE TYPE: {issue_type} ({type_source})")
         print(f"GRANULARITY: {granularity} ({gran_source})")
         print(f"COMPONENT: {', '.join(sync.components) or '-'}")
+        print(f"AFFECTS VERSION: {', '.join(sync.affects_versions) or '-'}")
         print(f"EPIC LINK: {epic_field}")
         print(f"STORY POINTS: {points_field or '-'}")
         print(f"ACCEPTANCE CRITERIA: {ac_field or '-'}")
@@ -2264,8 +2679,8 @@ def cmd_transition(args, env, factory) -> int:
 
 
 def cmd_transition_milestone(args, env, factory) -> int:
-    """Move the Story of one plan milestone (found by its label under the plan's Epic, else by the key stamped on its
-    phases) to a status, and set the fix version. Re-running it is a no-op."""
+    """Move the Story of one plan milestone (or the whole plan when `--milestone plan`, found by its label under the
+    plan's Epic or its stamped key) to a status, and set the fix version. Re-running it is a no-op."""
     target = _check_transition_input(args.to, args.fix_version)
     plan_path = Path(args.plan)
     text = plan_path.read_text(encoding="utf-8")
@@ -2276,12 +2691,30 @@ def cmd_transition_milestone(args, env, factory) -> int:
         return caddis_exit.CLEAN
     slug = plan_slug(plan_path)
     phases = parse_plan_phases(text)
+    if not phases:
+        raise ValueError("the plan has no '### Phase <id> - <title>' sections")
     wanted = _slug(args.milestone)
-    unit = next((u for u in milestone_units(phases, text) if _slug(u.pid) == wanted), None)
-    if not wanted or unit is None:
-        known = ", ".join(u.pid for u in milestone_units(phases, text)) or "none"
-        raise ValueError(f"the plan has no milestone {args.milestone!r} (milestones: {known})")
-    label = story_label(slug, unit.pid, "milestone")
+    granularity, _ = resolve_granularity(None, False, meta)
+    plan_story = resolve_plan_story(meta)
+    if wanted == PLAN_UNIT and (granularity == "plan" or plan_story is not None):
+        use_plan = True
+        ms_units: list[PlanPhase] = []
+        ms_match = None
+    else:
+        ms_units = milestone_units(phases, text)
+        ms_match = next((u for u in ms_units if _slug(u.pid) == wanted), None)
+        use_plan = wanted == PLAN_UNIT and ms_match is None
+    if use_plan:
+        unit = plan_unit(text, phases, slug)
+        label = story_label(slug, PLAN_UNIT, "plan")
+        sync_flag = "--by-plan"
+    else:
+        unit = ms_match
+        if not wanted or unit is None:
+            known = ", ".join(u.pid for u in ms_units) or "none"
+            raise ValueError(f"the plan has no milestone {args.milestone!r} (milestones: {known})")
+        label = story_label(slug, unit.pid, "milestone")
+        sync_flag = "--by-milestone"
     adapter = _adapter(env, factory)
     try:
         epic_key = adapter.get_issue(epic)["key"] or epic
@@ -2292,12 +2725,31 @@ def cmd_transition_milestone(args, env, factory) -> int:
         return _err(f"ERROR: cannot list the children of {epic_key}: {error}", caddis_exit.BLOCKED)
     matches = [c for c in found["issues"]
                if label in ((c.get("fields") or {}).get("labels") or []) or (unit.jira_story and c.get("key") == unit.jira_story)]
+    if not matches and use_plan and unit.jira_story:
+        try:
+            direct = adapter.get_issue(unit.jira_story)
+        except JiraError as err:
+            if err.status != 404:
+                return _failed(err)
+        else:
+            epic_keys = {epic_key, epic}
+            raw_fields = direct.get("raw_fields") or {}
+            has_label = label in (raw_fields.get("labels") or []) or label in (direct.get("labels") or [])
+            linked_to_epic = (direct.get("parent") in epic_keys
+                              or any(isinstance(v, str) and v in epic_keys
+                                     for k, v in raw_fields.items() if k.startswith("customfield_")))
+            if has_label or linked_to_epic:
+                matches = [{"key": direct.get("key") or unit.jira_story}]
+            else:
+                return _err(f"CONFLICT: frontmatter jira_story {direct.get('key') or unit.jira_story} does not carry "
+                            f"{label} and is not linked to {epic_key}; refusing to transition an unrelated issue",
+                            caddis_exit.BLOCKED)
     if len(matches) > 1:
         return _err(f"CONFLICT: {len(matches)} issues carry {label}: " + ", ".join(str(c.get("key")) for c in matches),
                     caddis_exit.BLOCKED)
     if not matches:
         return _err(f"NOT SYNCED: no Story with the label {label} under {epic_key}; run sync-stories --plan "
-                    f"{plan_path.name} --by-milestone first", caddis_exit.BLOCKED)
+                    f"{plan_path.name} {sync_flag} first", caddis_exit.BLOCKED)
     return _transition_issue(adapter, str(matches[0].get("key")), target, args.fix_version, args.dry_run, args.json,
                              {"milestone": unit.pid, "label": label})
 
@@ -2706,11 +3158,15 @@ def _parser() -> argparse.ArgumentParser:
     ss.add_argument("--plan", required=True)
     ss.add_argument("--issue-type", help="beats jira_issue_type: / jira_story_type: in the plan (default Story)")
     ss.add_argument("--granularity", choices=GRANULARITIES,
-                    help="phase (default): a Story per phase; milestone: a Story per Tracker milestone "
-                         "(beats jira_granularity: in the plan)")
+                    help="phase (default): a Story per phase; milestone: a Story per Tracker milestone; "
+                         "plan: one Story for the whole plan (beats jira_granularity: in the plan)")
     ss.add_argument("--by-milestone", action="store_true", help="the same as --granularity milestone")
+    ss.add_argument("--by-plan", action="store_true", help="the same as --granularity plan")
     ss.add_argument("--component", action="append",
                     help="a Jira component (repeat or use commas); beats jira_component:. Unset = none is sent")
+    ss.add_argument("--affects-version", action="append",
+                    help="an Affects Version/s name (repeat or use commas); beats jira_affects_version:. "
+                         "Unset = none is sent")
     ss.add_argument("--dry-run", action="store_true", help="read Jira, print the plan of changes, write nothing")
     ss.add_argument("--offline", action="store_true", help="no Jira at all: print the phases that would sync")
     ss.add_argument("--json", action="store_true")

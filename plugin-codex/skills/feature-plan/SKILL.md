@@ -41,8 +41,8 @@ Absolute rules in this mode (they override everything below):
   a bullet under `## Constraints & decisions` — never a question to the user.
 - **Honor the caller's output path and slug** (falling back to `.caddis/plans/<feature-slug>.md`);
   set `feature: <slug>` in the frontmatter to that slug.
-- **Do not write `jira_epic`, `confluence_parent`, `confluence_tracker` or `confluence_tracker_parent`** (Step 1b is interactive only). Add the assumption: no Jira
-  Epic or Confluence page was given (headless). Add both fields to publish the stories with `/caddis:stories`.
+- **Do not write `jira_epic`, `jira_component`, `jira_affects_version`, `jira_granularity`, `jira_summary`, `confluence_parent`, `confluence_tracker` or `confluence_tracker_parent`** (Step 1b is interactive only). Add the assumption: no Jira
+  Epic or Confluence page was given (headless). Add `jira_epic:`, `jira_granularity: plan`, and `jira_summary:` later to sync the Story with `/caddis:jira` (and `jira_affects_version:` when the project requires Affects Version/s, plus `confluence_parent:` for `/caddis:stories`).
 - **Always write the plan file, then end with exactly one fenced `json` highlights block** — nothing
   after it:
   ```json
@@ -98,13 +98,16 @@ failure this closes.
 ## Step 1b — Jira Epic and Confluence page (interactive only)
 Skip this step in headless mode. Ask the user one self-contained AskUserQuestion with these two questions:
 - "Is there a Confluence HLA or HLSA page for this project? Give its URL."
-- "Is there a Jira Epic for this work? Give its key, for example ABC-123."
+- "Is there a Jira Epic for this work? Give its key, for example ABC-123 (and optional Jira component, if the project uses components)."
 
 Only when the user gives a Jira Epic, add a third question to the same AskUserQuestion: "Should this work get a Confluence tracker page for managers (swimlanes, status, target dates as estimates, open decisions)? Give the URL of the tracker page, or write 'under <URL>' to create it under that page."
 
-Write `confluence_parent: <URL>` and `jira_epic: <KEY>` into the plan frontmatter only for the answers the user
-gives. With both fields, `/caddis:stories` publishes each phase as a development story to the Confluence page
-titled with the Epic key, and `/caddis:implement` syncs it after each Tracker update.
+Handle the three scenarios cleanly:
+1. **Epic known up front.** Write `jira_epic: <KEY>`, `jira_component: <component>` (only when the project uses components and the user named one; matched case-insensitively to Jira's canonical name), `jira_affects_version: <version>` (optional; required when the Jira project's Story create screen requires Affects Version/s), `jira_granularity: plan`, and a clean stakeholder-readable `jira_summary: <plain-English title>` into the plan frontmatter. Step 3b syncs the single plan-level Jira Story (`caddis-<plan>-plan`), and `/caddis:implement` keeps it updated after each Tracker commit.
+2. **Epic added later retroactively.** Add `jira_epic: <KEY>`, `jira_component:` (if applicable), `jira_granularity: plan`, and `jira_summary:` to the plan frontmatter at any time, then run `python "<home>/.caddis/bin/caddis_run.py" caddis_jira.py sync-stories --plan "<plan path>" --dry-run` (and without `--dry-run` to write). That creates and links the Jira Story and stamps `jira_story: <KEY>` in frontmatter without re-planning.
+3. **Ad-hoc work with no Epic.** Omit all `jira_*` fields from frontmatter. Every Jira command prints `SKIPPED: no jira_epic` and exits 0 with zero prompts and zero noise.
+
+Write `confluence_parent: <URL>` only when the user gave one (legacy/optional: with both `jira_epic` and `confluence_parent`, `/caddis:stories` can also publish phases to a Confluence page).
 
 Write `confluence_tracker: <URL>` for a page URL, or `confluence_tracker_parent: <URL>` for 'under <URL>'. No answer: write neither. The first merge after the plan lands creates or updates the page (`caddis_tracker.py sync-all`).
 
@@ -126,7 +129,7 @@ names the model AND the effort, in this form:
 `**Model:** <model>, effort <low|medium|high> — <one-line reason tied to this phase's difficulty>`.
 Take the default from the session table. It prints `<model> <effort>`:
 ```
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.215/scripts/caddis_routing.py" session --role <role>
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.216/scripts/caddis_routing.py" session --role <role>
 ```
 (Source checkout: `claude-harness/scripts/caddis_routing.py`.) Pick the role by the phase:
 - `mechanical-phase` — mechanical, fully specified phases that repeat an existing pattern.
@@ -146,7 +149,7 @@ default. If the command fails, write the model and the effort by hand and say wh
 Give every phase a task type and a risk, then ask the router. It reads `routing.toml` (shipped beside
 `caddis_routing.py`; overrides in `~/.caddis/routing.toml`, then `<repo>/.caddis/routing.toml`) and makes no model call:
 ```
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.215/scripts/caddis_routing.py" route --task <task> --risk <low|medium|high|critical> [--context-tokens N] --json
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.216/scripts/caddis_routing.py" route --task <task> --risk <low|medium|high|critical> [--context-tokens N] --json
 ```
 It prints the agent, model, effort, reviewer, `review_mode`, `escalation_next` and `human_approval`. Write that model
 on the `**Model:**` line and that reviewer on the review line. The table:
@@ -174,11 +177,11 @@ vendor: Carbon author -> `gemini-4-neon-high`, Neon high or xhigh author -> `gem
 `gemini-4-neon-medium` and every Hydrogen model never review. high and critical: always another vendor (agy author ->
 `sonnet`, `opus` at critical; Claude author -> `gemini-4-neon-high`, then `gemini-4-carbon-medium`), plus `sql-expert`
 for `DB: HIGH`. critical also needs the owner's approval. Check a pair with
-`python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.215/scripts/caddis_gate.py" review-pair --author-model <m> --reviewer-model <m> --risk <r>
+`python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.216/scripts/caddis_gate.py" review-pair --author-model <m> --reviewer-model <m> --risk <r>
 [--allow-same-vendor-cross-model]`.
 
 **Verify the launch.** agy can fall back to another model without a word. After a launch, run
-`python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.215/scripts/caddis_routing.py" verify-launch --requested <model> --effective <the model the
+`python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.216/scripts/caddis_routing.py" verify-launch --requested <model> --effective <the model the
 run reports>`. Exit 1 means the wrong model ran: stop and relaunch, and never count its result.
 
 **Telemetry.** Add `--task-type <task> --risk <risk>` (and `--escalations N`, `--review-findings N` when known) after
@@ -205,7 +208,7 @@ A tier can be served by an OSS provider instead of Anthropic (cheat sheet:
   - `ui`: `claude`, `codex-astra`
   - `tests`: `codex-sol`, `glm`, `claude`
   - `docs`: `agy`, `glm`, `claude`
-  Use `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.215/scripts/caddis_lanes.py" run --plan <plan-path> --phase N
+  Use `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.216/scripts/caddis_lanes.py" run --plan <plan-path> --phase N
   --type <type>` as the launch command. The chains are defaults, not limits on Claude: while Claude
   has budget, give any phase the `claude` lane. Override chains and model pins per project in
   `.caddis/config.toml` `[lanes.chains]` and `[lanes.models]`.
@@ -228,7 +231,7 @@ work; a headless one records the deviation in the Tracker. Write the launch comm
 phase — it is executed verbatim.
 
 **Choose each phase's Lane from the routing table.** Run
-`python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.215/scripts/caddis_routing.py" show --json`. A phase the orchestrator
+`python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.216/scripts/caddis_routing.py" show --json`. A phase the orchestrator
 does itself (verification, measurement, release judgement) uses the `critical` role. A phase whose
 Implementer line says "light" uses `light`. Every other phase uses `coding`. Take the first model
 of that role and write its Lane line as follows:
@@ -237,10 +240,10 @@ of that role and write its Lane line as follows:
 - `sonnet`: `claude — /model sonnet`
 - `claude`: `claude — this session`
 - `codex`: codex — `codex exec --ephemeral --sandbox workspace-write "HEADLESS RUN RULES. Read <plan path> and its Constraints. Implement Phase N only in the current checkout. Do not switch or create branches, commit, push, or edit files outside this phase. Run its exit gate and report the literal result."`
-- `agy`: agy — `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.215/scripts/caddis_spend.py" run --caller lane-pN -- agy --model <agy-model-id> --mode accept-edits --dangerously-skip-permissions --add-dir . --print-timeout 40m --output-format json -p "HEADLESS RUN RULES. Read <plan path> and its Constraints. Implement Phase N only in the current checkout. Do not switch or create branches, commit, push, or edit files outside this phase. Run its exit gate and report the literal result."`
+- `agy`: agy — `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.216/scripts/caddis_spend.py" run --caller lane-pN -- agy --model <agy-model-id> --mode accept-edits --dangerously-skip-permissions --add-dir . --print-timeout 40m --output-format json -p "HEADLESS RUN RULES. Read <plan path> and its Constraints. Implement Phase N only in the current checkout. Do not switch or create branches, commit, push, or edit files outside this phase. Run its exit gate and report the literal result."`
 
 Replace `<plan path>` and `N` (also in `lane-pN`) with this plan's path and phase number. Replace
-`<agy-model-id>` with the id that `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.215/scripts/caddis_routing.py" agy-model --effort <the effort
+`<agy-model-id>` with the id that `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.216/scripts/caddis_routing.py" agy-model --effort <the effort
 on this phase's Model line>` prints (it reads `AGY_MODEL_BY_EFFORT`; no effort gives `gemini-4-carbon-high`). Never type
 a model id from memory: it rots. Keep `--model <id>` BEFORE `-p` (agy reads `--model` only before `--print`). Without it
 agy runs its own default model, not the routed one (a downstream run, 2026-11-18: 7 of 7 lane runs had no `--model`, ran the
@@ -367,6 +370,10 @@ type: plan
 status: draft
 feature: <feature-slug>
 jira_epic: <KEY>
+jira_component: <component, when applicable>
+jira_affects_version: <version, when applicable>
+jira_granularity: plan
+jira_summary: <clean stakeholder-readable title>
 confluence_parent: <URL of the HLA or HLSA page>
 confluence_tracker: <URL of the tracker page, or confluence_tracker_parent: <URL>>
 creation-agent: caddis
@@ -537,7 +544,7 @@ Three rules: one attempt, one review.
 Notes holds "measured <key>=<value>" for each Requires measured key of the phase.
 ```
 
-`jira_epic`, `confluence_parent`, `confluence_tracker` and `confluence_tracker_parent`: Only when Step 1b gave them. Leave out a line that has no answer.
+`jira_epic`, `jira_component`, `jira_affects_version`, `jira_granularity`, `jira_summary`, `confluence_parent`, `confluence_tracker` and `confluence_tracker_parent`: Only when Step 1b gave them. Leave out a line that has no answer.
 
 Status words (one vocabulary, `scripts/caddis_status.py`): done is `done`, `merged`, `✅`, `☑`, `✔` or `✓`;
 `in progress`, `blocked` and `moved` name the other states; anything else (`not started`, `☐`) is to do. A cell
@@ -610,15 +617,18 @@ Small work that does not meet a trigger skips its block.
 
 **Trigger: The plan records a decision.** Record it with `/caddis:decide`.
 
-## Step 3b — Offer to publish the stories (interactive only)
-Skip this step in headless mode, and skip it when the plan frontmatter lacks either `jira_epic` or `confluence_parent`.
-Run `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.215/scripts/caddis_stories.py" sync --plan "<plan path>" --dry-run`.
-- Exit 0: show the `ACTION:` and `PAGE:` lines, then ask one AskUserQuestion: "Publish the stories to the Epic page now?
-  The page shows the plan status, for example draft. `/caddis:implement` re-syncs them after each phase." On yes, run
-  the same command without `--dry-run`. On no, print `Stories: not published - run /caddis:stories <plan path> later`.
-- Any non-zero exit, of the dry run or of the write (3 = no Confluence keys or the network failed; 1 or 4 = see
-  `/caddis:stories`): print `Stories: not published - exit <n> - <first output line>` and go on to Step 4. Never print
-  the token. The plan is still done.
+## Step 3b — Offer to sync the Jira Story (interactive only)
+Skip this step in headless mode, and skip it when the plan frontmatter has no `jira_epic:` (running `sync-stories` on such a plan prints `SKIPPED: no jira_epic` and exits 0).
+Run the tool-agnostic launcher (works identically in Claude Code and `agy`):
+
+```
+python "<home>/.caddis/bin/caddis_run.py" caddis_jira.py sync-stories --plan "<plan path>" --dry-run
+```
+
+- Exit 0: show the planned `CREATE` / `UPDATE` / `UNCHANGED` row(s), then ask one AskUserQuestion: "Sync the Jira Story to the Epic now? `/caddis:implement` keeps it updated after each phase." On yes, run the same command without `--dry-run` (it stamps `jira_story: <KEY>` in frontmatter). On no, print `Jira: not synced - run python "<home>/.caddis/bin/caddis_run.py" caddis_jira.py sync-stories --plan "<plan path>" later`.
+- Any non-zero exit, of the dry run or of the write (3 = no Jira keys or network failure; 1 or 4 = leak lint or bad input; see `/caddis:jira`): print `Jira: not synced - exit <n> - <first output line>` and go on to Step 4. Never print the token. The plan is still done.
+
+Only when the plan frontmatter also carries `confluence_parent` (legacy/optional): offer to preview and publish with `python "<home>/.caddis/bin/caddis_run.py" caddis_stories.py sync --plan "<plan path>" --dry-run` (same yes/no confirmation; warn and continue on non-zero exit; never print the token).
 
 The plan is a draft and may change after preflight. Publish only on the user's yes.
 

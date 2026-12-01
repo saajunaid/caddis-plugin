@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "version": "1.3.214",
- "generated": "2026-11-27 02:28 UTC",
+ "version": "1.3.215",
+ "generated": "2026-12-01 22:00 UTC",
  "commands": [
   {
    "name": "add-rules",
@@ -338,8 +338,7 @@
     "caddis_lanes.py",
     "caddis_routing.py",
     "caddis_spend.py",
-    "caddis_status.py",
-    "caddis_stories.py"
+    "caddis_status.py"
    ],
    "noArgs": false,
    "stage": "plan",
@@ -677,7 +676,6 @@
     "caddis_silence_watch.py",
     "caddis_spend.py",
     "caddis_status.py",
-    "caddis_stories.py",
     "caddis_tidy.py",
     "caddis_todo.py"
    ],
@@ -716,7 +714,7 @@
   },
   {
    "name": "jira",
-   "description": "Jira for a plan — read the Epic, run the human-gated Q&A loop, sync one Story per phase or per milestone, move issues through the workflow, set up a Jira dev dashboard",
+   "description": "Jira for a plan — read the Epic, run the human-gated Q&A loop, sync Stories by plan, milestone or phase, move issues through the workflow, set up a Jira dev dashboard",
    "hint": "<check | read KEY | qa-draft | qa-post | qa-pull | qa-status | sync-stories | transition | transition-milestone | dashboard-setup> [args]",
    "steps": [
     [

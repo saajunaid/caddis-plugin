@@ -129,13 +129,9 @@ def stable_command(script: str, home: Path | None = None) -> str:
     return f"{stable_prefix(home)} {script}"
 
 
-def install_launcher(src: str | os.PathLike, home: Path | None = None) -> bool:
-    """Copy `src` to `~/.caddis/bin/caddis_run.py` when the content differs. True when it wrote.
-
-    A temp file in the same folder, then os.replace: a reader never sees a half-written launcher. Raises on error;
-    the SessionStart hook catches it, because a launcher that cannot be refreshed must never stop a session."""
-    data = Path(src).read_bytes()
-    dest = launcher_path(home)
+def _write_if_changed(dest: Path, data: bytes, mode: int | None = None) -> bool:
+    """Write `data` to `dest` when the content differs. True when it wrote. A temp file in the same folder, then
+    os.replace: a reader never sees a half-written file. `mode` (POSIX) is set on the temp file first."""
     try:
         if dest.read_bytes() == data:
             return False
@@ -146,6 +142,8 @@ def install_launcher(src: str | os.PathLike, home: Path | None = None) -> bool:
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
+        if mode is not None:
+            os.chmod(tmp, mode)
         os.replace(tmp, dest)
     except BaseException:
         try:
@@ -154,6 +152,75 @@ def install_launcher(src: str | os.PathLike, home: Path | None = None) -> bool:
             pass
         raise
     return True
+
+
+def install_launcher(src: str | os.PathLike, home: Path | None = None) -> bool:
+    """Copy `src` to `~/.caddis/bin/caddis_run.py` when the content differs. True when it wrote.
+
+    Raises on error; the SessionStart hook catches it, because a launcher that cannot be refreshed must never stop a
+    session."""
+    return _write_if_changed(launcher_path(home), Path(src).read_bytes())
+
+
+# -- command shims beside the launcher ---------------------------------------------------------------------------------
+# Each shim finds caddis_run.py in ITS OWN folder (%~dp0, $PSScriptRoot, dirname "$0"), so it names no user path and
+# keeps working after every plugin update. On PATH they come from the npm CLI (`npm i -g @caddis/cli` adds the same
+# command names); add `~/.caddis/bin` to PATH yourself to use these shims directly.
+
+_CMD_SHIM = """@echo off
+rem {name}: written by caddis (caddis_run.py install_shims) at every session start. Do not edit.
+setlocal
+set "SHIM_PY=python"
+where python >nul 2>nul || set "SHIM_PY=py -3"
+%SHIM_PY% "%~dp0caddis_run.py" {script} %*
+exit /b %ERRORLEVEL%
+"""
+
+_PS1_SHIM = """# {name}: written by caddis (caddis_run.py install_shims) at every session start. Do not edit.
+$launcher = Join-Path $PSScriptRoot 'caddis_run.py'
+if (Get-Command python -CommandType Application -ErrorAction SilentlyContinue) {{
+    & python $launcher {script} @args
+}} elseif (Get-Command py -CommandType Application -ErrorAction SilentlyContinue) {{
+    & py -3 $launcher {script} @args
+}} else {{
+    [Console]::Error.WriteLine('{name}: python was not found on PATH')
+    exit 3
+}}
+exit $LASTEXITCODE
+"""
+
+_SH_SHIM = """#!/bin/sh
+# {name}: written by caddis (caddis_run.py install_shims) at every session start. Do not edit.
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 3
+if command -v python3 >/dev/null 2>&1; then py=python3
+elif command -v python >/dev/null 2>&1; then py=python
+else echo "{name}: python was not found on PATH" >&2; exit 3
+fi
+exec "$py" "$dir/caddis_run.py" {script} "$@"
+"""
+
+# command name -> the bare script name the launcher runs
+SHIMS = {"agy-loop": "caddis_agy_loop.py"}
+
+
+def install_shims(home: Path | None = None, windows: bool | None = None) -> list[str]:
+    """Write the command shims (`SHIMS`) into `~/.caddis/bin/`: `<name>.cmd` + `<name>.ps1` on Windows, an
+    executable `<name>` sh script elsewhere. Only changed files are written; returns their names. Raises on error
+    (the SessionStart hook catches it, like install_launcher)."""
+    windows = (os.name == "nt") if windows is None else windows
+    folder = launcher_path(home).parent
+    written: list[str] = []
+    for name, script in SHIMS.items():
+        if not valid_script_name(script):
+            raise ValueError(f"not a bare .py file name: {script!r}")
+        if windows:
+            files = [(f"{name}.cmd", _CMD_SHIM.replace("\n", "\r\n"), None), (f"{name}.ps1", _PS1_SHIM, None)]
+        else:
+            files = [(name, _SH_SHIM, 0o755)]
+        for fname, template, mode in files:
+            if _write_if_changed(folder / fname, template.format(name=name, script=script).encode("utf-8"), mode):
+                written.append(fname)
+    return written
 
 
 if __name__ == "__main__":

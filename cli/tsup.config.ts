@@ -9,6 +9,7 @@ export default defineConfig({
     'claude-oss': 'src/lanes/claude-oss.ts',
     'claude-glm': 'src/lanes/claude-glm.ts',
     'claude-deepseek': 'src/lanes/claude-deepseek.ts',
+    'agy-loop': 'src/lanes/agy-loop.ts',
   },
   format: ['esm'],
   target: 'node20.19',

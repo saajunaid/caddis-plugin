@@ -2358,6 +2358,23 @@ def _gate2_stories(name: str, plan: Path, got: _GatePlan, offline: bool, env, ji
         reasons.append("the plan has no '### Phase <id> - <title>' sections")
         return ""
     if offline:
+        try:
+            granularity, _ = jira.resolve_granularity(None, False, got.meta)
+        except ValueError as exc:
+            print(f"{name}: ERROR ({exc})")
+            return GATE_BAD_INPUT
+        if granularity == "plan":
+            try:
+                story = jira.resolve_plan_story(got.meta)
+            except ValueError as exc:
+                reasons.append(f"plan story: {exc}")
+                return ""
+            print(f"STORY: plan {story or '-'}")
+            if not story:
+                reasons.append("stories=0/1: no jira_story: key in plan frontmatter; run "
+                               "caddis_jira.py sync-stories --plan <plan>")
+                return "0/1"
+            return "1/1"
         missing = [f"P{p.pid}" for p in phases if not p.jira_story]
         for p in phases:
             print(f"STORY: P{p.pid} {p.jira_story or '-'}")
@@ -2372,15 +2389,16 @@ def _gate2_stories(name: str, plan: Path, got: _GatePlan, offline: bool, env, ji
         return _not_configured(name, "Jira", exc)
     try:
         issue_type, _ = jira.resolve_issue_type(None, got.meta, env)
-        # The plan's own `jira_granularity:` and `jira_component:` decide what the Stories are, as in sync-stories.
+        # The plan's own `jira_granularity:`, `jira_component:` and `jira_affects_version:` decide what the Stories are, as in sync-stories.
         granularity, _ = jira.resolve_granularity(None, False, got.meta)
-        units = jira.sync_units(got.text, phases, granularity)
+        units = jira.sync_units(got.text, phases, granularity, slug=jira.plan_slug(plan))
         components = jira.resolve_components(None, got.meta)
+        affects_versions = jira.resolve_affects_versions(None, got.meta)
     except ValueError as exc:
         print(f"{name}: ERROR ({exc})")
         return GATE_BAD_INPUT
     try:
-        sync = jira.plan_sync(adapter, jira.plan_slug(plan), units, got.epic, issue_type, components)
+        sync = jira.plan_sync(adapter, jira.plan_slug(plan), units, got.epic, issue_type, components, affects_versions)
     except jira.SyncError as err:
         if err.code == GATE_NOT_RUN:
             print(f"{name}: NOT RUN ({err.message})")

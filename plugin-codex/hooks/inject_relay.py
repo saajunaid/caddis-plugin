@@ -824,6 +824,8 @@ try:
     import caddis_run as _cr  # noqa: E402
 
     _cr.install_launcher(os.path.join(_sc4, "caddis_run.py"))
+    # The command shims beside it (`agy-loop`: .cmd + .ps1 on Windows, an sh script elsewhere).
+    _cr.install_shims()
 except Exception as _exc:
     _hook_note("stable launcher refresh", _exc)
 
