@@ -281,6 +281,10 @@ budget covers every `*.md` file there); put a longer note elsewhere, for example
 > 5. **Write** the relay below to a temp file, then
 >    `python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_workstreams.py" put <name> <temp-file> --require-status --expected-hash <hash>`.
 >    It refuses a relay whose last line is not a valid status line (see "Programme triggers" below).
+>    It also refuses a relay that drops an open item of the stored one: an `## Open questions / blockers`
+>    line, or a Next step line that names a PR, a path or a `bot:` name, that the new relay no longer
+>    names. Name each item again: in `## Done` if finished, as a `/caddis:park` slug if it must outlive
+>    this handoff, or where it moved. Use `--allow-dropped` only to drop an item on purpose.
 >    Exit 1 also means another session changed the relay since step 3: it prints the diff and writes
 >    nothing. Show the diff, merge by hand, and retry with the new hash. Never force it.
 > 6. **Refresh the index:** `caddis_workstreams.py render-index --session-id <id> --branch <branch>`.
@@ -311,6 +315,7 @@ generated:
 
 ## Next step (exact)
 <The single next action. Include the command/phase. Add a fallback if blocked.>
+Executor: <chosen per item, never one fixed worker: `session` (this session does it) or `bot:wave` (dispatch it) or a named worker, e.g. `PP5 -> bot:wave; PP6 -> session`. Never leave it out: "dispatch via bot:wave" was once lost in a handoff.>
 
 ## Read first on resume
 Paths are relative to the repo root.
@@ -362,6 +367,19 @@ relay's resume prompt must hold the sentence
 `Load every row of .caddis/relay/<name>.tasks.md with TaskCreate.`: Step 5 blocks a relay whose
 tasks file exists and is not named. If you wrote the relay before running this, rewrite it with
 Step 3, point 5.
+
+**A harness with no session-state file** (agy, Codex) has nothing for `tasks-file` to read. Write the
+session's open items to a JSON file in your scratch folder and pass it with `--items`. Each item is
+`{"subject": "...", "status": "pending|in_progress|blocked|done", "executor": "session|bot:wave|<worker>"}`;
+the executor is chosen per item, and `done` items are dropped:
+```
+python "${CLAUDE_PLUGIN_ROOT}/scripts/session_state.py" tasks-file --relay <name> --root . --items <json file>
+```
+It writes the same `.caddis/relay/<name>.tasks.md` table. The executor rides in the Subject as
+`[executor: <who>]`, so every reader of the file (`/caddis:catchup`, `/caddis:fleet-open`) sees it. The
+resume prompt keeps the sentence above word for word (a gate reads it); on a harness without
+`TaskCreate`, the reader loads the rows with that harness's own task tool (agy: `caddis_task_create`). If the harness has a `caddis_task_*` tool, its list is already this file: run
+`caddis_tasks.py --repo . --workstream <name> list` instead and write nothing twice.
 
 ## Step 4 — tidy finished artifacts
 Flip a prompt's or parking-lot item's frontmatter `status:` to `done` (or `superseded` / `dropped`) only if

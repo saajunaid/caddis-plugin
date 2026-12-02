@@ -470,6 +470,10 @@ def extract_state(transcript_path: str, max_bytes: int = TAIL_BYTES, carry=None)
                             status = str(args.get("status") or "").strip()
                             if status:
                                 task["status"] = status
+                            # A rename: keep the newest wording, or the tasks file shows the first.
+                            subject = str(args.get("subject") or "").strip()
+                            if subject:
+                                task["subject"] = subject
                             note = str(args.get("description") or "").strip()
                             if note:
                                 task["note"] = note
@@ -1026,14 +1030,66 @@ def _read_tasks_table(text: str) -> list[tuple[str, str, str]]:
     return rows
 
 
-def write_tasks_file(state_path: str, out_path: str, relay_name: str, session_id: str) -> int:
+def _live_state_text(state_path: str, session_id: str) -> str:
+    """The session-state text rebuilt from the live transcript, or "" when that is not possible.
+
+    `tasks-file` runs inside the handoff turn. The Stop hook has not yet rewritten the state file,
+    so the file lacks every task change made in this turn (2 Dec 2026: 2 of ~6 open tasks saved).
+    The transcript already holds those changes; the state file's carry covers the part of the
+    session that fell out of the tail."""
+    try:
+        transcript = find_transcript(session_id)
+        if not transcript:
+            return ""
+        live = extract_state(transcript, carry=read_carry(state_path))
+        return render(live, {"session": session_id})
+    except Exception:
+        return ""
+
+
+def _rows_from_items(items: object) -> list[tuple[str, str, str]]:
+    """(#, status, task) rows from a harness-neutral item list: [{subject, status?, executor?}].
+
+    A harness with no session-state file (agy, Codex) saves its open tasks this way. The executor
+    is chosen per item (`bot:wave`, `session`, a named worker) and rides in the subject as
+    `[executor: <who>]`, so the table keeps the three columns every reader already knows."""
+    if not isinstance(items, list):
+        raise ValueError("items must be a JSON list")
+    rows: list[tuple[str, str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("each item must be an object")
+        subject = " ".join(str(item.get("subject") or "").split())
+        if not subject:
+            continue
+        status = " ".join(str(item.get("status") or "pending").split()).lower()
+        status = {"completed": "done", "complete": "done"}.get(status, status)
+        if status not in ("pending", "in_progress", "blocked", "done", "deleted"):
+            status = "pending"  # an unknown word must not break the table or hide an open item
+        executor = " ".join(str(item.get("executor") or "").split())
+        if executor:
+            subject = "[executor: %s] %s" % (executor, subject)
+        rows.append((str(len(rows) + 1), status, subject))
+    return rows
+
+
+def write_tasks_file(state_path: str, out_path: str, relay_name: str, session_id: str,
+                     state_text: str = "", items: object = None) -> int:
     """Write the open tasks of a session-state file to `out_path`. Returns the row count.
+
+    `state_text` is a fresher rendering of the state (see `_live_state_text`); with none, the file
+    at `state_path` is read. `items` (see `_rows_from_items`) replaces both.
 
     With no open row it deletes an old tasks file and writes nothing: a stale list is worse
     than none, because the next session would reload finished work."""
     try:
-        with open(state_path, encoding="utf-8", errors="ignore") as fh:
-            rows = _read_tasks_table(fh.read())
+        if items is not None:
+            rows = _rows_from_items(items)
+        elif state_text:
+            rows = _read_tasks_table(state_text)
+        else:
+            with open(state_path, encoding="utf-8", errors="ignore") as fh:
+                rows = _read_tasks_table(fh.read())
     except OSError:
         return 0  # no state file: nothing is known, so an existing tasks file stays
     open_rows = [
@@ -1088,7 +1144,10 @@ def main(argv=None) -> int:
     prune_p.add_argument("--root", default="")
     prune_p.add_argument("--keep", type=int, default=STATE_KEEP)
     tasks_p = sub.add_parser("tasks-file", help="save this session's open tasks beside its relay")
-    tasks_p.add_argument("--session-id", required=True)
+    tasks_p.add_argument("--session-id", default="", help="required unless --items is given")
+    tasks_p.add_argument("--items", default="",
+                         help="a JSON file of open items [{subject, status?, executor?}], for a harness "
+                              "with no session-state file (agy, Codex)")
     tasks_p.add_argument("--relay", required=True, help="the workstream relay name")
     tasks_p.add_argument("--root", default="", help="the work repo: the tasks file is written here")
     tasks_p.add_argument("--state-root", default="",
@@ -1099,18 +1158,30 @@ def main(argv=None) -> int:
     try:
         if args.cmd == "tasks-file":
             sid = "".join(c for c in args.session_id if c.isalnum() or c in "-_")[:64]
-            if not sid or any(sep in args.relay for sep in ("/", "\\", "..")):
+            if (not sid and not args.items) or any(sep in args.relay for sep in ("/", "\\", "..")):
                 print("[TASKS] skipped: bad session id or relay name")
                 return 0
             out = os.path.join(_artifact_dir(root), "relay", args.relay + ".tasks.md")
+            if args.items:
+                try:
+                    with open(args.items, encoding="utf-8") as fh:
+                        items = json.load(fh)
+                    n = write_tasks_file("", out, args.relay, sid or "none", items=items)
+                except (OSError, ValueError) as exc:
+                    print("[TASKS] skipped: cannot use --items (%s)" % type(exc).__name__)
+                    return 0
+                print("[TASKS] %d open task(s) -> %s" % (n, out) if n else "[TASKS] none open")
+                return 0
             # The Stop hook writes the state file under the folder the session started in, which
             # can differ from the work repo that owns the relay.
             state = os.path.join(_artifact_dir(args.state_root or root), "session-state", sid + ".md")
             if not os.path.isfile(state):
                 print("[TASKS] no session-state file at %s; nothing saved (pass --state-root "
-                      "<the folder the session started in>)" % state)
+                      "<the folder the session started in>, or on a harness with no session state "
+                      "pass --items <json file of open items>)" % state)
                 return 0
-            n = write_tasks_file(state, out, args.relay, args.session_id)
+            n = write_tasks_file(state, out, args.relay, sid,
+                                 _live_state_text(state, sid))
             print("[TASKS] %d open task(s) -> %s" % (n, out) if n else "[TASKS] none open")
         elif args.cmd == "usage":
             transcript = args.transcript or find_transcript(args.session_id)

@@ -213,6 +213,107 @@ def _over_budget(name: str, text: str) -> str | None:
             f".caddis/relay/{name}.md.bak): .caddis/relay/ is git-ignored, so git keeps no history.")
 
 
+# ── an open item must not vanish from a rewritten relay ──────────────────────────────────────────
+# A relay is rewritten from scratch at every handoff, and git keeps no history of it. Across 14
+# rewrites of one relay, 15 owner-wait items vanished with no sign they were done, parked or moved
+# (2 Dec 2026). `put` now compares the stored relay with the new one.
+
+_SECTION = re.compile(r"^## ([^\n]*)\n(.*?)(?=^## |\Z)", re.MULTILINE | re.DOTALL)
+# What names an item without ambiguity: a PR or issue number, an Orca bot or a .caddis path. A backticked
+# word is NOT an anchor: `pytest` or `session` also appears in unrelated lines.
+_ANCHOR = re.compile(r"#\d+\b|\bbot:[a-z][\w-]*|\.caddis/[\w./-]+", re.IGNORECASE)
+# Words split on - and _ so a parking-lot slug (`kit-b-clamp-text`) shares words with the item it holds.
+_WORD = re.compile(r"[a-z0-9]{3,}")
+_STOP = frozenset("that this with from have been will into still needs need then than also when what "
+                  "which there their they them your must should would could about after before "
+                  "the and for are not but you its was has had can may our out via per "
+                  "owner decision wait waiting open".split())
+_NO_ITEM = frozenset({"none", "n/a", "na", "nil", "no", "nothing", "-"})
+_SAME_WORDS = 2  # at least this many content words (all of them, for a shorter item); else half of them
+
+
+def _open_items(text: str) -> list[str]:
+    """The open lines of a relay: every Open questions line, and each Next step line that names
+    something that must not be lost (a PR, a path or a bot). A plain next step is normally finished
+    and replaced, so it is not counted."""
+    items: list[str] = []
+    for heading, body in _SECTION.findall(text):
+        heading = heading.strip().lower()
+        if heading.startswith("open questions"):
+            anchored_only = False
+        elif heading.startswith("next step"):
+            anchored_only = True
+        else:
+            continue
+        in_fence = False
+        for raw in body.splitlines():
+            line = raw.strip()
+            if line.startswith("```"):
+                in_fence = not in_fence
+                continue
+            line = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", line).strip()
+            if in_fence or not line or line.strip(" .*_`").lower() in _NO_ITEM or line.startswith(("<", ">")):
+                continue
+            if anchored_only and not _ANCHOR.search(line):
+                continue
+            items.append(line)
+    return items
+
+
+def _anchor_regex(anchor: str) -> str:
+    """A pattern that finds ``anchor`` as a whole token. Its edges mirror what `_ANCHOR` extracts, so an item
+    always accounts for itself: `serve-sight#65` and `./.caddis/plans/x.md` match, `#65` is not `#650`,
+    `bot:core` is not `bot:core-2`, and `.caddis/plans/x` is not `.caddis/plans/x/y`."""
+    if anchor.startswith("#"):
+        return re.escape(anchor) + r"(?!\w)"
+    if anchor.startswith("bot:"):
+        return r"(?<!\w)" + re.escape(anchor) + r"(?![\w-])"
+    return r"(?<!\w)" + re.escape(anchor) + r"(?![\w/-]|\.\w)"
+
+
+def _item_words(text: str) -> set[str]:
+    return {w for w in _WORD.findall(text.lower()) if w not in _STOP}
+
+
+def vanished_items(old: str, new: str) -> list[str]:
+    """Open items of the ``old`` relay that the ``new`` relay no longer names.
+
+    An item is kept when every anchor it carries appears anywhere in ``new`` (a Done line, a parked
+    slug or a moved-to path all name it), or, with no anchor, when one line of ``new`` repeats half
+    of its content words (at least two, or all of them for a shorter item). A reworded item therefore
+    passes; a silently deleted one does not."""
+    body = split_document(new)[1]  # the frontmatter names `session_id`, `plan` and so on: not evidence
+    new_lower = body.lower()
+    new_word_sets = [_item_words(line) for line in body.splitlines()]
+    gone: list[str] = []
+    for item in _open_items(old):
+        anchors = {a.lower().rstrip(".,;:") for a in _ANCHOR.findall(item)}
+        if anchors:
+            # Token boundaries: a dropped `#65` is not named by `#650`, `bot:core` not by `bot:core-2`.
+            if all(re.search(_anchor_regex(a), new_lower) for a in anchors):
+                continue
+        else:
+            words = _item_words(item)
+            if not words:
+                if item.lower() in new_lower:
+                    continue
+            elif any(len(words & w) >= min(len(words), max(_SAME_WORDS, -(-len(words) // 2)))
+                     for w in new_word_sets):
+                continue
+        gone.append(item)
+    return gone
+
+
+def _vanished_refusal(items: list[str]) -> str:
+    shown = "\n".join(f"  - {_single_line(i, 140)}" for i in items[:8])
+    more = f"\n  ... and {len(items) - 8} more" if len(items) > 8 else ""
+    return (f"relay rejected: {len(items)} open item(s) of the stored relay are gone from the new one:\n"
+            f"{shown}{more}\n"
+            "For each one: if it is finished, name it in ## Done; if it must outlive this handoff, file it "
+            "with /caddis:park and name the slug in ## Open questions / blockers; if it moved, say where. "
+            "To drop it on purpose, run `put` again with --allow-dropped.")
+
+
 def _pointer_body(name: str, backup: str) -> str:
     """A short relay body for a migrated relay that is over the budget: the full text stays in ``backup``."""
     return (f"# Relay — {name}\n\n## Current workstream\n"
@@ -793,6 +894,8 @@ def main(argv: list[str] | None = None) -> int:
     put_p.add_argument("file", type=Path)
     put_p.add_argument("--expected-hash")
     put_p.add_argument("--require-status", action="store_true")
+    put_p.add_argument("--allow-dropped", action="store_true",
+                       help="write even when an open item of the stored relay is gone from the new one")
     put_p.add_argument("--session-id")
     put_p.add_argument("--branch")
     put_p.add_argument("--root", type=Path, default=Path("."))
@@ -888,6 +991,19 @@ def main(argv: list[str] | None = None) -> int:
         if refusal:
             sys.stderr.write(refusal + "\n")
             return 1
+        if not args.allow_dropped:
+            try:
+                stored, stored_hash = read_relay(args.root, args.name)
+            except (ValueError, UnicodeDecodeError, OSError):
+                stored, stored_hash = "", None  # an unreadable stored relay is write_relay's to report
+            # A stale hash is a concurrent edit: write_relay prints that diff, not a dropped-item list.
+            # Any hash other than the stored one (an old hash, or `none` on an existing relay) is a conflict:
+            # write_relay refuses it and prints the diff, so do not answer with a dropped-item list first.
+            stale = expected != stored_hash
+            gone = vanished_items(stored, content) if stored and not stale else []
+            if gone:
+                sys.stderr.write(_vanished_refusal(gone) + "\n")
+                return 1
         try:
             res = write_relay(args.root, args.name, content, expected)
         except ValueError as exc:
