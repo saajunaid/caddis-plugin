@@ -1073,6 +1073,16 @@ def _rows_from_items(items: object) -> list[tuple[str, str, str]]:
     return rows
 
 
+def _is_task_store(path: str) -> bool:
+    """True when `path` is a `caddis_task_*` list (scripts/caddis_tasks.py): its table header starts with `| ID |`.
+    `tasks-file` writes a 3-column table and replaces the whole file, so it must never touch such a list."""
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            return any(line.strip().lower().startswith("| id |") for line in fh)
+    except OSError:
+        return False
+
+
 def write_tasks_file(state_path: str, out_path: str, relay_name: str, session_id: str,
                      state_text: str = "", items: object = None) -> int:
     """Write the open tasks of a session-state file to `out_path`. Returns the row count.
@@ -1162,6 +1172,10 @@ def main(argv=None) -> int:
                 print("[TASKS] skipped: bad session id or relay name")
                 return 0
             out = os.path.join(_artifact_dir(root), "relay", args.relay + ".tasks.md")
+            if _is_task_store(out):
+                print("[TASKS] skipped: %s is the live caddis_task_* list; tasks-file would replace it. "
+                      "Add rows with caddis_task_create." % out)
+                return 0
             if args.items:
                 try:
                     with open(args.items, encoding="utf-8") as fh:

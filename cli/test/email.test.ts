@@ -512,6 +512,12 @@ describe('emailSetup interactive', () => {
 });
 
 describe('env file round trip', () => {
+  // Starting python and importing send_email can take over the 5 s default on a loaded Windows runner
+  // (main CI failed on this test twice, 2 Dec 2026). Each python call is bounded below the test limit, so a
+  // hung interpreter ends as a skip of that interpreter, not as a timeout of the whole test.
+  const PY_TIMEOUT_MS = 20_000;
+  const TEST_TIMEOUT_MS = 60_000;
+
   // A value with every character a naive writer could mangle: # = backslash, double quote, inner space.
   const TRICKY = 'p#a=b\\c"d e~f'; // caddis: not-secret
 
@@ -555,12 +561,12 @@ describe('env file round trip', () => {
       'import json,sys; sys.path.insert(0, sys.argv[1]); import send_email; from pathlib import Path; ' +
       'print(json.dumps(send_email.read_env(Path(sys.argv[2]))))';
     for (const py of ['python', 'python3']) {
-      const res = spawnSync(py, ['-c', code, scriptDir, file], { encoding: 'utf8' });
+      const res = spawnSync(py, ['-c', code, scriptDir, file], { encoding: 'utf8', timeout: PY_TIMEOUT_MS });
       if (res.status !== 0) continue; // no python, or older than 3.11 (no tomllib)
       expect(JSON.parse(res.stdout)).toEqual({ A_KEY: TRICKY, B_KEY: 'plain' });
       return;
     }
-  });
+  }, TEST_TIMEOUT_MS);
 
   it('rejects a secret the reader would change, with a clear message', async () => {
     for (const bad of ['"starts', 'ends"', "'x'", 'two\nlines']) {

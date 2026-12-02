@@ -377,9 +377,19 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/session_state.py" tasks-file --relay <name
 ```
 It writes the same `.caddis/relay/<name>.tasks.md` table. The executor rides in the Subject as
 `[executor: <who>]`, so every reader of the file (`/caddis:catchup`, `/caddis:fleet-open`) sees it. The
-resume prompt keeps the sentence above word for word (a gate reads it); on a harness without
-`TaskCreate`, the reader loads the rows with that harness's own task tool (agy: `caddis_task_create`). If the harness has a `caddis_task_*` tool, its list is already this file: run
-`caddis_tasks.py --repo . --workstream <name> list` instead and write nothing twice.
+resume prompt keeps the sentence above word for word (a gate reads it).
+
+**On agy, keep the task list in `caddis_task_*` from the start of the session.** Each `caddis_task_create` and
+`caddis_task_update` writes `.caddis/relay/<name>.tasks.md` at once (a 9-column table), so that file is already
+the list at handoff, and a session that ends without a handoff loses nothing. Do not run `tasks-file` for that
+relay: it replaces the whole file, and it refuses (`[TASKS] skipped`) when the file is a `caddis_task_*` list.
+Add an extra open item, such as one you hand to `bot:wave`, with `caddis_task_create` and `[executor: bot:wave]`
+at the start of its subject. Use `--items` only on a harness with no `caddis_task_*` tool. (agy's Stop hook cannot
+rebuild the list: its transcript holds tool output as free text, with no tool name and no task step.)
+
+**On resume**, a reader without `TaskCreate` runs `caddis_task_list` (or `caddis_tasks.py --repo . --workstream
+<name> list`) first and creates only the rows that are missing, with `caddis_task_create` (or `caddis_tasks.py
+--repo . --workstream <name> create`). A repeat create adds a duplicate.
 
 ## Step 4 — tidy finished artifacts
 Flip a prompt's or parking-lot item's frontmatter `status:` to `done` (or `superseded` / `dropped`) only if
