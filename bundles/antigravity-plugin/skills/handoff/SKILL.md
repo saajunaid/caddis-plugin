@@ -148,6 +148,10 @@ session name.
 - `CHECKPOINT: row 3 relay failed`: the relay is NOT written. A peer changed the relay after prepare: the
   script prints the diff and writes nothing. Run prepare again for the new hash, merge by hand, and finish
   again. Never force it.
+- `CHECKPOINT: row 3 relay failed` after `relay rejected: <n> open item(s) of the stored relay are gone`: name
+  each listed item again in the draft (Done, a parking-lot slug, or where it moved) and run the same finish
+  command. To drop one on purpose, add `--allow-dropped "<reason>"` to the finish command. Do not call `put`
+  yourself: finish runs the rows after it.
 - `CHECKPOINT: handover-check failed`: the relay is written, but it names a missing path or is over 4,000
   characters. There is no RESUME block. Fix the relay, then run prepare and finish again.
 - `ERROR after relay write: <reason>`: the relay is written (`relay written:` names it), but a later step
@@ -284,7 +288,10 @@ budget covers every `*.md` file there); put a longer note elsewhere, for example
 >    It also refuses a relay that drops an open item of the stored one: an `## Open questions / blockers`
 >    line, or a Next step line that names a PR, a path or a `bot:` name, that the new relay no longer
 >    names. Name each item again: in `## Done` if finished, as a `/caddis:park` slug if it must outlive
->    this handoff, or where it moved. Use `--allow-dropped` only to drop an item on purpose.
+>    this handoff, or where it moved. Use `--allow-dropped "<reason>"` only to drop an item on purpose; the
+>    reason is required and is printed with the dropped lines. A line that only says there is nothing open
+>    (`None.`, `(none)`, `Nothing blocking.`, `No open questions.`) is no item; text after such a first
+>    sentence still is.
 >    Exit 1 also means another session changed the relay since step 3: it prints the diff and writes
 >    nothing. Show the diff, merge by hand, and retry with the new hash. Never force it.
 > 6. **Refresh the index:** `caddis_workstreams.py render-index --session-id <id> --branch <branch>`.
@@ -381,8 +388,14 @@ resume prompt keeps the sentence above word for word (a gate reads it).
 
 **On agy, keep the task list in `caddis_task_*` from the start of the session.** Each `caddis_task_create` and
 `caddis_task_update` writes `.caddis/relay/<name>.tasks.md` at once (a 9-column table), so that file is already
-the list at handoff, and a session that ends without a handoff loses nothing. Do not run `tasks-file` for that
-relay: it replaces the whole file, and it refuses (`[TASKS] skipped`) when the file is a `caddis_task_*` list.
+the list at handoff, and a session that ends without a handoff loses nothing. Pass `workstream: <name>` (the
+relay name, resolved first) to every `caddis_task_*` call: with none the rows go to `default.tasks.md`, which no
+resume prompt names. You need not run `tasks-file` for that relay.
+
+**A Claude Code session that resumed such a list** runs `tasks-file` as usual. It sees the `caddis_task_*` list and
+updates it (`[TASKS] caddis_task_* list <path>: <n> updated, <n> added`): rows match by subject, a new open task is
+added, and a row this session never loaded is kept. If it prints `[TASKS] skipped`, the checklist row says
+`skipped` and the tasks were not saved: say so in the relay.
 Add an extra open item, such as one you hand to `bot:wave`, with `caddis_task_create` and `[executor: bot:wave]`
 at the start of its subject. Use `--items` only on a harness with no `caddis_task_*` tool. (agy's Stop hook cannot
 rebuild the list: its transcript holds tool output as free text, with no tool name and no task step.)

@@ -98,9 +98,11 @@ instead of overwriting), then show the index again. Only with no relays and no o
    `python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_relay_git.py" fetch <name>`. It reads only
    `refs/caddis/relay/<name>`, never checks out or merges, and refuses to replace a different local
    relay. Pass `--replace` only if the user confirms the local one may be overwritten.
-3. Load the saved tasks, the same way `/caddis:fleet-open` does: if `.caddis/relay/<name>.tasks.md` exists (table
-   `| Old # | Status | Subject |`), make one `TaskCreate` per row with the Subject as its subject, then a
-   `TaskUpdate` to `in_progress` for each row with Status `in_progress`. No file means 0 tasks. If this session
+3. Load the saved tasks, the same way `/caddis:fleet-open` does: if `.caddis/relay/<name>.tasks.md` exists, read
+   its table by the header names (`| Old # | Status | Subject |`, or agy's 9-column `| ID | Status | ... | Subject |
+   ... |`). Skip a row whose Status is `completed`, `done` or `deleted`. Make one `TaskCreate` per other row with the
+   Subject cell, unchanged, as its subject, then a `TaskUpdate` to `in_progress` for each row with Status
+   `in_progress`. No file means 0 tasks. If this session
    already holds tasks (`TaskList`), do not create a row whose subject is already there. Count them.
 4. Restate where you were and resume the workstream; name the number of tasks you loaded.
 

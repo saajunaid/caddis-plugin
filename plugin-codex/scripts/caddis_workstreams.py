@@ -229,6 +229,28 @@ _STOP = frozenset("that this with from have been will into still needs need then
                   "the and for are not but you its was has had can may our out via per "
                   "owner decision wait waiting open".split())
 _NO_ITEM = frozenset({"none", "n/a", "na", "nil", "no", "nothing", "-"})
+# A line that opens with a short "nothing here" sentence: `None for this workstream.`, `(none)`, `Nothing blocking.`,
+# `No open questions.`. Only that sentence is dropped; text after it is judged as an item, so `None open. On resume,
+# ask the owner whether ...` still counts. The sentence is strict on purpose: a marker word, at most one short
+# qualifier (`open`, `here`, `for <up to 4 words>`, ...), then `.`, `;`, `!`, `?`, `)` or the line end. So `None of
+# the UAT smoke tests pass yet.`, `No blockers except the sign-off`, `None for now, but ...` and `No open-source
+# license yet` stay items. A bare `No` is not a marker: `No owner reply on S2 yet` is a real item.
+_NONE_SENTENCE = re.compile(
+    r"^\(?\s*(?:none|nothing|n/a|nil|no\s+(?:open\s+)?(?:items?|questions?|blockers?|issues?|prs?))"
+    r"(?:\s+(?:open|here|yet|now|left|blocking|pending|so\s+far|(?:for|in)\s+[\w/-]+(?:\.[\w/-]+)*(?:\s+[\w/-]+(?:\.[\w/-]+)*){0,3}))?"
+    r"\s*(?:[.;!?]\s*\)?|\)|$)(?=\s|$)\s*",
+    re.IGNORECASE)
+
+
+def _drop_none_sentence(line: str) -> str:
+    """``line`` without a leading "nothing here" sentence (see `_NONE_SENTENCE`). A sentence that names a PR,
+    a path or a bot is kept whole: `Nothing new; PR #12 waits for bot:core` is an item."""
+    match = _NONE_SENTENCE.match(line)
+    if not match or _ANCHOR.search(match.group(0)):
+        return line
+    return line[match.end():].strip()
+
+
 _SAME_WORDS = 2  # at least this many content words (all of them, for a shorter item); else half of them
 
 
@@ -252,6 +274,8 @@ def _open_items(text: str) -> list[str]:
                 in_fence = not in_fence
                 continue
             line = re.sub(r"^(?:[-*+]|\d+[.)])\s+", "", line).strip()
+            if not in_fence:
+                line = _drop_none_sentence(line)
             if in_fence or not line or line.strip(" .*_`").lower() in _NO_ITEM or line.startswith(("<", ">")):
                 continue
             if anchored_only and not _ANCHOR.search(line):
@@ -311,7 +335,8 @@ def _vanished_refusal(items: list[str]) -> str:
             f"{shown}{more}\n"
             "For each one: if it is finished, name it in ## Done; if it must outlive this handoff, file it "
             "with /caddis:park and name the slug in ## Open questions / blockers; if it moved, say where. "
-            "To drop it on purpose, run `put` again with --allow-dropped.")
+            "To drop it on purpose, run `put` again with --allow-dropped \"<reason>\" (the reason is printed "
+            "with the dropped lines).")
 
 
 def _pointer_body(name: str, backup: str) -> str:
@@ -894,8 +919,9 @@ def main(argv: list[str] | None = None) -> int:
     put_p.add_argument("file", type=Path)
     put_p.add_argument("--expected-hash")
     put_p.add_argument("--require-status", action="store_true")
-    put_p.add_argument("--allow-dropped", action="store_true",
-                       help="write even when an open item of the stored relay is gone from the new one")
+    put_p.add_argument("--allow-dropped", metavar="REASON",
+                       help="write even when an open item of the stored relay is gone from the new one; "
+                            "REASON says why, and is printed with the dropped lines")
     put_p.add_argument("--session-id")
     put_p.add_argument("--branch")
     put_p.add_argument("--root", type=Path, default=Path("."))
@@ -991,19 +1017,23 @@ def main(argv: list[str] | None = None) -> int:
         if refusal:
             sys.stderr.write(refusal + "\n")
             return 1
-        if not args.allow_dropped:
-            try:
-                stored, stored_hash = read_relay(args.root, args.name)
-            except (ValueError, UnicodeDecodeError, OSError):
-                stored, stored_hash = "", None  # an unreadable stored relay is write_relay's to report
-            # A stale hash is a concurrent edit: write_relay prints that diff, not a dropped-item list.
-            # Any hash other than the stored one (an old hash, or `none` on an existing relay) is a conflict:
-            # write_relay refuses it and prints the diff, so do not answer with a dropped-item list first.
-            stale = expected != stored_hash
-            gone = vanished_items(stored, content) if stored and not stale else []
-            if gone:
-                sys.stderr.write(_vanished_refusal(gone) + "\n")
-                return 1
+        reason = None if args.allow_dropped is None else " ".join(args.allow_dropped.split())
+        if reason == "":
+            sys.stderr.write("relay rejected: --allow-dropped needs a reason, for example "
+                             "--allow-dropped \"parked as <slug>\"\n")
+            return 1
+        try:
+            stored, stored_hash = read_relay(args.root, args.name)
+        except (ValueError, UnicodeDecodeError, OSError):
+            stored, stored_hash = "", None  # an unreadable stored relay is write_relay's to report
+        # A stale hash is a concurrent edit: write_relay prints that diff, not a dropped-item list.
+        # Any hash other than the stored one (an old hash, or `none` on an existing relay) is a conflict:
+        # write_relay refuses it and prints the diff, so do not answer with a dropped-item list first.
+        stale = expected != stored_hash
+        gone = vanished_items(stored, content) if stored and not stale else []
+        if gone and reason is None:
+            sys.stderr.write(_vanished_refusal(gone) + "\n")
+            return 1
         try:
             res = write_relay(args.root, args.name, content, expected)
         except ValueError as exc:
@@ -1018,6 +1048,10 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError) as exc:
             # The relay is written; only the startup index is stale. Say so, but do not report a failed put.
             sys.stderr.write(f"relay written, but the index was not rendered: {exc}\n")
+        if gone:
+            # On stderr, so stdout stays the hash alone (callers read it). The handoff output shows both.
+            sys.stderr.write(f"dropped on purpose ({_single_line(reason, 140)}):\n"
+                             + "\n".join(f"  - {_single_line(i, 140)}" for i in gone) + "\n")
         print(res.content_hash)
         return 0
     elif args.command == "render-index":

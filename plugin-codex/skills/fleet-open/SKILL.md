@@ -12,7 +12,7 @@ for one of those rows. This command restores that role in one go.
 The argument is the role: `$ARGUMENTS`. If it is empty, list the roles of the newest sheet (Step 1)
 and ask which one — do not guess.
 
-Every fleet rule lives in `${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.220/scripts/caddis_fleet.py`; this command only calls it.
+Every fleet rule lives in `${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.221/scripts/caddis_fleet.py`; this command only calls it.
 Run each step in order. A step that says "stop" ends the command: print why, and nothing else.
 
 ## Step 1 — find the newest restart sheet that holds the role
@@ -40,7 +40,7 @@ Start line already names the session: `cd "<folder>"; claude --model <model> --e
 - `<name>` equals `<expected>` → go on.
 - Otherwise it must at least be a name of this role:
   ```
-  python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.220/scripts/caddis_fleet.py" role-of <name>
+  python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.221/scripts/caddis_fleet.py" role-of <name>
   ```
   prints `<role>` (the name is `<role>-<MMDD>-<HH>`) → go on, and note the name differs from the sheet.
 - Anything else → tell the owner to run `/rename <expected>` and then `/caddis:fleet-open <role>`
@@ -55,9 +55,10 @@ Read the role's relay (the roster's Relay column, `.caddis/relay/<old name>.md`)
 resume prompt in the sheet section — the fenced block under `### <n>. <role>`. It is the same prompt
 the old session wrote; do what it says, in order.
 
-Load the open tasks: every row of the tasks file (roster Tasks file column,
-`.caddis/relay/<old name>.tasks.md`, table `| Old # | Status | Subject |`) becomes one `TaskCreate`
-with the Subject as its subject. A row with Status `in_progress` then gets
+Load the open tasks: every open row of the tasks file (roster Tasks file column,
+`.caddis/relay/<old name>.tasks.md`) becomes one `TaskCreate` with the Subject cell, unchanged, as its subject.
+Read the table by its header names: `| Old # | Status | Subject |`, or agy's 9-column `| ID | Status | ... |
+Subject | ... |`. Skip a row whose Status is `completed`, `done` or `deleted`. A row with Status `in_progress` then gets
 `TaskUpdate` to `in_progress`. A remote role's rows are inline on the sheet under
 `Tasks (inline, remote session):` — load those the same way. Tasks file `none` → 0 tasks.
 Count the tasks you created; Step 6 reports it.
@@ -69,7 +70,7 @@ live local session whose role is in the roster (`caddis_fleet.py role-of <their 
 your own role. When a role has several names, address the newest:
 
 ```
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.220/scripts/caddis_fleet.py" newest <their role> --names-file <file with one name per line>
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.221/scripts/caddis_fleet.py" newest <their role> --names-file <file with one name per line>
 ```
 
 Send each one message, exactly: `<role> is now <name>` (your role, your name). Skip offline sessions
@@ -94,7 +95,7 @@ Record this session's presence (your session id is printed at session start as
 `[caddis] this session's id: <id>`; never guess one):
 
 ```
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.220/scripts/caddis_fleet.py" whoami --session-id <id> --name <name> --root .
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.221/scripts/caddis_fleet.py" whoami --session-id <id> --name <name> --root .
 ```
 
 Then print one line, and any `watcher not started:` lines under it:

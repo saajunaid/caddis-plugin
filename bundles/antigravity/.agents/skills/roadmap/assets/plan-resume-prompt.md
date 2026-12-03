@@ -72,6 +72,10 @@ STATUS: FAILED <reason>
 starts a fresh session for the same batch. Your relay must name the cards done, their commits and the next card. Do not
 call PushNotification for it.
 
+`put` also refuses a relay that drops an open item of the stored one (an Open questions line, or a Next step
+line that names a PR, a path or a `bot:` name). Name each such item again (in Done, as a parking-lot slug, or where it
+moved), then run `put` again. Use `--allow-dropped "<reason>"` only for a deliberate drop.
+
 Use `STATUS: CONTINUE` only when the next batch can start with no owner input. A missing or bad line counts as FAILED.
 An owner gate id has the form `<P>-OG<n>`: the plan's 2 to 4 capital-letter prefix (for example `PM-OG1`). Name the gate
 in the plan's decisions with that id. Any other form is a bad line.

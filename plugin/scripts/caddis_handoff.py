@@ -180,7 +180,16 @@ def _tasks_file(root: Path, session_id: str, name: str) -> tuple[str, str]:
     elif res.returncode != 0:
         status = "failed: " + (_output(res)[:200] or f"exit {res.returncode}")
     else:
-        status = "done"
+        # tasks-file always exits 0 so a handoff never blocks on it. A `[TASKS] skipped` line means the tasks
+        # were NOT saved: report it, or the next session reloads an older list.
+        # `[TASKS-FILE] skipped: <error>` is its catch-all for an unexpected error.
+        skipped = next((ln for ln in ((res.stdout or "") + "\n" + (res.stderr or "")).splitlines()
+                        if ln.startswith(("[TASKS] skipped", "[TASKS-FILE] skipped"))
+                        or (ln.startswith("[TASKS] no session-state file") and "nothing saved" in ln)), "")
+        # `no session-state file ...; nothing saved` has no word "skipped": its whole text is the reason.
+        rest = skipped.split("skipped", 1)[1] if "skipped" in skipped else skipped[len("[TASKS]"):]
+        reason = rest.lstrip(": ").strip()[:200]
+        status = ("skipped: " + reason if reason else "skipped") if skipped else "done"
     rel = f".caddis/relay/{name}.tasks.md"  # printed repo-relative, checked under the root
     if (root / rel).is_file():
         return status, f"{rel} (put this line in the resume prompt: Load every row of {rel} with TaskCreate.)"
@@ -317,8 +326,10 @@ def finish(args: argparse.Namespace) -> int:
         # `put` accepts `none` (lower case) or a lower-case SHA-256 hex digest.
         expected = args.expected_hash.strip().lower()
         # The sibling runs in the root: a relative --relay-file is made absolute against the caller's cwd first.
+        # `=` form: a reason that starts with `-` must not read as an option.
+        dropped = [] if args.allow_dropped is None else [f"--allow-dropped={args.allow_dropped}"]
         put = _run(root, "caddis_workstreams.py", "put", name, os.path.abspath(args.relay_file), "--require-status",
-                   "--expected-hash", expected, "--session-id", args.session_id, "--root", str(root))
+                   "--expected-hash", expected, "--session-id", args.session_id, "--root", str(root), *dropped)
     except Exception as exc:  # no traceback: the next step must be a clear line, and nothing was written
         print(f"CHECKPOINT: error before the relay write: {type(exc).__name__}: {exc}; the relay was not written")
         return 1
@@ -327,6 +338,8 @@ def finish(args: argparse.Namespace) -> int:
         print("CHECKPOINT: row 3 relay failed: the relay was not written; nothing after it ran")
         return 1
     print(f"relay written: .caddis/relay/{name}.md")
+    if dropped and (put.stderr or "").strip():
+        print(put.stderr.strip())  # `dropped on purpose (<reason>):` and the lines, so the owner sees them
     print(capture)
     state = {"resume": False}
     try:
@@ -650,6 +663,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--new-name", action="store_true",
                    help="FINISH: the owner asked for a new session name; passed to resume-block")
     p.add_argument("--idle", action="store_true", help="FINISH: no agent or background command runs")
+    p.add_argument("--allow-dropped", metavar="REASON",
+                   help="FINISH: write the relay even when it drops an open item of the stored one; REASON says "
+                        "why (passed to caddis_workstreams.py put, which prints it with the dropped lines)")
     t.add_argument("--movable", action="store_true",
                    help="print only what tidy would move now (no held plan, no collision): the set to carry")
     c = sub.add_parser("carry", help="copy own artifacts with their edits into the Step 4 docs-PR worktree")

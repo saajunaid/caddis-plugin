@@ -336,7 +336,11 @@ _TASKS_FILE_MAX = 64 * 1024
 
 
 def _saved_task_count(path: str) -> int:
-    """Rows of the `| Old # | Status | Subject |` table in a tasks file; 0 when absent or unreadable."""
+    """Open rows of the task table in a tasks file; 0 when absent or unreadable.
+
+    Two writers share the file name: `session_state.py tasks-file` (`| Old # | Status | Subject |`, open rows
+    only) and agy's `caddis_task_*` (`| ID | Status | ... | Subject | ...`, closed rows kept). So the Status
+    column is found by its header name, and a `completed`, `done` or `deleted` row is not counted."""
     try:
         if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) > _TASKS_FILE_MAX:
             return 0
@@ -344,12 +348,21 @@ def _saved_task_count(path: str) -> int:
             lines = handle.read().splitlines()
     except OSError:
         return 0
+    status_col = None
     count = 0
     for line in lines:
         row = line.strip()
-        if not row.startswith("|") or row.startswith("| Old #") or set(row) <= set("|-: "):
+        if not row.startswith("|") or set(row) <= set("|-: "):
             continue
-        count += 1
+        inner = row[1:-1] if row.endswith("|") and len(row) > 1 else row[1:]  # one edge pipe each side
+        cells = [c.strip().lower() for c in inner.split("|")]
+        if status_col is None:
+            if "status" in cells and "subject" in cells:
+                status_col = cells.index("status")  # the header row
+            continue
+        status = cells[status_col] if status_col < len(cells) else ""
+        if status not in ("completed", "done", "deleted"):
+            count += 1
     return count
 
 

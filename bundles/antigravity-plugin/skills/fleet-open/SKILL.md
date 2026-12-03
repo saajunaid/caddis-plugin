@@ -55,9 +55,10 @@ Read the role's relay (the roster's Relay column, `.caddis/relay/<old name>.md`)
 resume prompt in the sheet section — the fenced block under `### <n>. <role>`. It is the same prompt
 the old session wrote; do what it says, in order.
 
-Load the open tasks: every row of the tasks file (roster Tasks file column,
-`.caddis/relay/<old name>.tasks.md`, table `| Old # | Status | Subject |`) becomes one `TaskCreate`
-with the Subject as its subject. A row with Status `in_progress` then gets
+Load the open tasks: every open row of the tasks file (roster Tasks file column,
+`.caddis/relay/<old name>.tasks.md`) becomes one `TaskCreate` with the Subject cell, unchanged, as its subject.
+Read the table by its header names: `| Old # | Status | Subject |`, or agy's 9-column `| ID | Status | ... |
+Subject | ... |`. Skip a row whose Status is `completed`, `done` or `deleted`. A row with Status `in_progress` then gets
 `TaskUpdate` to `in_progress`. A remote role's rows are inline on the sheet under
 `Tasks (inline, remote session):` — load those the same way. Tasks file `none` → 0 tasks.
 Count the tasks you created; Step 6 reports it.

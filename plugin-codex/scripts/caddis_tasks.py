@@ -357,6 +357,69 @@ def clear_tasks(repo: Path | str, *, workstream: str = "default", completed_only
     return removed
 
 
+# Session task states (`session_state.py` render) -> this list's states. `done` and `deleted` both close a row.
+_SESSION_STATUS = {
+    "pending": "pending", "in_progress": "in_progress", "**in progress**": "in_progress", "blocked": "blocked",
+    "done": "completed", "completed": "completed", "deleted": "completed",
+}
+
+
+# session_state._trim cuts at 90 chars: 89 kept (fewer after rstrip of trailing spaces), then `…`.
+_CUT_PREFIX_MIN = 80
+
+
+def _subject_key(subject: str) -> str:
+    return " ".join(_clean_cell(subject).split()).casefold()
+
+
+def merge_session_rows(repo: Path | str, workstream: str, rows: list[tuple[str, str]]) -> dict:
+    """Fold a session's task rows, as (subject, status), into this list. Returns {"updated": n, "added": n}.
+
+    For a Claude Code handoff on a relay whose tasks file is already this list (an agy session wrote it). The
+    session loaded the open rows by subject, so a row is matched by its subject (spacing and case ignored):
+    its status is updated. A session row with no match is added, unless it is closed. A list row with no
+    session row is kept as it is: the session may never have loaded it, and a handoff must not drop it.
+    Runs under the same lock as `caddis_task_*`, so a live agy MCP server and a handoff cannot race."""
+    path = resolve_tasks_file(repo, workstream)
+    counts = {"updated": 0, "added": 0}
+    with _file_lock(path):
+        tasks = list_tasks(repo, workstream)
+        # Open rows only: the session loaded only those. A closed row with the same subject is history; matching
+        # it would leave the open row stale, or reopen the old one with its old fields.
+        by_subject: dict[str, dict] = {}
+        for t in tasks:
+            if t["status"] != "completed":
+                by_subject.setdefault(_subject_key(t["subject"]), t)
+        now = _now_utc()
+        for subject, status in rows:
+            clean = _clean_cell(subject)
+            if not clean:
+                continue
+            state = _SESSION_STATUS.get(str(status or "").strip().lower(), "pending")
+            key = _subject_key(clean)
+            task = by_subject.get(key)
+            prefix = key[:-1].rstrip()
+            if task is None and key.endswith("…") and len(prefix) >= _CUT_PREFIX_MIN:
+                # The session's table cut a long subject (`session_state._trim`, 90 chars): match the one open
+                # row that is longer and starts with it. A short subject that only ends in `…` is not a cut one.
+                hits = [t for k, t in by_subject.items() if len(k) > len(prefix) and k.startswith(prefix)]
+                task = hits[0] if len(hits) == 1 else None
+            if task is not None:
+                if task["status"] != state:
+                    task["status"] = state
+                    task["updated_at"] = now
+                    counts["updated"] += 1
+            elif state != "completed":
+                task = {"id": _next_id(tasks), "status": state, "priority": "", "track": "", "owner": "",
+                        "blocked_by": [], "subject": clean, "description": "", "updated_at": now}
+                tasks.append(task)
+                by_subject[_subject_key(clean)] = task
+                counts["added"] += 1
+        if counts["updated"] or counts["added"]:
+            _write_tasks(repo, workstream, tasks)
+    return counts
+
+
 def summarize(tasks: list[dict]) -> dict:
     counts = {s: 0 for s in VALID_STATUSES}
     for t in tasks:

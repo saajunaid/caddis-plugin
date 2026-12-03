@@ -20,6 +20,8 @@ tools do not carry their own ids on the way in, so state has to be correlated:
 
   - `TaskCreate` input carries {subject, description, activeForm} and NO id.
   - Its `tool_result` carries the id, as the text "Task #3 created successfully: <subject>".
+  - In Code Mode (a REPL call) that text is empty. The id is at `toolUseResult.task.id` on the
+    entry instead (2026-12-02, Claude Code 2.1.334): see `_code_mode_task_id`.
   - `TaskUpdate` input carries {task_id, status, description?} — incremental, not a snapshot.
   - `TodoWrite` input carries the WHOLE list every time, so the last one simply wins.
 
@@ -51,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import importlib
 import json
 import os
 import re
@@ -115,28 +118,33 @@ _CARRY_SUBJECT = 200
 
 _MAX_CREATED = 20
 _CREATED_PURPOSE = "git worktree add (transcript)"
-_created_cache: list = []
+_module_cache: dict = {}
 
 
-def _created_module():
-    """`caddis_created`, or None. In the plugin it sits beside this file; in the source tree it is in `scripts/`
-    (found from this file's place and tried last, so it can never shadow anything)."""
-    if _created_cache:
-        return _created_cache[0]
+def _script_module(name: str):
+    """The caddis script module `name`, or None. In the plugin it sits beside this file; in the source tree it
+    is in `scripts/` (found from this file's place and tried last, so it can never shadow anything)."""
+    if name in _module_cache:
+        return _module_cache[name]
     module = None
     try:
         try:
-            import caddis_created as module
+            module = importlib.import_module(name)
         except ImportError:
             sources = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                                    "scripts")
             if os.path.isdir(sources) and sources not in sys.path:
                 sys.path.append(sources)
-            import caddis_created as module
+            module = importlib.import_module(name)
     except Exception:
         module = None
-    _created_cache.append(module)
+    _module_cache[name] = module
     return module
+
+
+def _created_module():
+    """`caddis_created`, or None."""
+    return _script_module("caddis_created")
 
 
 _PUNCT_ONLY = re.compile(r"^[();<>|&]+$")
@@ -399,6 +407,28 @@ def _from_carry(carry) -> tuple:
     return tasks, order, todos, files, branch
 
 
+def _code_mode_task_id(event) -> str:
+    """The id of a task created inside Code Mode, or "" when this entry does not carry one.
+
+    In Code Mode a TaskCreate runs inside a REPL call. Its tool_result has empty text, so there
+    is no "Task #N". The id sits on the entry instead, at `toolUseResult.task.id`. That shape is
+    undocumented and may change, so this is a fallback only, and it never raises.
+
+    `toolUseResult` belongs to the entry, not to one block. Use it only when the entry holds
+    exactly one tool_result block; with more, the id could belong to any of them.
+    """
+    try:
+        blocks = [b for b in _content_blocks(event) if b.get("type") == "tool_result"]
+        if len(blocks) != 1:
+            return ""
+        result = event.get("toolUseResult")
+        task = result.get("task") if isinstance(result, dict) else None
+        task_id = str(task.get("id", "")).strip() if isinstance(task, dict) else ""
+        return task_id if task_id.isascii() and task_id.isdigit() else ""
+    except Exception:
+        return ""
+
+
 def extract_state(transcript_path: str, max_bytes: int = TAIL_BYTES, carry=None) -> dict:
     """Single forward pass over the transcript tail. Empty lists when there is nothing to say.
 
@@ -510,8 +540,8 @@ def extract_state(transcript_path: str, max_bytes: int = TAIL_BYTES, carry=None)
                     created = pending_creates.pop(str(block.get("tool_use_id")), None)
                     if created:
                         match = _TASK_ID_RE.search(_text_of(block))
-                        if match:
-                            task_id = match.group(1)
+                        task_id = match.group(1) if match else _code_mode_task_id(event)
+                        if task_id:
                             if task_id not in tasks:
                                 order.append(task_id)
                             tasks[task_id] = created
@@ -1075,12 +1105,59 @@ def _rows_from_items(items: object) -> list[tuple[str, str, str]]:
 
 def _is_task_store(path: str) -> bool:
     """True when `path` is a `caddis_task_*` list (scripts/caddis_tasks.py): its table header starts with `| ID |`.
-    `tasks-file` writes a 3-column table and replaces the whole file, so it must never touch such a list."""
+    `tasks-file` writes a 3-column table and replaces the whole file, so it must never replace such a list:
+    `merge_into_task_store` updates it instead."""
     try:
         with open(path, encoding="utf-8", errors="ignore") as fh:
             return any(line.strip().lower().startswith("| id |") for line in fh)
     except OSError:
         return False
+
+
+_CADDIS_MARKER = re.compile(r"\s*<!-- caddis: .*?-->\s*$")
+
+
+def _session_rows(state_path: str, state_text: str = "", items: object = None) -> list[tuple[str, str, str]]:
+    """Every task row of the session, open or not, as (#, status, task). Raises OSError when the state file
+    cannot be read."""
+    if items is not None:
+        return _rows_from_items(items)
+    if state_text:
+        return _read_tasks_table(state_text)
+    with open(state_path, encoding="utf-8", errors="ignore") as fh:
+        return _read_tasks_table(fh.read())
+
+
+def merge_into_task_store(state_path: str, out_path: str, relay_name: str, state_text: str = "",
+                          items: object = None) -> str:
+    """Fold this session's tasks into the `caddis_task_*` list at `out_path`; return the `[TASKS]` line.
+
+    An agy session keeps its list in that 9-column file. A Claude Code session that resumed the relay loaded the
+    open rows and then worked on them. Replacing the file would drop the list's own fields; skipping it would
+    lose this session's changes (the next session would reload the old list). So update it, through
+    `caddis_tasks.merge_session_rows` (its lock, its format). Returns a `[TASKS] skipped` line when that is
+    not possible, so the handoff can report the tasks as not saved."""
+    tasks = _script_module("caddis_tasks")
+    if tasks is None or not hasattr(tasks, "merge_session_rows"):
+        return ("[TASKS] skipped: %s is a caddis_task_* list and caddis_tasks.py is not installed; "
+                "add rows with caddis_task_create" % out_path)
+    repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(out_path))))
+    try:
+        if os.path.normcase(os.path.realpath(str(tasks.resolve_tasks_file(repo, relay_name)))) != \
+                os.path.normcase(os.path.realpath(out_path)):
+            return "[TASKS] skipped: %s is not where caddis_tasks.py keeps the %s list" % (out_path, relay_name)
+        rows = _session_rows(state_path, state_text, items)
+    except (OSError, ValueError) as exc:
+        return "[TASKS] skipped: cannot read the session's tasks (%s)" % type(exc).__name__
+    try:
+        # caddis_tasks maps the session's states (`**IN PROGRESS**`, `done`, ...) itself. render() adds a
+        # `<!-- caddis: ... -->` marker to a seeded task: drop it, or the subject never matches. (A subject that
+        # render() cut ends in `…`; caddis_tasks matches it by its prefix.)
+        counts = tasks.merge_session_rows(
+            repo, relay_name, [(_CADDIS_MARKER.sub("", task).strip(), st) for _n, st, task in rows])
+    except Exception as exc:  # a lock timeout or a write error: the tasks were not saved, so say skipped
+        return "[TASKS] skipped: cannot update the caddis_task_* list (%s)" % type(exc).__name__
+    return "[TASKS] caddis_task_* list %s: %d updated, %d added" % (out_path, counts["updated"], counts["added"])
 
 
 def write_tasks_file(state_path: str, out_path: str, relay_name: str, session_id: str,
@@ -1093,13 +1170,7 @@ def write_tasks_file(state_path: str, out_path: str, relay_name: str, session_id
     With no open row it deletes an old tasks file and writes nothing: a stale list is worse
     than none, because the next session would reload finished work."""
     try:
-        if items is not None:
-            rows = _rows_from_items(items)
-        elif state_text:
-            rows = _read_tasks_table(state_text)
-        else:
-            with open(state_path, encoding="utf-8", errors="ignore") as fh:
-                rows = _read_tasks_table(fh.read())
+        rows = _session_rows(state_path, state_text, items)
     except OSError:
         return 0  # no state file: nothing is known, so an existing tasks file stays
     open_rows = [
@@ -1172,14 +1243,14 @@ def main(argv=None) -> int:
                 print("[TASKS] skipped: bad session id or relay name")
                 return 0
             out = os.path.join(_artifact_dir(root), "relay", args.relay + ".tasks.md")
-            if _is_task_store(out):
-                print("[TASKS] skipped: %s is the live caddis_task_* list; tasks-file would replace it. "
-                      "Add rows with caddis_task_create." % out)
-                return 0
+            store = _is_task_store(out)
             if args.items:
                 try:
                     with open(args.items, encoding="utf-8") as fh:
                         items = json.load(fh)
+                    if store:
+                        print(merge_into_task_store("", out, args.relay, items=items))
+                        return 0
                     n = write_tasks_file("", out, args.relay, sid or "none", items=items)
                 except (OSError, ValueError) as exc:
                     print("[TASKS] skipped: cannot use --items (%s)" % type(exc).__name__)
@@ -1193,6 +1264,9 @@ def main(argv=None) -> int:
                 print("[TASKS] no session-state file at %s; nothing saved (pass --state-root "
                       "<the folder the session started in>, or on a harness with no session state "
                       "pass --items <json file of open items>)" % state)
+                return 0
+            if store:
+                print(merge_into_task_store(state, out, args.relay, _live_state_text(state, sid)))
                 return 0
             n = write_tasks_file(state, out, args.relay, sid,
                                  _live_state_text(state, sid))
