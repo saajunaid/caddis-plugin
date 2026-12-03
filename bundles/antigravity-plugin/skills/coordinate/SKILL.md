@@ -217,7 +217,25 @@ and 7.3. While the queue is frozen (section 5 step 1), do steps 3.1 to 3.3 only.
    ```
    python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_coordinate.py" queue set --repo <R> --pr <n> --state <state> --why-waiting '<one sentence>' --json
    ```
-3. Check the ready rule R1-R6 (design 1) with `gh`, in the design's order. For R4, also run this. Exit 3
+3. Check the ready rule R1-R6 (design 1) with `gh`, in the design's order.
+   **R3 exemption, roadmap status PRs (owner, 3 Dec 2026).** `caddis_roadmap.py` opens these PRs and sends
+   `reviews: 0`. The PR needs no review, whatever `reviews.count` says, only when ALL of these hold. Read
+   `gh pr view <n> --json headRefName`, `gh pr diff <n> --name-only` (every file; `--json files` stops at 100) and `gh pr diff <n>`:
+   1. The head branch starts `roadmap/` or `roadmap-rollup/`.
+   2. Every changed file is a `roadmap.md` under `.caddis/roadmaps/` (`.caddis/roadmaps/<slug>/roadmap.md`). Not
+      `tracker.md`, not any other file.
+   3. Every changed line is a row of the `## Milestones` or the `## Blockers` table. No other line changes: no
+      prose, no `Runner host:` or `Exit setup:` line, nothing under `## Notes`.
+   4. Milestones: no row is added or removed. In a changed row, only the `Status` and `Target` cells change, and
+      `Status` becomes neither `not-needed` nor `done` (only `rollup` writes `done`; a PR that sets `done` gets the
+      full review). `Owner`, `Exit check` and every other cell stay the same.
+   5. Blockers: rows are only added or removed whole (no row is edited in place). An added row's `Check` is `-`, or
+      an ISO date `YYYY-MM-DD` in a `calendar` row. No `owner-gate` row is removed.
+
+   If any item fails, or you are not sure, R3 applies in full. The exemption changes only R3: R1 (green CI at the
+   watched head), R2, R4-R6 and the merge warning (step 3.9) still apply.
+
+   For R4, also run this. Exit 3
    means the PR changes `.caddis/coordinator.md`, so it is owner-only (section 2, step 5). Any other non-zero
    exit (for example `gh pr diff` refused a very large diff) means not ready: block the PR and tell the owner:
    ```

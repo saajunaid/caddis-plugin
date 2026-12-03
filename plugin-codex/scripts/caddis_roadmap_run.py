@@ -1428,7 +1428,7 @@ def _roadmap_write(ctx: _Ctx, roadmap_cmd: Sequence[str], args: list[str]) -> in
     """Run one `caddis_roadmap.py` write as a child process with CADDIS_HEADLESS=1; return its exit code."""
     if "--by-owner" in args:
         raise ValueError("the runner never makes an owner-only roadmap change")
-    argv = [*roadmap_cmd, *args, "--roadmap", ctx.target.slug, "--root", str(ctx.repo)]
+    argv = [*roadmap_cmd, *args, "--roadmap", ctx.target.slug, "--root", str(ctx.repo), "--merge"]
     try:
         proc = subprocess.run(argv, cwd=ctx.repo, env=runner_env(), stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, encoding="utf-8", errors="replace", timeout=ROADMAP_WRITE_TIMEOUT_S)
@@ -2298,7 +2298,8 @@ def _publish_and_wait(ctx: _Ctx, repo: Path, slug: str, mid: str, plan: str, pha
     try:  # from here to the waiting record, ANY failure removes the claim and stops FAILED (not restartable)
         title = f"{plan} phase {phase}" + (f": {_phase_title(plan_text, phase)}"
                                            if _phase_title(plan_text, phase) else "")
-        body = f"Opened by caddis_roadmap_run.py for roadmap {slug}, milestone {mid}, {ref}."
+        # `Release note: none`: app-ci (v1.5.0) check-release-note refuses a body with no `Release note:` line.
+        body = f"Opened by caddis_roadmap_run.py for roadmap {slug}, milestone {mid}, {ref}.\n\nRelease note: none\n"
         made_branches.add(branch)  # recorded BEFORE the push: a push that lands and a PR that fails do not lock it out
         _write_record(branches_file, {**_read_record(branches_file), "branches": sorted(made_branches)})
         url = publish(repo, branch, after.branch, title, body)

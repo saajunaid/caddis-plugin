@@ -1034,12 +1034,15 @@ def _md_to_wiki(text: str) -> str:
     return "".join(out)
 
 
-def _adf_para(text: str, strong: str | None = None) -> dict:
+def _adf_para(text: str, strong: str | None = None, breaks: bool = False) -> dict:
     nodes: list[dict] = []
     if strong:
         nodes.append({"type": "text", "text": strong, "marks": [{"type": "strong"}]})
-    if text:
-        nodes.append({"type": "text", "text": (" " if strong else "") + text})
+    for i, line in enumerate((text or "").split("\n") if breaks else [text or ""]):  # breaks: a hardBreak per line
+        if i:
+            nodes.append({"type": "hardBreak"})
+        if line:
+            nodes.append({"type": "text", "text": (" " if strong and i == 0 else "") + line})
     return {"type": "paragraph", "content": nodes}
 
 
@@ -1075,13 +1078,16 @@ def _qa_rows(open_qs: list[dict], defaults: list[dict]) -> list[tuple[str, str, 
 
 
 def qa_round_wiki(epic: str, rnd: int, open_qs: list[dict], defaults: list[dict]) -> str:
-    """One Q&A round as Jira wiki markup (Data Center): numbered question blocks, then a flat summary table."""
+    """One Q&A round as Jira wiki markup (Data Center): numbered question blocks, then a flat summary table.
+    A question is the author's own wiki markup (`*bold*`, `* ` bullets, `# ` lines) with its line breaks kept: it is
+    not escaped. The person reads the exact comment in the preview before approving it."""
     lines = [f"h3. Questions for {epic}, round {rnd}", QA_REPLY_HINT, ""]
-    lines += [f"*{q['id']}* {_wiki_escape(q['text'])}" for q in open_qs]
+    for i, q in enumerate(open_qs):  # a blank line between blocks: a list or macro never runs into the next id
+        lines += ([""] if i else []) + [f"*{q['id']}* {q['text']}"]
     if defaults:
         lines += ["", f"h4. {QA_DEFAULTS_HEAD}"]
-        lines += [f"*{q['id']}* {_wiki_escape(q['text'])} Default: {_wiki_escape(q.get('default') or '')}"
-                  for q in defaults]
+        for i, q in enumerate(defaults):  # Default on its own line: after a `* item` it would join the bullet
+            lines += ([""] if i else []) + [f"*{q['id']}* {q['text']}", f"Default: {q.get('default') or ''}"]
     lines += ["", "||Id||Blocking||Status||"] + [f"|{a}|{b}|{c}|" for a, b, c in _qa_rows(open_qs, defaults)]
     lines += ["", f"\\[{qa_marker(epic, rnd)}\\]"]
     return "\n".join(lines)
@@ -1097,16 +1103,17 @@ def _adf_table(header: tuple, rows: list[tuple]) -> dict:
 def qa_round_to_adf(epic: str, rnd: int, open_qs: list[dict], defaults: list[dict]) -> dict:
     """One Q&A round as an ADF document (Cloud): the ids in bold, one paragraph each, then a summary table."""
     content = [_adf_heading(3, f"Questions for {epic}, round {rnd}"), _adf_para(QA_REPLY_HINT)]
-    content += [_adf_para(q["text"], strong=q["id"]) for q in open_qs]
+    content += [_adf_para(q["text"], strong=q["id"], breaks=True) for q in open_qs]
     if defaults:
         content.append(_adf_heading(4, QA_DEFAULTS_HEAD))
-        content += [_adf_para(f"{q['text']} Default: {q.get('default') or ''}", strong=q["id"]) for q in defaults]
+        content += [_adf_para(f"{q['text']}\nDefault: {q.get('default') or ''}", strong=q["id"], breaks=True)
+                    for q in defaults]
     content.append(_adf_table(("Id", "Blocking", "Status"), _qa_rows(open_qs, defaults)))
     content.append(_adf_para(f"[{qa_marker(epic, rnd)}]"))
     return {"type": "doc", "version": 1, "content": content}
 
 
-QA_FORMAT = 1  # bump when the rendered comment changes shape: an old approval then no longer matches
+QA_FORMAT = 2  # bump when the rendered comment changes shape: an old approval then no longer matches
 
 
 def qa_content_hash(epic: str, rnd: int, open_qs: list[dict], defaults: list[dict]) -> str:
@@ -1237,7 +1244,7 @@ def render_draft(ledger: dict, rnd: int) -> str:
             lines.append(f"Default: {q.get('default') or ''}")
         if not q.get("blocking", True):
             lines.append("Blocking: no")
-        lines += [q["text"], ""]
+        lines += [q["text"], ""]  # a multi-line text keeps its line breaks
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -1248,7 +1255,8 @@ _DRAFT_BLOCKING = re.compile(r"^blocking\s*:\s*(yes|no|true|false)\s*$", re.I)
 
 
 def parse_draft(text: str) -> list[dict]:
-    """The question entries of an edited draft: {id (None for NEW), state, text, default}."""
+    """The question entries of an edited draft: {id (None for NEW), state, text, default}. The text keeps its line
+    breaks (each line is stripped; a blank line inside it stays)."""
     _, sep, body = text.partition("\n## Questions")
     body = body if sep else text
     parts = _DRAFT_HEAD.split(body)
@@ -1260,7 +1268,11 @@ def parse_draft(text: str) -> list[dict]:
         state, default, words, blocking = "OPEN", None, [], True
         for raw in chunk.splitlines():
             line = raw.strip()
-            if not line or line.startswith("<!--"):
+            if line.startswith("<!--"):
+                continue
+            if not line:
+                if words:  # a blank line inside a question stays; leading and trailing ones are dropped
+                    words.append("")
                 continue
             if m := _DRAFT_STATE.match(line):
                 state = m.group(1).upper()
@@ -1274,7 +1286,7 @@ def parse_draft(text: str) -> list[dict]:
             raise ValueError(f"### {head}: State must be one of {', '.join(DRAFT_STATES)} in a draft")
         if state == "DEFAULTED" and not default:
             raise ValueError(f"### {head}: State DEFAULTED needs a 'Default: <answer>' line")
-        entries.append({"id": None if head == "NEW" else head, "state": state, "text": " ".join(words),
+        entries.append({"id": None if head == "NEW" else head, "state": state, "text": "\n".join(words).strip("\n"),
                         "default": default if state == "DEFAULTED" else None, "blocking": blocking})
     return entries
 
@@ -1359,9 +1371,10 @@ def promote_decision(root, ledger: dict, q: dict) -> Path | None:
     rnd = _round_rec(ledger, q["round"]) or {}
     path.write_text("\n".join([
         "---", "type: adr", "status: current", f"found: {today}", "---", "",
-        f"# {ledger['epic']} {q['id']}: {q['text']}", "",
+        f"# {ledger['epic']} {q['id']}: {q['text'].split(chr(10), 1)[0]}", "",  # first line only: no second H1
         "## Context",
-        f"Asked in the Jira Q&A round {q['round']} on {ledger['epic']} (comment {rnd.get('comment_id') or '-'}).", "",
+        f"Asked in the Jira Q&A round {q['round']} on {ledger['epic']} (comment {rnd.get('comment_id') or '-'}).",
+        *(["", *("> " + ln for ln in q["text"].split("\n"))] if "\n" in q["text"] else []), "",
         "## Decision", q.get("answer") or "", "",
         "## Consequences",
         f"Recorded by caddis qa-pull from Jira comment {q.get('answer_comment_id')}. A later answer in Jira needs a "
@@ -2312,7 +2325,13 @@ def cmd_qa_draft(args, env, factory) -> int:
         ledger["rounds"].append({"round": rnd, "created_at": _now(), "posted_at": None, "comment_id": None,
                                  "approved_sha256": None, "question_ids": []})
     for text in args.question or []:
-        text = re.sub(r"\s+", " ", text).strip()
+        lines = [ln.strip() for ln in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+        text = "\n".join(lines).strip()  # line breaks stay: the question is the author's own wiki markup
+        bad = next((ln for ln in lines if ln.startswith("<!--") or _DRAFT_HEAD.match(ln) or _DRAFT_STATE.match(ln)
+                    or _DRAFT_DEFAULT.match(ln) or _DRAFT_BLOCKING.match(ln)), None)
+        if bad:
+            return _err("ERROR: a question line cannot start with '###', '<!--', 'State:', 'Default:' or 'Blocking:' "
+                        f"(the draft file reads it as a field): {bad[:60]}", caddis_exit.ERROR)
         if text:
             _add_question(ledger, rnd, text)
     open_qs, defaults = _round_split(ledger, rnd)
@@ -2377,7 +2396,8 @@ def cmd_qa_post(args, env, factory) -> int:
         return caddis_exit.CLEAN
     if not approval_matches(args.approve, digest):
         return _err("REFUSED: the approval does not match the text now (an edit after the preview, or a wrong hash). "
-                    "Preview again and approve the new hash. Nothing was sent.", caddis_exit.BLOCKED)
+                    "A caddis upgrade can also change the hash. Preview again and approve the new hash. Nothing was "
+                    "sent.", caddis_exit.BLOCKED)
     adapter.arm_writes()
     try:
         resp = adapter.write("POST", path, payload)

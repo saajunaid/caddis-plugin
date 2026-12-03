@@ -42,10 +42,14 @@ Rules the runner trusts unattended:
 
 Writes (`set`, `block`, `unblock`, `rollup`, `recheck`) take `<git common dir>/caddis-roadmaps/<slug>.write.lock`,
 commit on a `roadmap/<slug>-<id>-<utc>` branch made from `origin/<default>` in a temp worktree, push, open a PR with
-`gh api` (the account comes from GH_TOKEN when set) and hand it to `caddis_merge_chain.py --docs-only`. `--dry-run`
-prints the diff it would write and the commands it would run, and runs and writes nothing.
+`gh api` (the account comes from GH_TOKEN when set) and stop at "PR open": they print the PR number, the head SHA
+and the `bot:core` queue line, and the merge goes through the queue (owner policy 24 Nov 2026). `--merge` hands the
+PR to `caddis_merge_chain.py --docs-only` here instead; only the roadmap runner (`caddis_roadmap_run.py`) and the
+scheduled recheck task (`roadmap-recheck.ps1`) pass it (decision 2026-12-02-roadmap-runner-keeps-self-merge).
+`--dry-run` prints the diff it would write and the commands it would run, and runs and writes nothing.
 
-Exit codes (caddis_exit): 0 clean, 1 blocked (nothing ready, check failing, PR not merged), 3 could not run
+Exit codes (caddis_exit): 0 clean (a write without `--merge`: the PR is open), 1 blocked (nothing ready, check
+failing, PR not merged with `--merge`), 3 could not run
 (no origin, no roadmap, lock busy, an exit check or Exit setup that cannot run in the merged checkout), 4 error
 (malformed roadmap, unknown id, column or value, refused change).
 
@@ -54,13 +58,13 @@ Usage: caddis_roadmap.py list [--root DIR] [--json]
        caddis_roadmap.py next --roadmap SLUG [--root DIR] [--json]
        caddis_roadmap.py check --roadmap SLUG [--root DIR]
        caddis_roadmap.py set --roadmap SLUG [--root DIR] --id ID --col Status|Owner|Target --value V [--by-owner]
-                         [--reason "dropped: WHY" | --reason .caddis/parking-lot/FILE.md] [--dry-run]
+                         [--reason "dropped: WHY" | --reason .caddis/parking-lot/FILE.md] [--dry-run] [--merge]
        caddis_roadmap.py block --roadmap SLUG [--root DIR] --id ID --type TYPE --reason TEXT [--check CMD --by-owner]
-                         [--dry-run]
+                         [--dry-run] [--merge]
        caddis_roadmap.py unblock --roadmap SLUG [--root DIR] --id ID --type TYPE --reason TEXT [--check CMD]
-                         [--by-owner] [--dry-run]
-       caddis_roadmap.py rollup --roadmap SLUG [--root DIR] --id ID [--dry-run]
-       caddis_roadmap.py recheck --roadmap SLUG [--root DIR] [--dry-run]
+                         [--by-owner] [--dry-run] [--merge]
+       caddis_roadmap.py rollup --roadmap SLUG [--root DIR] --id ID [--dry-run] [--merge]
+       caddis_roadmap.py recheck --roadmap SLUG [--root DIR] [--dry-run] [--merge]
        caddis_roadmap.py reconcile --roadmap SLUG [--root DIR] [--apply] [--stories] [--tracker] [--strict] [--dry-run] [--json]
 """
 
@@ -1816,8 +1820,53 @@ def _diff(old: str, new: str, path: str) -> str:
                                         f"a/{path}", f"b/{path}"))
 
 
-def write_change(root: Path, slug: str, mid: str, change: str, edit, dry_run: bool = False, out=print) -> int:
-    """Apply `edit(snapshot) -> text` to a fresh origin copy and land it as one docs PR. Return a caddis exit code.
+RELEASE_NOTE_NONE = "Release note: none"  # app-ci check-release-note accepts it; the collector leaves it out
+
+
+def pr_body(slug: str, mid: str, change: str) -> str:
+    """The docs PR body. `Release note: none`: app-ci (v1.5.0) refuses a PR body with no `Release note:` line and puts
+    every other value into the PROD release notes, which roadmap bookkeeping must not reach. `Arch impact: none`
+    is for a repo whose PR check asks for it."""
+    return (f"Roadmap change by caddis_roadmap.py: {slug} {mid} {change}.\n\n"
+            f"{RELEASE_NOTE_NONE}\n"
+            "Arch impact: none\n")
+
+
+# The env vars that may hold this session's id (= caddis_created.SESSION_ENV_VARS).
+SESSION_ENV_VARS = ("CADDIS_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
+
+
+def session_sid8() -> str:
+    """The first 8 characters of this session's id from SESSION_ENV_VARS, or the placeholder `<sid8>` for the caller
+    to fill (its `[caddis]` session id line) when no env var holds an id."""
+    for name in SESSION_ENV_VARS:
+        match = re.match(r"([0-9a-f]{8})[0-9a-f-]*$", (os.environ.get(name) or "").strip().lower())
+        if match:
+            return match.group(1)
+    return "<sid8>"
+
+
+def handoff_hint(gh_repo: str, pr: int, sha: str, title: str) -> str:
+    """The command that hands an open docs PR to the merge queue (owner policy 24 Nov 2026: every merge goes
+    through bot:core). The body is the queue line `/caddis:coordinate` parses: `ready <PR> <sha> reviews: <n> sid:
+    <sid8>`. `reviews: 0`: a roadmap status PR needs no review (owner decision 3 Dec 2026; coordinate.md R3).
+
+    The title holds free text (`set --value`). It goes inside "..." on a line people paste into a shell, so `"` and
+    the Unicode quotes (PowerShell reads the double ones as `"`) become `'`, and `$`, a backtick, `\\` and control
+    characters are dropped: none can end the quote or expand."""
+    safe = re.sub(r"[$`\\\x00-\x1f\x7f]", "", re.sub(r"[\"‘’‚‛“”„‟]", "'", title))
+    return (f'orca orchestration send --to bot:core --type handoff --subject "{gh_repo}#{pr}: {safe}" '
+            f'--body "ready {pr} {sha} reviews: 0 sid: {session_sid8()}"')
+
+
+def write_change(root: Path, slug: str, mid: str, change: str, edit, dry_run: bool = False, out=print,
+                 merge: bool = False) -> int:
+    """Apply `edit(snapshot) -> text` to a fresh origin copy and open it as one docs PR. Return a caddis exit code.
+
+    The PR is NOT merged unless `merge` is true: it stops at "PR open" and prints the PR number, the head SHA
+    and the bot:core handoff command, so the merge goes through the queue. `merge=True` (the `--merge` flag) runs
+    the merge chain here. Only two automated callers pass it: the roadmap runner (`caddis_roadmap_run.py`) and the
+    scheduled recheck task (`roadmap-recheck.ps1`) (decision 2026-12-02-roadmap-runner-keeps-self-merge).
 
     `edit` runs under the lock on a fresh, valid origin copy; it raises RoadmapError to refuse (nothing written).
     """
@@ -1828,6 +1877,9 @@ def write_change(root: Path, slug: str, mid: str, change: str, edit, dry_run: bo
         new = edit(snap)
         diff = _diff(snap.text, new, path)
         out(f"would write:\n{diff}" if diff else "no change")
+        if diff:
+            out("would run: caddis_merge_chain.py <pr> --docs-only" if merge
+                else "would stop at PR open (no merge) and print the bot:core handoff line")
         return caddis_exit.CLEAN
     with _Lock(lock_path(root, slug)):
         snap = load(root, slug)
@@ -1854,21 +1906,28 @@ def write_change(root: Path, slug: str, mid: str, change: str, edit, dry_run: bo
             _git(worktree, "push", "--quiet", "-u", "origin", branch)
             pushed_tip = _git(worktree, "rev-parse", "HEAD").stdout.strip()  # the tip we pushed: the only one we delete
             try:
-                pr = open_pr(root, gh_repo, branch, snap.branch, title,
-                             f"Roadmap change by caddis_roadmap.py: {slug} {mid} {change}.")
+                pr = open_pr(root, gh_repo, branch, snap.branch, title, pr_body(slug, mid, change))
             except Exception:
                 _git(root, *caddis_worktree_safety.remote_delete_args(branch, pushed_tip), check=False)
                 raise
-            try:
-                rc = merge_pr(root, pr, gh_repo)
-            except BoundedTimeout:
-                merge_exit = "timeout"
-                raise
-            out(f"#{pr} {title}: " + ("merged" if rc == caddis_exit.CLEAN else f"not merged (merge chain exit {rc})"))
-            if rc == caddis_exit.CLEAN:  # only while the remote tip is still the commit we pushed
-                _git(root, *caddis_worktree_safety.remote_delete_args(branch, pushed_tip), check=False)
+            if not merge:  # the PR and its remote branch stay: the merge queue merges it
+                merge_exit = "open"
+                rc = caddis_exit.CLEAN
+                hint = handoff_hint(gh_repo, pr, pushed_tip, title)
+                out(f"#{pr} {title}: PR open at {pushed_tip}, not merged. Hand it to the merge queue: " + hint
+                    + (" (replace <sid8> with the first 8 characters of your session id)" if "<sid8>" in hint else ""))
             else:
-                rc = caddis_exit.NOT_RUN if rc == caddis_exit.NOT_RUN else caddis_exit.BLOCKED
+                try:
+                    rc = merge_pr(root, pr, gh_repo)
+                except BoundedTimeout:
+                    merge_exit = "timeout"
+                    raise
+                out(f"#{pr} {title}: " + ("merged" if rc == caddis_exit.CLEAN
+                                          else f"not merged (merge chain exit {rc})"))
+                if rc == caddis_exit.CLEAN:  # only while the remote tip is still the commit we pushed
+                    _git(root, *caddis_worktree_safety.remote_delete_args(branch, pushed_tip), check=False)
+                else:
+                    rc = caddis_exit.NOT_RUN if rc == caddis_exit.NOT_RUN else caddis_exit.BLOCKED
         finally:
             try:
                 caddis_worktree_safety.safe_remove_worktree(root, worktree, force_locked=True, env=_quiet_env())
@@ -1945,7 +2004,7 @@ def add_note(text: str, item: str) -> str:
 
 def set_cell(root: Path, slug: str, mid: str, col: str, value: str, by_owner: bool = False,
              dry_run: bool = False, out=print, reason: str | None = None,
-             today: datetime.date | None = None) -> int:
+             today: datetime.date | None = None, merge: bool = False) -> int:
     drop = col == "Status" and value == "not-needed"
     if reason is not None and not drop:
         raise RoadmapError("--reason is only for --col Status --value not-needed")
@@ -1976,11 +2035,11 @@ def set_cell(root: Path, slug: str, mid: str, col: str, value: str, by_owner: bo
             raise RoadmapError("the note would make the roadmap malformed: " + "; ".join(errors))
         return new
 
-    return write_change(root, slug, mid, f"{col} {value or '-'}", edit, dry_run, out)
+    return write_change(root, slug, mid, f"{col} {value or '-'}", edit, dry_run, out, merge)
 
 
 def block(root: Path, slug: str, mid: str, btype: str, reason: str, check_cmd: str = "", by_owner: bool = False,
-          dry_run: bool = False, out=print) -> int:
+          dry_run: bool = False, out=print, merge: bool = False) -> int:
     if btype not in BLOCKER_TYPES:
         raise RoadmapError(f"--type must be one of {', '.join(BLOCKER_TYPES)}, not `{btype}`")
     if btype == "calendar":
@@ -1991,11 +2050,11 @@ def block(root: Path, slug: str, mid: str, btype: str, reason: str, check_cmd: s
         # recheck runs this command unattended later, so only the owner may add one.
         _require_owner(by_owner, "adding a Check command")
     return write_change(root, slug, mid, f"block {btype}",
-                        lambda snap: add_blocker(snap.text, mid, btype, reason, check_cmd), dry_run, out)
+                        lambda snap: add_blocker(snap.text, mid, btype, reason, check_cmd), dry_run, out, merge)
 
 
 def unblock(root: Path, slug: str, mid: str, btype: str, reason: str, by_owner: bool = False,
-            dry_run: bool = False, out=print, check_cmd: str | None = None) -> int:
+            dry_run: bool = False, out=print, check_cmd: str | None = None, merge: bool = False) -> int:
     if btype not in BLOCKER_TYPES:
         raise RoadmapError(f"--type must be one of {', '.join(BLOCKER_TYPES)}, not `{btype}`")
     if btype == "owner-gate":
@@ -2005,7 +2064,7 @@ def unblock(root: Path, slug: str, mid: str, btype: str, reason: str, by_owner: 
         _known(snap, mid)
         return remove_blockers(snap.text, _find_blockers(snap.roadmap, mid, btype, reason, check_cmd))
 
-    return write_change(root, slug, mid, f"unblock {btype}", edit, dry_run, out)
+    return write_change(root, slug, mid, f"unblock {btype}", edit, dry_run, out, merge)
 
 
 def _rollup_gate(snap: Snapshot, mid: str) -> Milestone | None:
@@ -2031,7 +2090,7 @@ def _rollup_gate(snap: Snapshot, mid: str) -> Milestone | None:
     return ms
 
 
-def rollup(root: Path, slug: str, mid: str, dry_run: bool = False, out=print) -> int:
+def rollup(root: Path, slug: str, mid: str, dry_run: bool = False, out=print, merge: bool = False) -> int:
     root = Path(root)
     snap = load(root, slug)
     ms = _rollup_gate(snap, mid)
@@ -2086,13 +2145,13 @@ def rollup(root: Path, slug: str, mid: str, dry_run: bool = False, out=print) ->
                 return caddis_exit.NOT_RUN
     if rc == 0:
         out(f"{mid}: exit check passed" if ms.exit_check else f"{mid}: every phase merged, no exit check")
-        return write_change(root, slug, mid, "Status done", to_status("done"), False, out)
+        return write_change(root, slug, mid, "Status done", to_status("done"), False, out, merge)
     failure = _failure(rc, EXIT_CHECK_TIMEOUT)
     if any(b.type == "data-condition" for b in snap.roadmap.blockers_of(mid)):
         out(f"{mid}: exit check failing ({failure}) and a data-condition blocker is open: code-done/data-pending. "
             f"{_log_note(log)}")
         write_rc = write_change(root, slug, mid, "Status code-done/data-pending",
-                                to_status("code-done/data-pending"), False, out)
+                                to_status("code-done/data-pending"), False, out, merge)
         return write_rc if write_rc != caddis_exit.CLEAN else caddis_exit.BLOCKED
     # Only a short tail of the output reaches the roadmap: redacted, one line, plain ASCII. The rest stays local.
     reason = blocker_reason(failure, output, secrets)
@@ -2100,7 +2159,7 @@ def rollup(root: Path, slug: str, mid: str, dry_run: bool = False, out=print) ->
     stable = f"exit check failing ({failure})"  # a rollup blocker's identity: the tail varies from run to run
     write_rc = write_change(root, slug, mid, "block external",
                             lambda fresh: add_blocker(fresh.text, mid, "external", reason, same_prefix=stable), False,
-                            out)
+                            out, merge)
     return write_rc if write_rc != caddis_exit.CLEAN else caddis_exit.BLOCKED
 
 
@@ -2116,7 +2175,8 @@ def _due_calendar(rm: Roadmap, today: datetime.date) -> list[Blocker]:
     return due
 
 
-def recheck(root: Path, slug: str, dry_run: bool = False, out=print, today: datetime.date | None = None) -> int:
+def recheck(root: Path, slug: str, dry_run: bool = False, out=print, today: datetime.date | None = None,
+            merge: bool = False) -> int:
     root = Path(root)
     today = today or _utc_today()
     snap = load(root, slug)
@@ -2129,9 +2189,9 @@ def recheck(root: Path, slug: str, dry_run: bool = False, out=print, today: date
             out(f"would clear: {b.milestone} calendar {b.reason} (date {b.check} has passed)")
         keys = {b.key for b in rows} | {b.key for b in due}
         out("if every check passes:")
-        write_change(root, slug, "all", "unblock data-condition",
+        write_change(root, slug, "all", "unblock " + ", ".join(sorted({key[1] for key in keys}) or ["data-condition"]),
                      lambda fresh: remove_blockers(fresh.text, [b for b in fresh.roadmap.blockers if b.key in keys]),
-                     True, out)
+                     True, out, merge)
         return caddis_exit.CLEAN
     passed: dict[str, set] = {}
     for b in due:  # no command runs: the date in Check has passed
@@ -2147,6 +2207,29 @@ def recheck(root: Path, slug: str, dry_run: bool = False, out=print, today: date
                     continue
                 if rc == 0:
                     passed.setdefault(b.milestone, set()).add(b.key)
+    if passed and not merge:
+        # Without a merge each PR would start from the same origin copy, and several PRs on one file conflict.
+        # So all cleared rows go into ONE PR.
+        every = set().union(*passed.values())
+        cleared: list[int] = [0]
+
+        def edit_all(fresh: Snapshot) -> str:
+            drop = [b for b in fresh.roadmap.blockers if b.key in every]
+            cleared[0] = len(drop)
+            return remove_blockers(fresh.text, drop)
+
+        types = sorted({key[1] for key in every})  # as the per-milestone path names its PRs
+        try:
+            rc = write_change(root, slug, "all", "unblock " + ", ".join(types), edit_all, False, out, merge)
+        except RoadmapError as exc:  # keep its exit code (a timeout or no GitHub remote is 3), as set/block do
+            text = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+            out(f"not cleared: {text}")
+            out("cleared 0")
+            return exc.code
+        out(f"cleared {cleared[0] if rc == caddis_exit.CLEAN else 0}")
+        if rc != caddis_exit.CLEAN:
+            return caddis_exit.NOT_RUN if rc == caddis_exit.NOT_RUN else caddis_exit.BLOCKED
+        return caddis_exit.CLEAN if cleared[0] > 0 else caddis_exit.BLOCKED
     n = 0
     for mid, keys in passed.items():
         removed: list[int] = []
@@ -2159,7 +2242,7 @@ def recheck(root: Path, slug: str, dry_run: bool = False, out=print, today: date
 
         types = sorted({key[1] for key in keys})
         try:
-            if write_change(root, slug, mid, "unblock " + ", ".join(types), edit, False, out) == caddis_exit.CLEAN:
+            if write_change(root, slug, mid, "unblock " + ", ".join(types), edit, False, out, merge) == caddis_exit.CLEAN:
                 n += removed[0] if removed else 0
         except Exception as exc:  # report and go on to the next milestone
             text = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
@@ -2481,7 +2564,7 @@ def _publish_reconcile_pr(root: Path, snap: Snapshot, new_text: str, transitions
     title = f"docs(roadmap): reconcile {snap.slug} ({summary})"[:120]
     body = "Roadmap reconcile by caddis_roadmap.py:\n\n" + "\n".join(
         f"- `{t['id']}`: `{t['from']}` -> `{t['to']}` ({t['kind']})" for t in transitions
-    )
+    ) + f"\n\n{RELEASE_NOTE_NONE}\nArch impact: none\n"
     existing = find_open_pr(root, gh_repo, branch)
     tmp = Path(tempfile.mkdtemp(prefix="caddis-roadmap-reconcile-"))
     worktree = tmp / "wt"
@@ -2809,6 +2892,9 @@ def _build_parser() -> argparse.ArgumentParser:
             p.add_argument("--json", action="store_true")
         if write:
             p.add_argument("--dry-run", action="store_true", help="print the diff and commands; run and write nothing")
+            if name != "reconcile":  # reconcile only opens its PR and never merges
+                p.add_argument("--merge", action="store_true",
+                               help="also merge the docs PR here (default: stop at PR open and hand it to bot:core)")
         return p
 
     p = sub.add_parser("list")
@@ -2883,16 +2969,17 @@ def _dispatch(args: argparse.Namespace) -> int:
         return caddis_exit.BLOCKED if errors else caddis_exit.CLEAN
     if args.cmd == "set":
         return set_cell(root, args.roadmap, args.id, args.col, args.value, args.by_owner, args.dry_run,
-                        reason=args.reason)
+                        reason=args.reason, merge=args.merge)
     if args.cmd == "block":
-        return block(root, args.roadmap, args.id, args.type, args.reason, args.check, args.by_owner, args.dry_run)
+        return block(root, args.roadmap, args.id, args.type, args.reason, args.check, args.by_owner, args.dry_run,
+                     merge=args.merge)
     if args.cmd == "unblock":
         return unblock(root, args.roadmap, args.id, args.type, args.reason, args.by_owner, args.dry_run,
-                       check_cmd=args.check)
+                       check_cmd=args.check, merge=args.merge)
     if args.cmd == "rollup":
-        return rollup(root, args.roadmap, args.id, args.dry_run)
+        return rollup(root, args.roadmap, args.id, args.dry_run, merge=args.merge)
     if args.cmd == "recheck":
-        return recheck(root, args.roadmap, args.dry_run)
+        return recheck(root, args.roadmap, args.dry_run, merge=args.merge)
     if args.cmd == "reconcile":
         return reconcile(root, args.roadmap, apply=args.apply, stories=args.stories, tracker=args.tracker,
                          strict=args.strict, dry_run=args.dry_run, json_out=args.json)

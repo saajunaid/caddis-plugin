@@ -186,8 +186,10 @@ def _tasks_file(root: Path, session_id: str, name: str) -> tuple[str, str]:
         skipped = next((ln for ln in ((res.stdout or "") + "\n" + (res.stderr or "")).splitlines()
                         if ln.startswith(("[TASKS] skipped", "[TASKS-FILE] skipped"))
                         or (ln.startswith("[TASKS] no session-state file") and "nothing saved" in ln)), "")
-        # `no session-state file ...; nothing saved` has no word "skipped": its whole text is the reason.
-        rest = skipped.split("skipped", 1)[1] if "skipped" in skipped else skipped[len("[TASKS]"):]
+        # Split on the line prefix, not on the word anywhere: a `no session-state file at <path>; nothing saved`
+        # line has no "skipped" prefix, and its path may hold that word. Its whole text is the reason.
+        prefix = next((p for p in ("[TASKS] skipped", "[TASKS-FILE] skipped") if skipped.startswith(p)), "")
+        rest = skipped[len(prefix):] if prefix else skipped[len("[TASKS]"):]
         reason = rest.lstrip(": ").strip()[:200]
         status = ("skipped: " + reason if reason else "skipped") if skipped else "done"
     rel = f".caddis/relay/{name}.tasks.md"  # printed repo-relative, checked under the root

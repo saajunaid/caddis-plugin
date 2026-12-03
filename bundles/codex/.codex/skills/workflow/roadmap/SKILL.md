@@ -6,8 +6,15 @@ description: "Track milestones across plans in .caddis/roadmaps/<slug>/: next ba
 # Roadmap
 
 **Core rule:** the roadmap file on `origin/main` is the only truth; every change to it, by a tool or a human, is a
-small docs PR, so it is ordered and recorded in git history. The tool's PRs are merged automatically on green checks
-by `caddis_merge_chain.py --docs-only`; a repo that wants a human to review them protects its default branch.
+small docs PR, so it is ordered and recorded in git history. The write commands (`set`, `block`, `unblock`,
+`rollup`, `recheck`) stop at "PR open": they print the PR number, the head SHA and the `bot:core` handoff command
+(body `ready <PR> <sha> reviews: 0 sid: <sid8>`), and the merge goes through the queue (owner policy, 24 Nov 2026). A
+roadmap status PR needs no review (owner, 3 Dec 2026); green CI and the merge warning still apply. The roadmap file
+on origin changes only when `bot:core` merges the PR. `--merge` makes the tool merge it itself
+(`caddis_merge_chain.py --docs-only`). Only two automated callers pass it: the roadmap runner and the scheduled
+recheck task (`roadmap-recheck.ps1`), a named exception (decision `2026-12-02-roadmap-runner-keeps-self-merge`).
+The PR body carries `Release note: none` (roadmap bookkeeping stays out of the PROD release notes) and
+`Arch impact: none`.
 
 Invoke caddis scripts cross-agent (Claude Code, agy, and Codex) with
 `python "<home>/.caddis/bin/caddis_run.py" <script> ...` (`<home>` is the user's home folder, forward slashes),
@@ -137,11 +144,18 @@ python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py reconcile --roadmap 
 
 `set`, `block`, `unblock`, `rollup` and `recheck` take the write lock (after 30 s, a lock whose holder is dead on
 this host, or an empty or non-JSON lock older than 60 s, is taken over), branch `roadmap/<slug>-<id>-<utc>` from
-`origin/<default>` in a temp worktree, commit `docs(roadmap): <slug> <id> <change>`, push, open a PR, and hand it to
-`caddis_merge_chain.py --docs-only`. `gh` uses the account in `GH_TOKEN` when it is set. Git network calls time out
-after 120 s, `gh` after 60 s and the merge chain after 1800 s (exit 3); none can wait on a credential prompt. `--dry-run` prints the diff
-and `would run: <cmd>` lines, and runs and writes nothing. Exit codes: 0 clean, 1 blocked, 3 could not run, 4 error
-(malformed roadmap, refused change, bad usage).
+`origin/<default>` in a temp worktree, commit `docs(roadmap): <slug> <id> <change>`, push and open a PR. Then they
+stop at "PR open": they print the PR number, the head SHA and the `orca orchestration send --to bot:core` command
+whose body is the queue line `ready <PR> <sha> reviews: 0 sid: <sid8>` (sid8 from `CADDIS_SESSION_ID`,
+`CLAUDE_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`; else the placeholder `<sid8>`, which you replace with the first 8
+characters of your session id). Origin changes when `bot:core` merges the PR. With `--merge`, they hand the PR to
+`caddis_merge_chain.py --docs-only` and wait for the merge (the runner and the recheck task only). Without `--merge`,
+`recheck` puts every cleared row in ONE PR (several PRs from one origin copy would conflict). `gh` uses the account
+in `GH_TOKEN` when it is set. Git network calls time out after 120 s, `gh` after 60 s and the merge chain (with
+`--merge`) after 1800 s (exit 3); none can wait on a credential prompt. `--dry-run` prints the diff
+and `would run: <cmd>` lines, and runs and writes nothing. Exit codes: 0 clean (without `--merge`: the PR is open),
+1 blocked (with `--merge`: also a PR not merged), 3 could not run, 4 error (malformed roadmap, refused change, bad
+usage).
 
 ## The runner
 
@@ -237,8 +251,9 @@ cannot answer (gh missing, 401, 404) is an error, never "not merged": the run st
 `BLOCKED gh cannot see <repo> with account <login>`, notified and recorded.
 
 `roadmap-recheck.ps1 -Roadmap <slug> -Repo <path>` starts `roadmap-run.ps1 -Roadmap <slug>` detached only when:
-the runner's last recorded stop (next to its lock) is `BLOCKED nothing ready` or there is none, and `recheck`
-cleared a blocker; or the last stop is `BLOCKED waiting for merge` and GitHub says that PR merged
+the runner's last recorded stop (next to its lock) is `BLOCKED nothing ready` or there is none, and
+`recheck --merge` cleared a blocker and merged its docs PR (the task passes `--merge`, so origin has changed before
+the restart); or the last stop is `BLOCKED waiting for merge` and GitHub says that PR merged
 (`--last-stop` asks GitHub only and fetches nothing; the restarted runner checks the Tracker row on origin under its
 lock; in that tick recheck does NOT run `recheck`, because a cleared blocker would change the roadmap the restart
 checks against its hash). If GitHub says merged but the Tracker row is not done, the restart

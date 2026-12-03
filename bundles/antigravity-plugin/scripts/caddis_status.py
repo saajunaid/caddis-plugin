@@ -24,13 +24,16 @@ def _clean(cell: str) -> str:
     return text.lower()
 
 
+_MOVED_WORD = re.compile(r"(?<![a-z0-9])moved(?![a-z0-9])")  # not "removed", not "unmoved"
+
+
 def status_state(cell: str, fallback: str = "todo") -> str:
     """todo | in-progress | blocked | done | moved. `fallback` when the cell names no state (empty, a bare open box,
     "not started")."""
     text = _clean(cell)
     if "pending" in text:
         return "in-progress"
-    if text.startswith("moved") or "moved" in text.split(" - ", 1)[0]:
+    if _MOVED_WORD.search(text.split(" - ", 1)[0]):
         return "moved"
     if _DONE_WORD.match(text) or text.startswith(DONE_MARKS):
         return "done"

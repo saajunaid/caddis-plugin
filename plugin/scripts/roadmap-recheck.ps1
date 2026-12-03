@@ -6,7 +6,7 @@
 #      (the snapshot guard, a crash), `running` (a killed run), a cap or a STOP file needs the owner, so it prints
 #      why and starts nothing;
 #   2. the roadmap runner lock is absent or stale (`--lock-state`); a live lock starts and writes nothing;
-#   3. `caddis_roadmap.py recheck` cleared a blocker (exit 0); in a `merged:`, `freed:` or `rollup-ready:` tick
+#   3. `caddis_roadmap.py recheck --merge` cleared a blocker and merged its docs PR (exit 0); in a `merged:`, `freed:` or `rollup-ready:` tick
 #      recheck is NOT run (the
 #      merge is the change, and a cleared blocker would change the roadmap the restart checks against its hash);
 #   4. agy engine only (the recorded launch options): `caddis_spend.py check` exits 0. There is no spend cap (1 Nov
@@ -65,7 +65,10 @@ $merged = $why -match '^(merged|freed|rollup-ready):'  # merged PR, holder gone,
 if (-not $merged) {
     # Only after `BLOCKED nothing ready` (or no stop). Never in a `merged:` tick: clearing a blocker now would change
     # the origin roadmap the restarted runner checks against the hash it recorded at publish time.
-    & $py $roadmapPy recheck --roadmap $Roadmap --root $Repo
+    # `--merge`: this task is part of the runner loop and merges its own docs PR, so origin has changed before the
+    # restart (decision 2026-12-02-roadmap-runner-keeps-self-merge). Without it recheck stops at "PR open", exits 0,
+    # and every tick would open one more PR and restart the runner on an unchanged roadmap.
+    & $py $roadmapPy recheck --roadmap $Roadmap --root $Repo --merge
     $rc = $LASTEXITCODE
     if ($rc -ne 0) { Write-Output "roadmap-recheck: no blocker cleared (recheck exit $rc); runner not started"; exit 1 }
 }
