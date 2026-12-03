@@ -23,8 +23,23 @@ def context_tokens(usage: dict) -> int:
     )
 
 
-def last_context(path: Path | str, tail_bytes: int = 262_144) -> int | None:
-    """Read the last tail_bytes of path and return the latest main-thread context size."""
+def _compact_post_tokens(rec: dict) -> int | None:
+    """postTokens of a compact_boundary record (auto or manual compact), or None when it has none."""
+    meta = rec.get("compactMetadata")
+    post = meta.get("postTokens") if isinstance(meta, dict) else None
+    return post if isinstance(post, int) and not isinstance(post, bool) and post > 0 else None
+
+
+def last_context(path: Path | str, tail_bytes: int = 524_288) -> int | None:
+    """Read the last tail_bytes of path and return the latest main-thread context size.
+
+    A compact_boundary record after the last usage record means the context was compacted and no model
+    call has run since: the usage before the boundary is the old, larger context. Return the boundary's
+    postTokens then, or None when it has none. postTokens is Claude Code's estimate: it leaves out the
+    system prompt, tools and attachments (20,026 against a real 70,331 on 3 Dec 2026), so use it only to
+    tell that the context is no longer at the old size. The tail is 512 KB because Claude Code writes
+    about 200 KB of attachments after the boundary; a boundary outside the tail gives None (silent).
+    """
     p = Path(path)
     try:
         size = p.stat().st_size
@@ -36,7 +51,7 @@ def last_context(path: Path | str, tail_bytes: int = 262_144) -> int | None:
         return None
 
     for line in reversed(lines):
-        if '"usage"' not in line:
+        if '"usage"' not in line and '"compact_boundary"' not in line:
             continue
         try:
             rec = json.loads(line)
@@ -44,6 +59,9 @@ def last_context(path: Path | str, tail_bytes: int = 262_144) -> int | None:
             continue
         if not isinstance(rec, dict) or rec.get("isSidechain"):
             continue
+        # Match the record's own fields: a user message may quote the word compact_boundary.
+        if rec.get("type") == "system" and rec.get("subtype") == "compact_boundary":
+            return _compact_post_tokens(rec)
         msg = rec.get("message")
         usage = msg.get("usage") if isinstance(msg, dict) else None
         # A synthetic record (an API error, for example) has all-zero usage: it says nothing about size.
