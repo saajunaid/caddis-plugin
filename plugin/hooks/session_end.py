@@ -66,48 +66,77 @@ def _read_input() -> dict:
         return {}
 
 
+def _opted_in_root(data: dict):
+    """(repo root, artifact dir) for the payload's cwd, or None when there is nothing to write to.
+
+    Anchor to the repo the SESSION is operating in (the payload's cwd), not the hook process's
+    launch cwd. Mirrors guard.py. The root is the nearest folder holding `.git` (a FILE in a
+    worktree), found without a `git rev-parse` subprocess.
+    """
+    root = repo_root_or_none(str(data.get("cwd") or os.getcwd()))
+    if not root:
+        return None  # in no git repository: there is no project to attach state to
+    art_dir = str(artifact_root(root))
+    if not os.path.isdir(art_dir):
+        return None  # the repo never opted in: the hook must not create the artifact folder
+    return root, art_dir
+
+
+def _slug(data: dict) -> tuple:
+    sid = str(data.get("session_id", "") or "").strip()
+    return sid, "".join(c for c in sid if c.isalnum() or c in "-_")[:64]
+
+
+def write_session_state(data: dict):
+    """Render this session's state file from the transcript named in `data`.
+
+    Shared with hooks/precompact.py, so a compaction writes the same file the same way.
+    Returns the path written, or None when there is nothing to write to. It does not check
+    CADDIS_HEADLESS (the caller decides) and it MAY raise: each caller catches.
+    """
+    if extract_state is None:
+        return None
+    found = _opted_in_root(data)
+    if not found:
+        return None
+    root, art_dir = found
+    # ONE FILE PER SESSION, not one shared name: two sessions routinely share a working
+    # tree, and a flat name let whichever stopped last overwrite the other. Falls back to
+    # the flat name when the payload carries no session id (the layout inject_relay.py
+    # still reads). The flat file is shared, so it never seeds a carry.
+    sid, slug = _slug(data)
+    if slug:
+        target = os.path.join(art_dir, "session-state", slug + ".md")
+        carry = read_carry(target)
+    else:
+        target = os.path.join(art_dir, "session-state.md")
+        carry = None
+    state = extract_state(str(data.get("transcript_path", "") or ""), carry=carry)
+    record_worktrees(state, sid)  # new `git worktree add` calls go to the created list; render reads it by the same id
+    text = render(state, {
+        "updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "session": sid,
+        "branch": state.get("branch", ""),
+        "root": root,
+    })
+    write_state(target, text)
+    return target
+
+
 def main() -> None:
     data = _read_input()
     if _headless() or extract_state is None:
         return
     try:
-        # Anchor to the repo the SESSION is operating in — the payload's cwd — not the hook
-        # process's launch cwd. Mirrors guard.py.
-        # The root is the nearest folder holding `.git` (a FILE in a worktree), found without
-        # the `git rev-parse` subprocess this used to run every turn.
-        root = repo_root_or_none(str(data.get("cwd") or os.getcwd()))
-        if not root:
-            return  # in no git repository: there is no project to attach state to
-        # ONE FILE PER SESSION, not one shared name: two sessions routinely share a working
-        # tree, and a flat name let whichever stopped last overwrite the other. Falls back to
-        # the flat name when the payload carries no session id (the layout inject_relay.py
-        # still reads). The flat file is shared, so it never seeds a carry.
-        art_dir = str(artifact_root(root))
-        if not os.path.isdir(art_dir):
-            return  # the repo never opted in: the hook must not create the artifact folder
-        sid = str(data.get("session_id", "") or "").strip()
-        slug = "".join(c for c in sid if c.isalnum() or c in "-_")[:64]
         if str(data.get("hook_event_name", "") or "") == "SessionEnd":
-            if slug and os.path.isdir(os.path.join(art_dir, "session-state")):
-                with open(os.path.join(art_dir, "session-state", slug + ".ended"), "w",
+            found = _opted_in_root(data)
+            _sid, slug = _slug(data)
+            if found and slug and os.path.isdir(os.path.join(found[1], "session-state")):
+                with open(os.path.join(found[1], "session-state", slug + ".ended"), "w",
                           encoding="utf-8") as marker:
                     marker.write(str(data.get("reason", "") or "ended") + "\n")
             return
-        if slug:
-            target = os.path.join(art_dir, "session-state", slug + ".md")
-            carry = read_carry(target)
-        else:
-            target = os.path.join(art_dir, "session-state.md")
-            carry = None
-        state = extract_state(str(data.get("transcript_path", "") or ""), carry=carry)
-        record_worktrees(state, sid)  # new `git worktree add` calls go to the created list; render reads it by the same id
-        text = render(state, {
-            "updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "session": sid,
-            "branch": state.get("branch", ""),
-            "root": root,
-        })
-        write_state(target, text)
+        write_session_state(data)
     except Exception:
         pass  # never let a recovery aid break the turn it is trying to protect
 

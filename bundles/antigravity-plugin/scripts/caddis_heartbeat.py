@@ -2,8 +2,8 @@
 
 WHY (robustness audit #18, 18 Oct 2026). A plugin update reaches only NEW sessions. A session that
 started before the update keeps the old hooks and the old guard until it restarts (or runs
-/reload-plugins), and nothing on the machine said which sessions those were. Each SessionStart (and
-PreCompact) now writes `~/.caddis/sessions/<session-id>.json`:
+/reload-plugins), and nothing on the machine said which sessions those were. Each SessionStart (also the one
+after a compaction, source `compact`) now writes `~/.caddis/sessions/<session-id>.json`:
 
     {"session_id", "harness", "caddis_version", "pid", "started", "last_seen"}
 

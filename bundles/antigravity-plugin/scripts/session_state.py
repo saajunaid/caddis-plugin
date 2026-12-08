@@ -1025,6 +1025,10 @@ def prune_session_states(directory: str, keep: int = STATE_KEEP) -> int:
                 os.unlink(path[:-3] + ".waiting")  # a mark from session_waiting.py goes too
             except OSError:
                 pass
+            try:
+                os.unlink(path[:-3] + ".facts")  # the caddis_facts.py file goes too
+            except OSError:
+                pass
     except Exception:
         pass
     return removed

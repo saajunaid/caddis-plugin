@@ -1,8 +1,13 @@
-"""Inject the session-resume doc into context at SessionStart / PreCompact.
+"""Inject the session-resume doc into context at SessionStart.
 
 The harness loop treats relay.md as the durable session-resume doc. Printing it to
-stdout from a SessionStart/PreCompact hook surfaces it in the next context window, so a
+stdout from a SessionStart hook surfaces it in the next context window, so a
 fresh session resumes with zero re-discovery. No-ops silently when none is present.
+
+SessionStart also fires after every compaction (source `compact`). Then this hook first puts
+back this session's facts file (scripts/caddis_facts.py) word for word, so those facts do not
+depend on the summary. This hook does NOT run on PreCompact (since 2026-12-08): a PreCompact
+hook's stdout becomes the summary writer's instructions, and hooks/precompact.py owns that.
 Cross-platform (pure Python) — works the same on Windows, Linux, and macOS.
 
 Team/parallel-branch mode: a per-branch file at `.claude/relay/<branch>.md` is preferred
@@ -292,6 +297,27 @@ except Exception as _exc:  # fail open: a broken relay lookup must never break s
     _hook_note("relay resolution", _exc)
     RELAY, MATCHED_WORKSTREAM = "", None
 
+# Session facts after a compaction: FIRST, before any other block. The summary keeps facts only
+# as well as the summary writer does; the facts file keeps them word for word. Printed only for
+# source `compact`: the file belongs to this session id, and a new session has its own (empty) one.
+# Headless runs get it too: it holds that run's own facts, not a stale task from another session.
+_source = str(_payload.get("source", "") or "").strip() if isinstance(_payload, dict) else ""
+if _source == "compact" and _session_id:
+    try:
+        _cf_scripts = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
+        if _cf_scripts not in sys.path:
+            sys.path.insert(0, _cf_scripts)
+        import caddis_facts as _cf  # noqa: E402
+        from pathlib import Path as _CfPath
+
+        _facts = _cf.show(_CfPath(ROOT), _session_id)
+        if _facts:
+            print("=== session facts (kept word for word across compaction) ===")
+            print(_facts.rstrip("\n"))
+            print("=== end session facts ===")
+    except Exception as _exc:
+        _hook_note("session facts surface", _exc)
+
 def _truncate_relay(text: str) -> str:
     """Cap injected output at INJECT_MAX_LINES.
 
@@ -464,7 +490,7 @@ except Exception as _exc:
 
 # Session heartbeat (robustness audit #18): ~/.caddis/sessions/<id>.json records which caddis version this
 # session loaded, so `caddis doctor` can name live sessions that an update has not reached. SessionStart writes
-# it; PreCompact refreshes last_seen. Headless runs are short and nobody restarts them, so they write nothing.
+# it; the SessionStart after a compaction (source `compact`) refreshes last_seen. Headless runs are short and nobody restarts them, so they write nothing.
 # Prints nothing; fail-open.
 if _session_id and not _is_headless():
     try:

@@ -193,7 +193,7 @@ def _severity_word(ratio: float) -> str:
 
 def oversize_message(rel_path: str, lines: int, budget: int = AGENTS_MD_BUDGET) -> str:
     """One-line, severity-scaled description of an oversize rules file. Shared by the
-    SessionStart/PreCompact nudge (nudge_line) and the PostToolUse re-warn
+    SessionStart nudge (nudge_line) and the PostToolUse re-warn
     (hooks/rules_budget_nudge.py) so both read identically and the threshold lives in
     exactly one place: ``AGENTS_MD_BUDGET`` above (mirrored in check_doc_coverage.py)."""
     ratio = lines / budget if budget else 0.0
@@ -451,6 +451,31 @@ def autocompact_backstop_line(settings: dict, environ: Mapping[str, str]) -> str
     )
 
 
+IDLE_COMPACT_KEY = "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS"
+IDLE_COMPACT_MIN = 200000
+
+
+def idle_compact_line(settings: dict, environ: Mapping[str, str]) -> str | None:
+    """A warning when the idle-compaction floor is set below 200000 or is not a whole number.
+
+    Unset is fine: Claude Code's default is 200000 (docs, 2026-12-08), which is the context warn line.
+    The process environment wins over the settings.json env block.
+    """
+    env = settings.get("env") if isinstance(settings, dict) else None
+    raw = environ.get(IDLE_COMPACT_KEY) or (env.get(IDLE_COMPACT_KEY) if isinstance(env, dict) else None)
+    if raw is None or str(raw).strip() == "":
+        return None
+    fix = (
+        f"[caddis] Set {IDLE_COMPACT_KEY}={IDLE_COMPACT_MIN} in ~/.claude/settings.json env, "
+        "so idle compaction comes only after the 200k context warn."
+    )
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        return f"{IDLE_COMPACT_KEY}={raw!r} is not a whole number. " + fix.removeprefix("[caddis] ")
+    return None if value >= IDLE_COMPACT_MIN else fix
+
+
 def _user_claude_settings() -> dict:
     try:
         data = json.loads((_home() / ".claude" / "settings.json").read_text(encoding="utf-8"))
@@ -653,6 +678,8 @@ def run(dest: Path, quiet: bool) -> int:
     print(f"  {k_level:4} {k_text}")
     backstop = autocompact_backstop_line(_user_claude_settings(), os.environ)
     print(f"  WARN {backstop}" if backstop else f"  OK   auto-compact backstop: {AUTOCOMPACT_KEY} set")
+    idle = idle_compact_line(_user_claude_settings(), os.environ)
+    print(f"  WARN {idle}" if idle else f"  OK   idle compaction: {IDLE_COMPACT_KEY} is {IDLE_COMPACT_MIN} or more, or unset (default)")
 
     host = host_guard_findings()
     if host:

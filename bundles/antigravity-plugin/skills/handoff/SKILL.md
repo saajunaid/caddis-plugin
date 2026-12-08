@@ -109,6 +109,12 @@ lists each wave member's phase, worktree, branch, last commit and next card.
 - An agent or a background command still runs. Finish without `--idle` refuses (exit 1):
   `CHECKPOINT: wait until no agent or background command runs`.
 
+**Facts first.** Before the checkpoint, add any missing facts to the session facts file. One line each for
+a decision, an owner answer, a PR number with its SHA, and the next step:
+`python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_facts.py" add --session-id <session-id> --kind <decision|owner|pr|path|next|fact> "<text>"`
+(Source checkout: `claude-harness/scripts/caddis_facts.py`.) A compaction can come before the checkpoint, and
+the facts file is what the next context reads back.
+
 **The two commands.**
 1. **Prepare.** It reads the relay hash before you compose the new relay:
    ```
@@ -178,6 +184,9 @@ owner rules. Capture only what matters. When nothing needs capture, say why.
   skip — the subagent routes/consolidates across the right files and catches what you'd miss.
 - The subagent writes durable findings (root causes, workarounds, constraints, rejected approaches) into the
   right AGENTS.md (the canonical rules file) / instructions / runbooks. Docs only — never code.
+- **Facts file (full handoff).** Run `python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_facts.py" show --session-id <session-id>`.
+  Move each lasting fact into the relay, the parking-lot or the KB. The facts file is machine-local and
+  git-ignored, so a fact left only there is lost on another machine.
 - **The KB index must follow a changed KB note.** The full tier reindexes it in Step 6c. The checkpoint does
   it in row 5. By hand, run `/caddis:kb`.
 - **Record the result** in relay.md's `## Learnings captured` section: the `knowledge-transfer:` line, then

@@ -2,8 +2,8 @@
 (AGENTS.md / CLAUDE.md) that is already over the line budget, or crosses it as a result of
 this edit.
 
-The SessionStart/PreCompact nudge (claudster_doctor.nudge_line) only fires at those two
-points, so a long session that keeps appending to an already-oversize AGENTS.md gets no
+The SessionStart nudge (claudster_doctor.nudge_line) fires only when a session starts or
+after a compaction (SessionStart, source `compact`), so a long session that keeps appending to an already-oversize AGENTS.md gets no
 signal until the next session start or compaction — register 0e's gap. This closes it
 deterministically: a pure file check (line count vs. the one shared budget in
 claudster_doctor.AGENTS_MD_BUDGET), no subprocess, no LLM, no auto-fix. The curator stays

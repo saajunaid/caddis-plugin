@@ -8,6 +8,11 @@ installed. A headless session (CADDIS_HEADLESS truthy) gets no warn text and a B
 because headless sessions never checkpoint. An unattended session (~/.caddis/UNATTENDED under 16h old
 or CADDIS_UNATTENDED truthy) is told to checkpoint and keep working, up to CADDIS_UNATTENDED_MAX_FORCE
 (default 6) stop lines per session. Never blocks a tool and always exits 0.
+
+At warn and at force, a session that is not headless first gets one sentence that names the facts command
+(`caddis_facts.py add --session-id <id> --kind <kind> "<text>"`). An auto or idle compaction can come before
+the checkpoint, and the facts file (.caddis/session-state/<id>.facts) is what the next context reads back.
+The sentence is left out when caddis_facts.py is not installed. A headless session never gets it.
 """
 import json
 import os
@@ -54,16 +59,37 @@ def _unattended() -> bool:
         return False
 
 
-def _checkpoint_script() -> str | None:
-    """First existing caddis_handoff.py: <hooks>/../scripts (plugin), then <hooks>/../../scripts (source tree)."""
+def _find_script(name: str) -> str | None:
+    """First existing script: <hooks>/../scripts (plugin; in the source tree this is claude-harness/scripts),
+    then <hooks>/../../scripts (source tree root)."""
     for folder in (
         os.path.join(os.path.dirname(_HOOKS_DIR), "scripts"),
         os.path.join(os.path.dirname(os.path.dirname(_HOOKS_DIR)), "scripts"),
     ):
-        path = os.path.join(folder, "caddis_handoff.py")
+        path = os.path.join(folder, name)
         if os.path.isfile(path):
             return path
     return None
+
+
+def _checkpoint_script() -> str | None:
+    return _find_script("caddis_handoff.py")
+
+
+def _facts_sentence(session_id: str, cwd: str = "") -> str:
+    """The first sentence of a warn or stop line: record facts now. Empty when caddis_facts.py is not installed
+    or there is no session id. `--cwd` is the payload's cwd, so the facts land in the repo the SessionStart
+    hook reads them from, whatever folder the shell is in."""
+    script = _find_script("caddis_facts.py")
+    if script is None or not str(session_id or "").strip():
+        return ""
+    at = f' --cwd "{cwd}"' if cwd else ""
+    return (
+        f'First record this session\'s facts: python "{script}" add --session-id {session_id}{at} '
+        '--kind <decision|owner|pr|path|next|fact> "<text>". '
+        "Add one line per decision, owner answer, PR number with SHA, and the next step. "
+        "An auto or idle compaction can come before the checkpoint. "
+    )
 
 
 def _message(
@@ -75,6 +101,7 @@ def _message(
     unattended: bool = False,
     unattended_count: int = 0,
     unattended_max: int = 6,
+    cwd: str = "",
 ) -> str | None:
     if level == "force":
         first = f"[caddis] Context is {n:,} tokens (stop line {force:,}). "
@@ -85,49 +112,51 @@ def _message(
                 "where your prompt asks for the end status; a runner relay ends with the line "
                 f"STATUS: BLOCKED context {n}. Do not run the checkpoint."
             )
+        facts = _facts_sentence(session_id, cwd)
         if unattended:
             if unattended_count > unattended_max:
                 return (
-                    first + f"Unattended limit: stop line {unattended_count} of {unattended_max} in this session. "
+                    first + facts + f"Unattended limit: stop line {unattended_count} of {unattended_max} in this session. "
                     "Finish the current card, run /caddis:handoff, send a push notification with the next step, then stop."
                 )
             script = _checkpoint_script()
             if script is None:
                 return (
-                    first + "Write the relay with /caddis:handoff, then keep working on the plan. "
+                    first + facts + "Write the relay with /caddis:handoff, then keep working on the plan. "
                     "Do not stop and do not ask for /clear."
                 )
             return (
-                first + "Unattended: when no agent or background command runs, run the checkpoint now: "
+                first + facts + "Unattended: when no agent or background command runs, run the checkpoint now: "
                 f'python "{script}" checkpoint --session-id {session_id}. '
                 "Then keep working on the plan. Auto-compact will shorten the context and bring the relay back. "
                 "Do not stop and do not ask for /clear."
             )
         script = _checkpoint_script()
         if script is None:
-            return first + "Write the handoff (/caddis:handoff), then ask for /clear."
+            return first + facts + "Write the handoff (/caddis:handoff), then ask for /clear."
         return (
-            first + "Start no new card. When no agent or background command runs, run the checkpoint now: "
+            first + facts + "Start no new card. When no agent or background command runs, run the checkpoint now: "
             f'python "{script}" checkpoint --session-id {session_id}. Then ask for /clear.'
         )
     if _headless():
         return None
     first = f"[caddis] Context is {n:,} tokens (warn at {warn:,}). "
     script = _checkpoint_script()
+    facts = _facts_sentence(session_id, cwd)
     if unattended:
         if script is None:
             return (
-                first + "Write the relay with /caddis:handoff, then keep working on the plan. "
+                first + facts + "Write the relay with /caddis:handoff, then keep working on the plan. "
                 "Do not stop and do not ask for /clear."
             )
         return (
-            first + f'Unattended: at the next card end, run the checkpoint: python "{script}" checkpoint --session-id {session_id}. '
+            first + facts + f'Unattended: at the next card end, run the checkpoint: python "{script}" checkpoint --session-id {session_id}. '
             "Then keep working on the plan. Do not stop and do not ask for /clear."
         )
     if script is None:
-        return first + "Write the handoff (/caddis:handoff), then ask for /clear."
+        return first + facts + "Write the handoff (/caddis:handoff), then ask for /clear."
     return (
-        first + f'At the next card end, run the checkpoint: python "{script}" checkpoint --session-id {session_id}. '
+        first + facts + f'At the next card end, run the checkpoint: python "{script}" checkpoint --session-id {session_id}. '
         "If 1 card or less is left in the phase, finish the phase and run /caddis:handoff instead."
     )
 
@@ -229,6 +258,7 @@ def main() -> None:
             unattended=unattended,
             unattended_count=unattended_count,
             unattended_max=unattended_max,
+            cwd=str(data.get("cwd") or "").strip(),
         )
         if not msg:
             return
