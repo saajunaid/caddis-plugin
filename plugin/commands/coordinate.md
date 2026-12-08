@@ -220,22 +220,34 @@ and 7.3. While the queue is frozen (section 5 step 1), do steps 3.1 to 3.3 only.
    python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_coordinate.py" queue set --repo <R> --pr <n> --state <state> --why-waiting '<one sentence>' --json
    ```
 3. Check the ready rule R1-R6 (design 1) with `gh`, in the design's order.
-   **R3 exemption, roadmap status PRs (owner, 3 Dec 2026).** `caddis_roadmap.py` opens these PRs and sends
-   `reviews: 0`. The PR needs no review, whatever `reviews.count` says, only when ALL of these hold. Read
-   `gh pr view <n> --json headRefName`, `gh pr diff <n> --name-only` (every file; `--json files` stops at 100) and `gh pr diff <n>`:
+   **R3 exemption, roadmap status PRs (owner, 3 Dec 2026; checked in code, 8 Dec 2026).** `caddis_roadmap.py` opens
+   these PRs and sends `reviews: 0`. Run `pr-check`; it reads `gh pr view`, `gh pr diff --name-only` and the
+   fetched PR head, and never writes, merges or comments:
+   ```
+   GH_TOKEN=$(gh auth token -u <account>) python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_roadmap.py" pr-check --pr <n> --root <checkout> --gh-repo <owner/name>
+   ```
+   Exit 0 (`EXEMPT: no review needed`): R3 is met with no review, whatever `reviews.count` says. Any other exit
+   (1 `R3 APPLIES`, 3 `UNDECIDED`: gh or git failed, the PR head moved, an Exit check could not run; 4: the PR is
+   not open, or an unexpected error): R3 applies in full. The exemption holds only for the head SHA that pr-check prints on its first line.
+   It checks ALL of these (one `PASS <n>` or `FAIL <n> <why>` line each):
    1. The head branch starts `roadmap/` or `roadmap-rollup/`.
-   2. Every changed file is a `roadmap.md` under `.caddis/roadmaps/` (`.caddis/roadmaps/<slug>/roadmap.md`). Not
-      `tracker.md`, not any other file.
+   2. Exactly one file changes, and it is `.caddis/roadmaps/<slug>/roadmap.md`. Not `tracker.md`, not any other
+      file, not a deeper path.
    3. Every changed line is a row of the `## Milestones` or the `## Blockers` table. No other line changes: no
       prose, no `Runner host:` or `Exit setup:` line, nothing under `## Notes`.
-   4. Milestones: no row is added or removed. In a changed row, only the `Status` and `Target` cells change, and
-      `Status` becomes neither `not-needed` nor `done` (only `rollup` writes `done`; a PR that sets `done` gets the
-      full review). `Owner`, `Exit check` and every other cell stay the same.
-   5. Blockers: rows are only added or removed whole (no row is edited in place). An added row's `Check` is `-`, or
-      an ISO date `YYYY-MM-DD` in a `calendar` row. No `owner-gate` row is removed.
+   4. Milestones: no row is added, removed or moved. In a changed row, only the `Status` and `Target` cells change,
+      and `Status` never becomes `not-needed`. `Owner`, `Exit check` and every other cell stay the same. A
+      `Status` that becomes `done` passes only when pr-check prints `DONE <id> proven`: every phase of the milestone
+      is done on origin, its `Depends on` are finished, it has no open blocker but `data-condition`, and its Exit
+      check (from `origin/<default>`, unchanged by the PR) passes when run again in a clean checkout, as `rollup`
+      runs it (up to 300 s, plus up to 900 s for the `Exit setup`). `DONE <id> refused` fails point 4;
+      `DONE <id> not-run` is exit 3.
+   5. Blockers: rows are only added or removed whole (an edit in place is one removal plus one addition, and both
+      must pass). An added row's `Check` is `-`, or an ISO date `YYYY-MM-DD` in a `calendar` row. No `owner-gate`
+      row is removed.
 
-   If any item fails, or you are not sure, R3 applies in full. The exemption changes only R3: R1 (green CI at the
-   watched head), R2, R4-R6 and the merge warning (step 3.9) still apply.
+   If pr-check exits non-zero, or you are not sure, R3 applies in full. The exemption changes only R3: R1 (green CI
+   at the watched head), R2, R4-R6 and the merge warning (step 3.9) still apply.
 
    For R4, also run this. Exit 3
    means the PR changes `.caddis/coordinator.md`, so it is owner-only (section 2, step 5). Any other non-zero

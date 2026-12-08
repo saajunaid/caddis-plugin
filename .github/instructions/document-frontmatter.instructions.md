@@ -21,14 +21,14 @@ Include frontmatter for:
 ## The three tiers
 
 caddis follows **OKF-lite** (Open Knowledge Format — the frontmatter layer only; the `raw/` + `+wiki/`
-restructure is deliberately skipped, see `.caddis/parking-lot/kuns-tools-and-okf.md`). As of OKF **v0.2** the
+restructure is deliberately skipped, see `.caddis/parking-lot/kuns-tools-and-okf.md`). As of OKF **v0.3** the
 schema is layered, and only the first tier is required:
 
 | Tier | Fields | Rule |
 |---|---|---|
 | **0 — OKF core** | `type` | **Required.** The only field whose absence is a defect. |
 | **1 — caddis provenance** | `status`, `feature`, `creation-agent`, `Original Author`, `Creation Date`, `Creating Model` | **Expected on new documents** authored through caddis workflows (the house convention below). |
-| **2 — OKF v0.2 trust signals** | `stale_after`, `verified`, `generated` | **Recommended.** Add when the document has a re-verify horizon or has been confirmed by a human/hub. |
+| **2 — OKF v0.3 trust signals** | `stale_after`, `verified`, `generated` | **Recommended.** Add when the document has a re-verify horizon or has been confirmed by a human/hub. |
 
 > **Backward compatibility is load-bearing.** Every field added at v0.2 is *optional and additive*. A
 > document that declares only `type` is valid. A document written before v0.2 — no `stale_after`, no
@@ -70,7 +70,7 @@ Last Model Used: <exact runtime model identifier or display name>
 
 ## Status lifecycle
 
-`status` is the document's lifecycle state. caddis's vocabulary and OKF v0.2's vocabulary are **both
+`status` is the document's lifecycle state. caddis's vocabulary and OKF v0.3's vocabulary are **both
 accepted** — they describe the same axis at different granularity, and neither supersedes the other.
 
 **caddis vocabulary (canonical for work-tracking documents — plans, PRDs, reviews):**
@@ -82,9 +82,22 @@ work a document describes is complete; use `superseded` when a newer document re
 - **`proposed`** means written and complete, but not yet agreed. It is active, and it sits between
   `draft` (not finished) and `ready` (agreed, waiting to start).
 
-**OKF v0.2 vocabulary (canonical for reference documents — KB notes, runbooks, guides):**
+**OKF v0.3 vocabulary (canonical for reference documents — KB notes, runbooks, guides):**
 `draft` → being written, do not rely on it yet. `stable` → trustworthy, the default reading.
 `deprecated` → still present but no longer to be relied on.
+OKF v0.3: a value outside `draft | stable | deprecated` is **not** `stable`, and a consumer that
+filters to current knowledge drops it. Keep to the OKF words for KB notes, runbooks and guides.
+
+**`superseded_by: <path>`** (KB notes and runbooks). When a note or runbook is replaced, keep the file,
+set `status: deprecated` and add `superseded_by:` with one path to the replacement. OKF gives the field
+a meaning only together with `deprecated`. Write the path relative to the note's own directory (OKF v0.3
+section 6; if `.caddis/kb` is exported as a bundle, a leading `/` would mean `.caddis/kb`, not the repo
+root). Plans keep caddis's own `superseded` word and do not need the field.
+
+```yaml
+status: deprecated
+superseded_by: new-note.md
+```
 
 **parking-lot vocabulary (`.caddis/parking-lot/*.md` ONLY — the one register of future work):**
 `open` → raised, not started. `doing` → someone is on it now. `done` → finished. `dropped` →
@@ -103,7 +116,7 @@ have uncommitted changes.
 
 **Mapping** (use when translating between the two, e.g. reading an OKF doc into a caddis workflow):
 
-| caddis | OKF v0.2 | Meaning |
+| caddis | OKF v0.3 | Meaning |
 |---|---|---|
 | `draft` | `draft` | Not yet reliable. |
 | `proposed` | `draft` | Complete, awaiting a decision — not yet reliable. |
@@ -115,7 +128,7 @@ Pick **one** vocabulary per document and stay in it; do not write `status: done,
 - `feature` — the feature slug or chain ID that this document belongs to (e.g. `feat-2026-0609-auth-rework`). Use `standalone` if the document is not tied to a feature.
 - `creation-agent` — the plugin or tool that created the document. Use `caddis` for documents produced by the caddis Claude Code plugin; use `github-copilot` for documents produced by the GitHub Copilot junai-vscode extension; use `human` for manually authored documents.
 
-## Trust signals (OKF v0.2 — recommended, never required)
+## Trust signals (OKF v0.3 — recommended, never required)
 
 Three optional fields that record *how much a reader should trust this document, and until when*.
 All three are additive: omitting them is always valid.
@@ -149,8 +162,18 @@ verified:
 ```
 
 - `by` — who confirmed. Namespace the actor: `human:<handle>`, `hub:<name>`, or an agent/model id.
-- `at` — full ISO 8601 UTC timestamp, `YYYY-MM-DDTHH:MM:SSZ`.
+- `at` — a date-time with an offset (`YYYY-MM-DDTHH:MM:SSZ`, or `+hh:mm`). A date-only value is valid
+  and means the start of that day in UTC. A date-time with no offset is invalid in OKF v0.3; the
+  checker warns about it.
+- One verifier may be written as one bare mapping without the list dash:
+  `verified: { by: human:clawnshaw, at: 2026-07-28T10:00:00Z }`. It reads as a list with one item.
 - **Append, never rewrite.** Each entry is a historical fact; a re-verification adds a row.
+- **Only a current entry counts (OKF v0.3).** An entry is current when its `at` is the same as or later
+  than `generated.at`. When you change the content of a note, move `generated.at` to the time of the
+  change. Older `verified` entries stay in the file as history, and an OKF consumer no longer counts
+  them until a person confirms again. Do not delete them. A trivial edit (whitespace, format, link
+  repair) does not move `generated.at`. The checker prints one INFO line when no entry is current
+  (every entry is older than `generated.at`). It never fails.
 - **`verified` is distinct from `generated`.** `generated` records who *produced* the document;
   `verified` records who *checked* it. A document generated and "verified" by the same agent in the
   same breath carries no trust signal — do not self-verify. An entry means a second party looked.
@@ -172,9 +195,9 @@ generated: { by: caddis/claude-opus-4-8, at: 2026-07-28T09:00:00Z }
 - The same precision rules apply to `by` as to `Creating Model`: record the exact runtime model
   identifier, never a bare family name like `Claude` or `GPT-5`.
 
-## Deliberately skipped from OKF v0.2
+## Deliberately skipped from OKF v0.3
 
-Two parts of the v0.2 spec are **not adopted**, and this is a decision rather than an oversight:
+Two parts of the v0.3 spec are **not adopted**, and this is a decision rather than an oversight:
 
 - **`sources:` with `usage_count` / data-catalog provenance** — the field models a concept derived
   from catalogued *data assets*, ranked by how often a warehouse table is queried. caddis documents
@@ -188,6 +211,16 @@ Two parts of the v0.2 spec are **not adopted**, and this is a decision rather th
 
 Both are sound for the data-analytics/BigQuery setting OKF was written in. Neither fits a dev
 harness. Revisit only if caddis documents ever start describing data assets directly.
+
+## Extension keys (x- rule)
+
+OKF v0.3 section 4.1 allows custom keys at any level. Only the `x-` prefix is guaranteed free of future
+OKF keys. The rule for caddis:
+- **Existing caddis keys keep their names** (`feature`, `creation-agent`, `Original Author`,
+  `Creation Date`, `Creating Model`, `chain_id`, and so on). Do not rename them.
+- **A NEW caddis-only key that travels outside caddis** (an export, an external OKF consumer) is named
+  `x-caddis-<name>`, for example `x-caddis-label`. A key that stays inside caddis tooling needs no prefix.
+- Keep unknown keys when you edit a file you did not create.
 
 ## Merge rules
 
@@ -237,7 +270,7 @@ Creating Model: Claude Sonnet 4.6
 ---
 ```
 
-### New document with OKF v0.2 trust signals (recommended shape)
+### New document with OKF v0.3 trust signals (recommended shape)
 
 ```yaml
 ---

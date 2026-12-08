@@ -15,7 +15,7 @@ Four checks (all relative to a passed-in repo root — no module-level ROOT):
 3. **Rules-file budget** — the always-loaded rules file stays lean (warning only). Post-migration
    that is ``AGENTS.md`` (canonical) plus its tiny ``CLAUDE.md`` @import shim; a pre-migration repo has
    only ``CLAUDE.md``. Config key ``agents_md_budget`` (``claude_md_budget`` is the back-compat alias).
-4. **OKF v0.2 trust signals** — when an artifact-dir doc declares ``status`` / ``stale_after`` /
+4. **OKF v0.3 trust signals** — when an artifact-dir doc declares ``status`` / ``stale_after`` /
    ``verified`` / ``generated``, they must be well-formed (warning only). **Opt-in by presence:** a
    missing trust field is never reported, so every pre-v0.2 document passes silently. Nothing here
    can fail the gate — the signals are recommended, not required. See
@@ -39,6 +39,7 @@ import argparse
 import os
 import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Shared header reader. setup_project_ai copies this checker into a project's scripts/ without
@@ -183,7 +184,7 @@ def extract_docmap_entries(docmap_text: str) -> set[str]:
 
 
 # --------------------------------------------------------------------------- #
-# OKF v0.2 trust signals — well-formedness only, WARNING only.
+# OKF v0.3 trust signals — well-formedness only, WARNING only (plus one INFO line, never a failure).
 #
 # Contract (see .github/instructions/document-frontmatter.instructions.md):
 #   * `type` is the only required field. A MISSING trust field is never reported — not as a
@@ -194,10 +195,10 @@ def extract_docmap_entries(docmap_text: str) -> set[str]:
 #     must never be the reason a repo needs one. We only need four top-level keys.
 # --------------------------------------------------------------------------- #
 
-# Both vocabularies are accepted — caddis's work-tracking values AND OKF v0.2's. Neither supersedes
+# Both vocabularies are accepted — caddis's work-tracking values AND OKF v0.3's. Neither supersedes
 # the other; the instruction file carries the mapping. Legacy synonyms included so old docs stay quiet.
 TRUST_STATUS_VALUES: frozenset[str] = frozenset({
-    "draft", "stable", "deprecated",                      # OKF v0.2
+    "draft", "stable", "deprecated",                      # OKF v0.3 (same words as v0.2)
     "current", "done", "superseded", "ready", "proposed", # caddis
     "shipped", "implemented",                             # caddis legacy synonyms for `done`
     "open", "doing", "dropped",                           # caddis parking-lot (`done` shared above)
@@ -220,7 +221,9 @@ STATUS_SYNONYMS: dict[str, str] = {
 
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_ISO_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})?$")
+# OKF v0.3 section 5: a date-time MUST carry an offset (Z or +hh:mm); a date-only value is the start of that day in UTC.
+_ISO_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$")
+_ISO_DATETIME_NO_OFFSET_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$")
 _BY_RE = re.compile(r"(?:^|[\s{,])by:\s*([^,}\n]+)", re.MULTILINE)
 _AT_RE = re.compile(r"(?:^|[\s{,])at:\s*([^,}\n]+)", re.MULTILINE)
 
@@ -279,8 +282,10 @@ def _actor_entry_issues(chunk: str, what: str) -> list[str]:
         issues.append(f"{what} entry is missing `at:`")
     else:
         value = _scalar(at.group(1))
-        # A full ISO 8601 UTC timestamp is the standard; a bare date is tolerated (still unambiguous).
-        if not (_ISO_DATETIME_RE.match(value) or _ISO_DATE_RE.match(value)):
+        # A date-time with an offset is the standard; a bare date is valid (start of day, UTC).
+        if _ISO_DATETIME_NO_OFFSET_RE.match(value):
+            issues.append(f"{what} `at: {value}` has no offset (add Z or +hh:mm, e.g. YYYY-MM-DDTHH:MM:SSZ)")
+        elif not (_ISO_DATETIME_RE.match(value) or _ISO_DATE_RE.match(value)):
             issues.append(f"{what} `at: {value}` is not an ISO 8601 timestamp (YYYY-MM-DDTHH:MM:SSZ)")
     return issues
 
@@ -296,8 +301,72 @@ def _split_list_entries(nested: list[str]) -> list[str]:
     return entries
 
 
+def _verified_entries(verified: tuple[str, list[str]]) -> list[str]:
+    """The text of each ``verified`` entry: block list, inline flow sequence, or one bare mapping."""
+    inline, nested = verified
+    entries = _split_list_entries(nested)
+    flow = _scalar(inline)
+    if not entries and flow.startswith("["):
+        # Inline flow-sequence form: verified: [ { by: x, at: y }, { ... } ]
+        entries = [e for e in flow.strip("[]").split("},") if e.strip()]
+    elif not entries and flow.startswith("{"):
+        # OKF v0.3 5.2: a bare { by, at } mapping is a list with one item.
+        entries = [flow]
+    elif not entries and not flow and nested:
+        # The same bare mapping in block style: `verified:` then indented `by:` / `at:` lines.
+        entries = ["\n".join(line.strip() for line in nested)]
+    return entries
+
+
+def _parse_instant(value: str) -> datetime | None:
+    """A UTC-comparable instant for a valid ISO date or date-time with offset; None otherwise."""
+    value = value.strip()
+    try:
+        if _ISO_DATE_RE.match(value):
+            return datetime.fromisoformat(value).replace(tzinfo=timezone.utc)   # start of day, UTC
+        if _ISO_DATETIME_RE.match(value):
+            return datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+    except ValueError:
+        return None
+    return None
+
+
+def trust_signal_info(text: str) -> list[str]:
+    """INFO lines (never warnings) for OKF v0.3 5.3: no ``verified`` entry is current.
+
+    Fires only when every dated entry is older than ``generated.at``; such entries are history. Silent when either date is absent or
+    malformed (the warnings cover that). Pure; never raises.
+    """
+    block = frontmatter_block(text)
+    if block is None:
+        return []
+    generated = _top_level_field(block, "generated")
+    verified = _top_level_field(block, "verified")
+    if generated is None or verified is None:
+        return []
+    gen_at = _AT_RE.search(generated[0] + "\n" + "\n".join(generated[1]))
+    gen_instant = _parse_instant(_scalar(gen_at.group(1))) if gen_at else None
+    if gen_instant is None:
+        return []
+    # One current entry is enough: the older ones are then plain history and need no comment.
+    dated: list[tuple[datetime, str]] = []
+    for entry in _verified_entries(verified):
+        at = _AT_RE.search(entry)
+        value = _scalar(at.group(1)) if at else ""
+        instant = _parse_instant(value)
+        if instant is not None:
+            dated.append((instant, value))
+    if not dated or any(instant >= gen_instant for instant, _ in dated):
+        return []
+    latest = max(dated)[1]
+    return [
+        f"every `verified` entry is older than `generated.at` (latest `at: {latest}`) — "
+        "history, not a current verification (OKF v0.3)"
+    ]
+
+
 def trust_signal_warnings(text: str) -> list[str]:
-    """Well-formedness warnings for the OKF v0.2 trust signals present in ``text``. Pure.
+    """Well-formedness warnings for the OKF v0.3 trust signals present in ``text``. Pure.
 
     Returns ``[]`` for a document with no frontmatter, or with frontmatter carrying none of the
     trust fields — silence is the correct answer for every pre-v0.2 document. Never raises, and
@@ -331,16 +400,13 @@ def trust_signal_warnings(text: str) -> list[str]:
 
     verified = _top_level_field(block, "verified")
     if verified is not None:
-        inline, nested = verified
-        entries = _split_list_entries(nested)
+        inline, _nested = verified
+        entries = _verified_entries(verified)
         flow = _scalar(inline)
-        if not entries and flow.startswith("["):
-            # Inline flow-sequence form: verified: [ { by: x, at: y }, { ... } ]
-            entries = [e for e in flow.strip("[]").split("},") if e.strip()]
         if entries:
             for entry in entries:
                 warns.extend(_actor_entry_issues(entry, "`verified`"))
-        elif flow and not flow.startswith("["):
+        elif flow and not flow.startswith(("[", "{")):
             warns.append("`verified:` must be a list of `{ by, at }` entries, not a scalar")
         else:
             warns.append("`verified:` is present but lists no `{ by, at }` entries")
@@ -393,8 +459,10 @@ def _governed_docs(root: Path, globs: tuple[str, ...]) -> set[str]:
     return docs
 
 
-def scan_trust_signals(root: Path) -> list[tuple[str, list[str]]]:
-    """``(repo-relative path, warnings)`` for every artifact-dir doc with a malformed trust field.
+def scan_trust_signals(root: Path, check=None) -> list[tuple[str, list[str]]]:
+    """``(repo-relative path, messages)`` for every artifact-dir doc with a malformed trust field.
+
+    ``check`` is the per-document function: ``trust_signal_warnings`` (default) or ``trust_signal_info``.
 
     Scoped to the caddis artifact dir(s) — the docs this standard governs — not the whole repo, and
     not ``docs/``. A repo with no artifact dir yields nothing. Files that produce no warnings are
@@ -416,7 +484,7 @@ def scan_trust_signals(root: Path) -> list[tuple[str, list[str]]]:
                     text = path.read_text(encoding="utf-8", errors="replace")
                 except OSError:
                     continue      # vanished/locked mid-scan — never crash the gate
-                issues = trust_signal_warnings(text)
+                issues = (check or trust_signal_warnings)(text)
                 if issues:
                     out.append((path.relative_to(root).as_posix(), issues))
     return sorted(out)
@@ -880,12 +948,16 @@ def run(root: Path, check: bool) -> int:
     for name, n in oversize_files(_rules_md_lengths(root), budget):
         warnings.append(f"{name} is {n} lines (> {budget} budget)")
 
-    # 4. OKF v0.2 trust signals (warning only, and only when a field is PRESENT and malformed).
+    # 4. OKF v0.3 trust signals (warning only, and only when a field is PRESENT and malformed).
     #    Never a hard failure and never reported for an absent field — the trust signals are
     #    recommended, not required, so a pre-v0.2 repo produces exactly zero output here.
     for rel, issues in scan_trust_signals(root):
         for issue in issues:
             warnings.append(f"{rel}: {issue}")
+
+    for rel, notes in scan_trust_signals(root, trust_signal_info):
+        for note in notes:
+            print(f"  info: {rel}: {note}")
 
     for w in warnings:
         print(f"  warning: {w}")

@@ -47,6 +47,7 @@ and the `bot:core` queue line, and the merge goes through the queue (owner polic
 PR to `caddis_merge_chain.py --docs-only` here instead; only the roadmap runner (`caddis_roadmap_run.py`) and the
 scheduled recheck task (`roadmap-recheck.ps1`) pass it (decision 2026-12-02-roadmap-runner-keeps-self-merge).
 `--dry-run` prints the diff it would write and the commands it would run, and runs and writes nothing.
+Several --id/--value pairs open one PR (one --col for all).
 
 Exit codes (caddis_exit): 0 clean (a write without `--merge`: the PR is open), 1 blocked (nothing ready, check
 failing, PR not merged with `--merge`), 3 could not run
@@ -57,7 +58,8 @@ Usage: caddis_roadmap.py list [--root DIR] [--json]
        caddis_roadmap.py status --roadmap SLUG [--root DIR] [--json]
        caddis_roadmap.py next --roadmap SLUG [--root DIR] [--json]
        caddis_roadmap.py check --roadmap SLUG [--root DIR]
-       caddis_roadmap.py set --roadmap SLUG [--root DIR] --id ID --col Status|Owner|Target --value V [--by-owner]
+       caddis_roadmap.py set --roadmap SLUG [--root DIR] --id ID --col Status|Owner|Target --value V
+                         [--id ID2 --value V2 ...] [--by-owner]
                          [--reason "dropped: WHY" | --reason .caddis/parking-lot/FILE.md] [--dry-run] [--merge]
        caddis_roadmap.py block --roadmap SLUG [--root DIR] --id ID --type TYPE --reason TEXT [--check CMD --by-owner]
                          [--dry-run] [--merge]
@@ -66,11 +68,13 @@ Usage: caddis_roadmap.py list [--root DIR] [--json]
        caddis_roadmap.py rollup --roadmap SLUG [--root DIR] --id ID [--dry-run] [--merge]
        caddis_roadmap.py recheck --roadmap SLUG [--root DIR] [--dry-run] [--merge]
        caddis_roadmap.py reconcile --roadmap SLUG [--root DIR] [--apply] [--stories] [--tracker] [--strict] [--dry-run] [--json]
+       caddis_roadmap.py pr-check --pr N [--root DIR] [--gh-repo OWNER/NAME] [--json]
 """
 
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
 import datetime
 import difflib
@@ -2002,9 +2006,7 @@ def add_note(text: str, item: str) -> str:
     return "".join(lines)
 
 
-def set_cell(root: Path, slug: str, mid: str, col: str, value: str, by_owner: bool = False,
-             dry_run: bool = False, out=print, reason: str | None = None,
-             today: datetime.date | None = None, merge: bool = False) -> int:
+def _check_set(col: str, value: str, by_owner: bool, reason: str | None) -> str | None:
     drop = col == "Status" and value == "not-needed"
     if reason is not None and not drop:
         raise RoadmapError("--reason is only for --col Status --value not-needed")
@@ -2020,6 +2022,14 @@ def set_cell(root: Path, slug: str, mid: str, col: str, value: str, by_owner: bo
             reason = _drop_reason(reason)
     if col == "Owner":
         _require_owner(by_owner, "changing Owner")
+    return reason
+
+
+def set_cell(root: Path, slug: str, mid: str, col: str, value: str, by_owner: bool = False,
+             dry_run: bool = False, out=print, reason: str | None = None,
+             today: datetime.date | None = None, merge: bool = False) -> int:
+    reason = _check_set(col, value, by_owner, reason)
+    drop = col == "Status" and value == "not-needed"
 
     def edit(snap: Snapshot) -> str:
         ms = _known(snap, mid)
@@ -2036,6 +2046,38 @@ def set_cell(root: Path, slug: str, mid: str, col: str, value: str, by_owner: bo
         return new
 
     return write_change(root, slug, mid, f"{col} {value or '-'}", edit, dry_run, out, merge)
+
+
+def set_cells(root: Path, slug: str, col: str, pairs: list[tuple[str, str]], by_owner: bool = False,
+              dry_run: bool = False, out=print, merge: bool = False) -> int:
+    if len(pairs) == 0:
+        raise RoadmapError("set needs at least one --id/--value pair")
+    seen: set[str] = set()
+    for mid, _ in pairs:
+        if mid in seen:
+            raise RoadmapError(f"--id {mid} is given twice")
+        seen.add(mid)
+    if col == "Status" and any(value == "not-needed" for _, value in pairs):
+        raise RoadmapError("Status not-needed needs --reason; set it one milestone at a time")
+    for _, value in pairs:
+        _check_set(col, value, by_owner, None)
+
+    def edit(snap: Snapshot) -> str:
+        text = snap.text
+        for mid, value in pairs:
+            _known(snap, mid)
+            text = edit_cell(text, mid, col, value)
+        errors = parse_roadmap(text).errors
+        if errors:
+            raise RoadmapError("the batch would make the roadmap malformed: " + "; ".join(errors))
+        return text
+
+    change = f"{col} " + ", ".join(f"{mid}={value or '-'}" for mid, value in pairs)
+    if len(change) > 100:
+        change = f"{col} for {len(pairs)} milestones: " + ", ".join(mid for mid, _ in pairs)
+    if len(change) > 100:
+        change = change[:97] + "..."
+    return write_change(root, slug, "batch", change, edit, dry_run, out, merge)
 
 
 def block(root: Path, slug: str, mid: str, btype: str, reason: str, check_cmd: str = "", by_owner: bool = False,
@@ -2090,6 +2132,49 @@ def _rollup_gate(snap: Snapshot, mid: str) -> Milestone | None:
     return ms
 
 
+def run_exit_check(root: Path, snap: Snapshot, ms: Milestone,
+                   out=print) -> tuple[str, int | None, str, list[str], Path | None]:
+    """Run the milestone's Exit check (after the roadmap's Exit setup) in a temporary checkout of
+    origin/<default>: (outcome, exit code or None on timeout, output, secrets, log). outcome is "passed" (exit 0, or
+    no Exit check), "failed" (the check ran and exited non-zero or timed out) or "not-run" (the Exit setup failed, or
+    env_failure matched: it prints why and writes nothing). Shared by rollup and pr-check."""
+    mid = ms.id
+    setup = snap.roadmap.exit_setup
+    rc: int | None = 0
+    output = ""
+    log: Path | None = None
+    secrets: list[str] = []
+    if not ms.exit_check:
+        return "passed", rc, output, secrets, log
+    secrets = caddis_redact.load_secrets(Path.home())
+    runs: list[tuple[str, str, int | None, str]] = []
+    setup_rc: int | None = 0
+    with merged_checkout(root, snap.branch) as cwd:
+        if setup:  # installs fresh into this worktree; never a link to a shared venv or node_modules
+            setup_rc, setup_output = run_check(cwd, setup, EXIT_SETUP_TIMEOUT)
+            runs.append(("Exit setup", setup, setup_rc, setup_output))
+        if setup_rc == 0:
+            rc, output = run_check(cwd, ms.exit_check, EXIT_CHECK_TIMEOUT)
+            runs.append(("Exit check", ms.exit_check, rc, output))
+    if setup_rc != 0:  # the check never ran: an environment problem, never a blocker
+        log = keep_check_output(root, snap.slug, mid, runs, secrets)
+        out(f"{mid}: exit check not run: the Exit setup failed "
+            f"({_failure(setup_rc, EXIT_SETUP_TIMEOUT)}); nothing written. {_log_note(log)}")
+        return "not-run", setup_rc, output, secrets, log
+    if rc == 0:
+        return "passed", rc, output, secrets, log
+    log = keep_check_output(root, snap.slug, mid, runs, secrets)
+    why = env_failure(rc, output)
+    if why is not None:
+        hint = ("check the `**Exit setup:**` line (it ran and passed, but did not install what the check "
+                "needs, or the check does not call the venv it made)" if setup else
+                "give the roadmap an `**Exit setup:**` line that installs it fresh")
+        out(f"{mid}: exit check not run: the merged checkout lacks the project environment ({why}); "
+            f"nothing written. Fix: {hint}, or fix the check. {_log_note(log)}")
+        return "not-run", rc, output, secrets, log
+    return "failed", rc, output, secrets, log
+
+
 def rollup(root: Path, slug: str, mid: str, dry_run: bool = False, out=print, merge: bool = False) -> int:
     root = Path(root)
     snap = load(root, slug)
@@ -2113,36 +2198,9 @@ def rollup(root: Path, slug: str, mid: str, dry_run: bool = False, out=print, me
                 out(f"would run setup: {setup}")
             out(f"would run: {ms.exit_check}")
         return write_change(root, slug, mid, "Status done", to_status("done"), True, out)
-    rc: int | None = 0
-    output = ""
-    log: Path | None = None
-    secrets: list[str] = []
-    if ms.exit_check:
-        secrets = caddis_redact.load_secrets(Path.home())
-        runs: list[tuple[str, str, int | None, str]] = []
-        setup_rc: int | None = 0
-        with merged_checkout(root, snap.branch) as cwd:
-            if setup:  # installs fresh into this worktree; never a link to a shared venv or node_modules
-                setup_rc, setup_output = run_check(cwd, setup, EXIT_SETUP_TIMEOUT)
-                runs.append(("Exit setup", setup, setup_rc, setup_output))
-            if setup_rc == 0:
-                rc, output = run_check(cwd, ms.exit_check, EXIT_CHECK_TIMEOUT)
-                runs.append(("Exit check", ms.exit_check, rc, output))
-        if setup_rc != 0:  # the check never ran: an environment problem, never a blocker
-            log = keep_check_output(root, slug, mid, runs, secrets)
-            out(f"{mid}: exit check not run: the Exit setup failed "
-                f"({_failure(setup_rc, EXIT_SETUP_TIMEOUT)}); nothing written. {_log_note(log)}")
-            return caddis_exit.NOT_RUN
-        if rc != 0:
-            log = keep_check_output(root, slug, mid, runs, secrets)
-            why = env_failure(rc, output)
-            if why is not None:
-                hint = ("check the `**Exit setup:**` line (it ran and passed, but did not install what the check "
-                        "needs, or the check does not call the venv it made)" if setup else
-                        "give the roadmap an `**Exit setup:**` line that installs it fresh")
-                out(f"{mid}: exit check not run: the merged checkout lacks the project environment ({why}); "
-                    f"nothing written. Fix: {hint}, or fix the check. {_log_note(log)}")
-                return caddis_exit.NOT_RUN
+    outcome, rc, output, secrets, log = run_exit_check(root, snap, ms, out)
+    if outcome == "not-run":
+        return caddis_exit.NOT_RUN
     if rc == 0:
         out(f"{mid}: exit check passed" if ms.exit_check else f"{mid}: every phase merged, no exit check")
         return write_change(root, slug, mid, "Status done", to_status("done"), False, out, merge)
@@ -2161,6 +2219,277 @@ def rollup(root: Path, slug: str, mid: str, dry_run: bool = False, out=print, me
                             lambda fresh: add_blocker(fresh.text, mid, "external", reason, same_prefix=stable), False,
                             out, merge)
     return write_rc if write_rc != caddis_exit.CLEAN else caddis_exit.BLOCKED
+
+
+# -- pr-check: the R3 exemption of coordinate.md in code ------------------------------------------------------------
+
+
+PR_BRANCH_PREFIXES = ("roadmap/", "roadmap-rollup/")
+ROADMAP_FILE_RE = re.compile(r"\.caddis/roadmaps/(" + SLUG_RE_TEXT.strip("^$") + r")/roadmap\.md")  # use fullmatch
+COMPARED_FIELDS = ("name", "phases", "depends", "exit_check", "owner")  # a status PR never changes these cells
+
+
+@dataclass
+class PrPoint:
+    """One point of the R3 exemption (coordinate.md step 3): n 1-5, whether it holds, and why (one line)."""
+    n: int
+    ok: bool
+    why: str
+
+
+def _roadmap_file_slug(path: str) -> str | None:
+    """The slug of `.caddis/roadmaps/<slug>/roadmap.md`, or None for any other path."""
+    match = ROADMAP_FILE_RE.fullmatch(path)
+    return match.group(1) if match else None
+
+
+def _non_row_lines(text: str, rm: Roadmap) -> list[str]:
+    """Every line of the roadmap but the Milestones and Blockers rows (headers and delimiter rows stay)."""
+    rows = {ms.line for ms in rm.milestones} | {b.line for b in rm.blockers}
+    return [line for i, line in enumerate(_roadmap_lines(text)[0]) if i not in rows]
+
+
+def _points_4_and_5(old_rm: Roadmap, new_rm: Roadmap) -> tuple[list[str], list[str], list[str]]:
+    """(point 4 failures, point 5 failures, the ids whose Status becomes done)."""
+    bad4: list[str] = []
+    done: list[str] = []
+    old_ids = [ms.id for ms in old_rm.milestones]
+    new_ids = [ms.id for ms in new_rm.milestones]
+    if old_ids != new_ids:
+        bad4.append(f"milestone rows are added, removed or moved ({', '.join(old_ids)} -> {', '.join(new_ids)})")
+    else:
+        for old, new in zip(old_rm.milestones, new_rm.milestones):
+            changed = [name for name in COMPARED_FIELDS if getattr(old, name) != getattr(new, name)]
+            if changed:
+                bad4.append(f"{new.id}: {', '.join(changed)} changes")
+            if new.status == old.status:
+                continue
+            if new.status == "not-needed":
+                bad4.append(f"{new.id}: Status becomes not-needed (owner only)")
+            elif new.status == "done":
+                done.append(new.id)
+    bad5: list[str] = []
+    old_rows = collections.Counter(b.key for b in old_rm.blockers)
+    new_rows = collections.Counter(b.key for b in new_rm.blockers)
+    for mid, btype, reason, _check in (old_rows - new_rows).elements():
+        if btype == "owner-gate":
+            bad5.append(f"removes the owner-gate row of {mid} ({reason[:60]})")
+    for mid, btype, _reason, check in (new_rows - old_rows).elements():
+        # Blocker.check is the cell text: `-` reads as "". A calendar Check is a date recheck compares, never runs.
+        if check and not (btype == "calendar" and iso_date(check) is not None):
+            bad5.append(f"adds a {btype} row on {mid} whose Check is `{check[:60]}` (only `-`, or a date in a "
+                        f"calendar row)")
+    return bad4, bad5, done
+
+
+def check_status_pr(branch: str, files: list[str], old_text: str,
+                    new_text: str) -> tuple[list[PrPoint], list[str]]:
+    """The 5 points of the R3 exemption for a roadmap status PR, and the ids whose Status the PR sets to done.
+
+    Pure: it reads only its arguments. `old_text` is the roadmap at the merge base, `new_text` at the PR head. A
+    `done` passes point 4 here; the caller proves it (prove_done) before it may count as exempt."""
+    points: list[PrPoint] = []
+    if branch.startswith(PR_BRANCH_PREFIXES):
+        points.append(PrPoint(1, True, f"head branch {branch}"))
+    else:
+        points.append(PrPoint(1, False, f"head branch `{branch}` does not start roadmap/ or roadmap-rollup/"))
+    if len(files) == 1 and _roadmap_file_slug(files[0]) is not None:
+        points.append(PrPoint(2, True, f"one file: {files[0]}"))
+    else:
+        shown = ", ".join(files[:5]) + (", ..." if len(files) > 5 else "")
+        points.append(PrPoint(2, False, f"{len(files)} changed file(s), want only one "
+                                        f".caddis/roadmaps/<slug>/roadmap.md: {shown or '(none)'}"))
+    old_rm, new_rm = parse_roadmap(old_text), parse_roadmap(new_text)
+    broken = [(where, rm.errors[0]) for where, rm in (("base", old_rm), ("head", new_rm)) if rm.errors]
+    if broken:
+        why = "; ".join(f"the roadmap at the {where} does not parse ({error[:80]})" for where, error in broken)
+        points.append(PrPoint(3, False, why))
+        points.append(PrPoint(4, False, "cannot compare the milestones: the roadmap does not parse"))
+        points.append(PrPoint(5, False, "cannot compare the blockers: the roadmap does not parse"))
+        return points, []
+    old_other, new_other = _non_row_lines(old_text, old_rm), _non_row_lines(new_text, new_rm)
+    if old_other == new_other:
+        points.append(PrPoint(3, True, "only Milestones and Blockers rows change"))
+    else:
+        first = next((b if a != b else None for a, b in zip(old_other, new_other) if a != b), None)
+        line = first if first is not None else (new_other[len(old_other)] if len(new_other) > len(old_other)
+                                                else old_other[len(new_other)])
+        points.append(PrPoint(3, False, f"a line that is not a Milestones or Blockers row changes: "
+                                        f"`{line.strip()[:80]}`"))
+    bad4, bad5, done = _points_4_and_5(old_rm, new_rm)
+    points.append(PrPoint(4, not bad4, "; ".join(bad4) if bad4 else
+                          "milestones: only Status and Target change, no not-needed"))
+    points.append(PrPoint(5, not bad5, "; ".join(bad5) if bad5 else
+                          "blockers: no owner-gate removed, every added Check is - or a calendar date"))
+    return points, done
+
+
+def prove_done(root: Path, slug: str, new_rm: Roadmap, mid: str, out=print) -> tuple[str, str]:
+    """Prove that a PR may set `mid` to done: ("proven" | "refused" | "not-run", why).
+
+    The PR head's roadmap `new_rm` and origin/<default>'s (fetched now) must both meet the rollup gate (phase refs or
+    an Exit check, every Depends on finished, no open blocker but data-condition), every phase ref must be done on
+    origin/<default>, and the
+    Exit check, taken from origin/<default> and equal to the PR's, must pass when run again in a clean checkout
+    (run_exit_check). It never writes the roadmap."""
+    try:
+        snap = load(Path(root), slug)
+    except RoadmapError as exc:
+        return "not-run", f"cannot read the roadmap on origin: {str(exc).splitlines()[0]}"
+    new_ms = new_rm.get(mid)
+    ms = snap.roadmap.get(mid)
+    if new_ms is None or ms is None:
+        return "refused", f"{mid} is not a milestone of the PR's roadmap and of origin/{snap.branch}'s"
+    if ms.status == "not-needed":
+        return "refused", f"{mid} is not-needed on origin/{snap.branch}: rollup never writes done over it"
+    if not new_ms.phases and not new_ms.exit_check:
+        return "refused", f"{mid} has no phase refs and no Exit check: nothing can show it is done"
+    # The PR's roadmap and origin's now: main may have moved since the PR branched, and the merge keeps both.
+    unmet = [f"{d} ({rm.get(d).status if rm.get(d) else 'unknown'})" for rm, ms_ in ((new_rm, new_ms),
+             (snap.roadmap, ms)) for d in ms_.depends if rm.get(d) is None or rm.get(d).status not in FINISHED]
+    if unmet:
+        return "refused", f"{mid} depends on milestone(s) not done: " + ", ".join(dict.fromkeys(unmet))
+    refs = list(dict.fromkeys(new_ms.phases + ms.phases))  # the PR's refs and origin's: both must be merged
+    not_done = [ref for ref in refs if snap.phases.state(ref) != "done"]
+    if not_done:
+        return "refused", f"{mid}: not merged on origin/{snap.branch} yet: {', '.join(not_done)}"
+    rows = {b.key: b for b in new_rm.blockers_of(mid) + snap.roadmap.blockers_of(mid)}
+    open_blocks = [b for b in rows.values() if b.type != "data-condition"]
+    if open_blocks:
+        return "refused", f"{mid} has open blocker(s): " + "; ".join(f"{b.type} {b.reason}" for b in open_blocks)
+    if ms.exit_check != new_ms.exit_check:
+        return "refused", f"{mid}: the PR's Exit check differs from the one on origin/{snap.branch}"
+    try:
+        outcome, rc, output, secrets, _log = run_exit_check(Path(root), snap, ms, out)
+    except RoadmapError as exc:
+        return "not-run", f"exit check not run: {str(exc).splitlines()[0]}"
+    if outcome == "passed":
+        return "proven", "exit check passed" if ms.exit_check else "every phase merged, no exit check"
+    if outcome == "failed":
+        return "refused", blocker_reason(_failure(rc, EXIT_CHECK_TIMEOUT), output, secrets)
+    return "not-run", "exit check not run in the merged checkout (the Exit setup failed or the environment is missing)"
+
+
+def _gh_text(args: list[str]) -> str:
+    """`gh <args>` (GH_TIMEOUT, no prompt): its stdout. A failure or a timeout is NOT_RUN. A seam for the tests."""
+    what = "gh " + " ".join(args[:2])
+    proc = run_bounded(["gh", *args], GH_TIMEOUT, what)
+    if proc.returncode != 0:
+        raise RoadmapError(f"{what} failed: {(proc.stderr or proc.stdout).strip()[:300]}", caddis_exit.NOT_RUN)
+    return proc.stdout
+
+
+def _gh_json(args: list[str]) -> object:
+    """`gh <args>` parsed as JSON; output that is not JSON is NOT_RUN. A seam for the tests."""
+    text = _gh_text(args)
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise RoadmapError(f"gh {' '.join(args[:2])} printed no JSON: {exc}", caddis_exit.NOT_RUN) from exc
+
+
+PR_VIEW_FIELDS = ("headRefName", "headRefOid", "baseRefName", "state")
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _pr_view(gh_repo: str, pr: int) -> dict:
+    view = _gh_json(["pr", "view", str(pr), "-R", gh_repo, "--json", ",".join(PR_VIEW_FIELDS)])
+    if not isinstance(view, dict) or not all(isinstance(view.get(key), str) for key in PR_VIEW_FIELDS):
+        raise RoadmapError(f"gh pr view {pr} did not give {', '.join(PR_VIEW_FIELDS)}", caddis_exit.NOT_RUN)
+    if not SHA_RE.fullmatch(view["headRefOid"]):
+        raise RoadmapError(f"gh pr view {pr} gave a head that is not a SHA: {view['headRefOid'][:60]}",
+                           caddis_exit.NOT_RUN)
+    return view
+
+
+def _rev_text(root: Path, rev: str, path: str) -> str:
+    """The file at `rev`, or "" when it is not there (an empty roadmap does not parse, so the points fail)."""
+    proc = _git(root, "show", f"{rev}:{path}", check=False)
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def _check_pr(root: Path, pr: int, gh_repo: str | None, report: dict, log) -> tuple[int, str]:
+    """The work of pr_check; it fills `report` as it goes and returns (exit code, verdict line)."""
+    gh_repo = gh_repo or gh_repo_of(root)
+    if not gh_repo:
+        raise RoadmapError("cannot tell the GitHub repo of origin; pass --gh-repo OWNER/NAME", caddis_exit.NOT_RUN)
+    view = _pr_view(gh_repo, pr)
+    if view["state"] != "OPEN":
+        raise RoadmapError(f"PR #{pr} is {view['state']}, not OPEN")
+    head = report["head"] = view["headRefOid"]
+    report["branch"] = view["headRefName"]
+    # Names are kept exactly (no strip): a file " <roadmap path>" must count as another file, not as the roadmap.
+    gh_files = [f.removesuffix("\r") for f in _gh_text(["pr", "diff", str(pr), "-R", gh_repo, "--name-only"]).split("\n")]
+    default = fetch(root)
+    if view["baseRefName"] != default:
+        raise RoadmapError(f"the PR's base {view['baseRefName']} is not origin's default branch {default}",
+                           caddis_exit.NOT_RUN)
+    _git(root, "fetch", "--quiet", "origin", f"refs/pull/{pr}/head")
+    fetched = _git(root, "rev-parse", "FETCH_HEAD").stdout.strip()
+    if fetched != head:
+        raise RoadmapError(f"PR head moved: gh says {head}, origin has {fetched}", caddis_exit.NOT_RUN)
+    base = _git(root, "merge-base", f"origin/{default}", head).stdout.strip()
+    # Every file gh lists and every file git sees at this exact head (a rename counts both names).
+    git_files = _git(root, "diff", "-z", "--no-renames", "--name-only", base, head).stdout.split("\0")
+    files = list(dict.fromkeys(f for f in gh_files + git_files if f))
+    paths = {f for f in files if _roadmap_file_slug(f) is not None}
+    path = next(iter(paths)) if len(paths) == 1 else None
+    old_text = _rev_text(root, base, path) if path else ""
+    new_text = _rev_text(root, head, path) if path else ""
+    points, done = check_status_pr(view["headRefName"], files, old_text, new_text)
+    report["points"] = [{"n": p.n, "ok": p.ok, "why": p.why} for p in points]
+    if not all(p.ok for p in points):
+        return caddis_exit.BLOCKED, f"R3 APPLIES: {sum(not p.ok for p in points)} point(s) failed"
+    new_rm = parse_roadmap(new_text)
+    for mid in done:
+        result, why = prove_done(root, _roadmap_file_slug(path), new_rm, mid, log)
+        report["done"].append({"id": mid, "result": result, "why": why})
+    refused = [d["id"] for d in report["done"] if d["result"] == "refused"]
+    if refused:
+        report["points"][3] = {"n": 4, "ok": False, "why": "done not proven: " + ", ".join(refused)}
+        return caddis_exit.BLOCKED, "R3 APPLIES: 1 point(s) failed"
+    not_run = [d["id"] for d in report["done"] if d["result"] != "proven"]
+    if not_run:
+        return caddis_exit.NOT_RUN, f"UNDECIDED: the Exit check of {', '.join(not_run)} could not run"
+    again = _pr_view(gh_repo, pr)  # a proof can take 20 min: the head bot:core merges must be the one checked
+    if (again["headRefOid"] != head or again["state"] != "OPEN" or again["baseRefName"] != view["baseRefName"]
+            or again["headRefName"] != view["headRefName"]):
+        raise RoadmapError(f"PR head moved while it was checked: {head} -> {again['headRefOid']} "
+                           f"({again['state']})", caddis_exit.NOT_RUN)
+    return caddis_exit.CLEAN, "EXEMPT: no review needed"
+
+
+def pr_check(root: Path, pr: int, gh_repo: str | None = None, out=print, json_out: bool = False) -> int:
+    """Check one open PR against the R3 exemption of coordinate.md (5 points) for bot:core; prove each `done`.
+
+    Exit 0: exempt, no review needed. 1: R3 applies (a point failed, or a done is not proven). 3: could not decide
+    (gh or git failed, the PR head moved, an Exit check could not run); bot:core treats it as "R3 applies".
+    4: the PR is not open. It never writes, merges or comments; a done's Exit check log goes to .local."""
+    root = Path(root)
+    report: dict = {"schema": JSON_SCHEMA, "pr": pr, "exempt": False, "head": None, "branch": None,
+                    "points": [], "done": [], "verdict": ""}
+    log = (lambda line: print(line, file=sys.stderr)) if json_out else out
+    try:
+        code, verdict = _check_pr(root, pr, gh_repo, report, log)
+    except RoadmapError as exc:
+        first = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+        if exc.code == caddis_exit.ERROR:
+            code, verdict = caddis_exit.ERROR, f"ERROR: {first}"
+        else:
+            code, verdict = caddis_exit.NOT_RUN, f"UNDECIDED: {first}"
+    report["exempt"] = code == caddis_exit.CLEAN
+    report["verdict"] = verdict
+    if json_out:
+        out(json.dumps(report))
+        return code
+    if report["head"]:
+        out(f"PR #{pr} {report['branch']} at {report['head']}")
+    for p in report["points"]:
+        out(f"{'PASS' if p['ok'] else 'FAIL'} {p['n']} {p['why']}")
+    for d in report["done"]:
+        out(f"DONE {d['id']} {d['result']}: {d['why']}")
+    out(verdict)
+    return code
 
 
 def _due_calendar(rm: Roadmap, today: datetime.date) -> list[Blocker]:
@@ -2904,9 +3233,9 @@ def _build_parser() -> argparse.ArgumentParser:
     add("next", json_out=True)
     add("check")
     p = add("set", write=True)
-    p.add_argument("--id", required=True)
+    p.add_argument("--id", action="append", required=True)
     p.add_argument("--col", required=True)
-    p.add_argument("--value", required=True)
+    p.add_argument("--value", action="append", required=True)
     p.add_argument("--by-owner", action="store_true")
     p.add_argument("--reason", default=None,
                    help="for Status not-needed: \"dropped: <why>\" or .caddis/parking-lot/<file>.md (on origin)")
@@ -2930,6 +3259,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--tracker", action="store_true",
                    help="sync roadmap tracker.md alone to Confluence via caddis_tracker.py")
     p.add_argument("--strict", action="store_true", help="fail on unknown Hub workflow status or missing Confluence credentials")
+    p = sub.add_parser("pr-check", help="bot:core: may this roadmap status PR merge with no review (R3 exemption)?")
+    p.add_argument("--pr", type=int, required=True)
+    p.add_argument("--root", default=".")
+    p.add_argument("--gh-repo", default=None, help="OWNER/NAME (default: from origin's URL)")
+    p.add_argument("--json", action="store_true")
     return parser
 
 
@@ -2968,8 +3302,15 @@ def _dispatch(args: argparse.Namespace) -> int:
         print(f"{len(errors)} error(s), {len(warnings)} warning(s)")
         return caddis_exit.BLOCKED if errors else caddis_exit.CLEAN
     if args.cmd == "set":
-        return set_cell(root, args.roadmap, args.id, args.col, args.value, args.by_owner, args.dry_run,
-                        reason=args.reason, merge=args.merge)
+        if len(args.id) != len(args.value):
+            raise RoadmapError(f"give one --value per --id (got {len(args.id)} ids, {len(args.value)} values)")
+        if len(args.id) == 1:
+            return set_cell(root, args.roadmap, args.id[0], args.col, args.value[0], args.by_owner, args.dry_run,
+                            reason=args.reason, merge=args.merge)
+        if args.reason is not None:
+            raise RoadmapError("--reason is for one milestone at a time")
+        return set_cells(root, args.roadmap, args.col, list(zip(args.id, args.value)), args.by_owner,
+                         args.dry_run, merge=args.merge)
     if args.cmd == "block":
         return block(root, args.roadmap, args.id, args.type, args.reason, args.check, args.by_owner, args.dry_run,
                      merge=args.merge)
@@ -2983,6 +3324,8 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "reconcile":
         return reconcile(root, args.roadmap, apply=args.apply, stories=args.stories, tracker=args.tracker,
                          strict=args.strict, dry_run=args.dry_run, json_out=args.json)
+    if args.cmd == "pr-check":
+        return pr_check(root, args.pr, args.gh_repo, json_out=args.json)
     return caddis_exit.ERROR
 
 

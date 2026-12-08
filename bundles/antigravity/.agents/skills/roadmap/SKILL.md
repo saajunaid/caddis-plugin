@@ -81,13 +81,20 @@ process tree on timeout.
 python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py status    --roadmap <slug> [--json]   # "<done> of <total> done; next <id>; ..."
 python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py next      --roadmap <slug> [--json]   # exit 0 found, 1 nothing ready (reasons)
 python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py check     --roadmap <slug>            # parse errors, unknown refs or types
-python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py set       --roadmap <slug> --id S1 --col Status|Owner|Target --value <v> [--by-owner] [--reason "<r>"]
+python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py set       --roadmap <slug> --id S1 --col Status|Owner|Target --value <v> [--id ID2 --value V2 ...] [--by-owner] [--reason "<r>"]
 python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py block     --roadmap <slug> --id S2 --type <type> --reason "<text>" [--check "<cmd>" --by-owner]
 python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py unblock   --roadmap <slug> --id S2 --type <type> --reason "<text>" [--check "<cmd>"] [--by-owner]
 python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py rollup    --roadmap <slug> --id S1
 python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py recheck   --roadmap <slug>
 python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py reconcile --roadmap <slug> [--apply] [--stories] [--tracker] [--strict] [--dry-run] [--json]
+python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py pr-check  --pr <n> [--gh-repo <owner/name>] [--json]   # exit 0 exempt, 1 R3 applies, 3 undecided, 4 not open or error
 ```
+
+`pr-check` is for `bot:core`: it checks the 5 points of the R3 review exemption (coordinate.md step 3) on an open
+roadmap PR, and accepts a `Status done` only when the milestone's phases are done on origin and its Exit check passes
+again; it never writes. Any exit but 0 means the PR gets the full review.
+
+Several --id/--value pairs open one PR (one --col for all).
 
 `reconcile --stories` syncs configured plan stories AND `.caddis/roadmaps/<slug>/tracker.md` when present on `origin/<default>`; `--tracker` syncs `tracker.md` alone.
 

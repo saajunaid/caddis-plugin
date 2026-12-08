@@ -15,7 +15,7 @@ It ships with the harness. Try, in order:
 
 ## Step 2 — run the reindexer
 ```
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.224/scripts/check_doc_coverage.py" --reindex
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.225/scripts/check_doc_coverage.py" --reindex
 ```
 It is **additive and safe** — never deletes your rows:
 - **Missing map** → creates `.caddis/kb/DOC-MAP.md` from a scaffold, pre-linking the repo's obvious
@@ -36,14 +36,14 @@ Read the `[kb]` summary it printed, then:
   - The note is **gone for good** → remove its row. To clear all dangling rows at once, use the
     destructive opt-in — but **show the dangling list and confirm with the user first**:
     ```
-    python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.224/scripts/check_doc_coverage.py" --prune
+    python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.225/scripts/check_doc_coverage.py" --prune
     ```
     `--prune` removes *only* index rows that link to missing files (never valid rows, never prose),
     and still indexes any orphan notes in the same run.
 
 ## Step 4 — verify clean
 ```
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.224/scripts/check_doc_coverage.py" --check
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.225/scripts/check_doc_coverage.py" --check
 ```
 Exit `0` = the index is honest (no dangling links; every note indexed). The SessionStart hook will now
 surface the `[DOC-MAP]` "read the index first" pointer for future sessions in this repo.
@@ -77,17 +77,18 @@ type: note                 # note | runbook | design | reference
 title: <human title>
 description: <one line — keep it identical to the note's DOC-MAP row description>
 tags: [topic, topic]
-timestamp: 2026-01-01      # ISO date of last substantive update
-# --- OKF v0.2 trust signals (all optional; omit rather than guess) ---
+# --- OKF v0.3 trust signals (all optional; omit rather than guess) ---
 status: stable             # draft | stable | deprecated  (absent reads as stable)
 stale_after: 2026-12-31    # re-verify by this date; nothing auto-acts on it
 verified:                  # who CONFIRMED it (not who wrote it); append, never rewrite
   - { by: human:handle, at: 2026-07-28T10:00:00Z }
-generated: { by: caddis/<model-id>, at: 2026-07-28T09:00:00Z }
+generated: { by: caddis/<model-id>, at: 2026-07-28T09:00:00Z }   # last content change; date-time with Z or +hh:mm
+# status: deprecated + superseded_by: <path to the replacement>  — when a newer note replaces this one
+# When you rewrite a note's content, move generated.at; earlier verified entries become history
 ---
 ```
 
-The full schema, the caddis↔OKF `status` mapping, and what caddis deliberately skips from OKF v0.2
+The full schema, the caddis↔OKF `status` mapping, and what caddis deliberately skips from OKF v0.3
 (`sources:`, `Attested Computation`) live in
 `.github/instructions/document-frontmatter.instructions.md` in the caddis source repo. (Not a link: a relative path out of the plugin directory resolves nowhere once installed.)
 
