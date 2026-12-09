@@ -317,6 +317,21 @@ if _source == "compact" and _session_id:
             print("=== end session facts ===")
     except Exception as _exc:
         _hook_note("session facts surface", _exc)
+    # Every open task, right after the facts (owner, 9 Dec 2026: compaction must not lose open work). The task
+    # store is the truth; the session-state file PreCompact just wrote is the fallback on a harness without one.
+    try:
+        import session_state as _ss  # noqa: E402
+
+        _ot_slug = "".join(c for c in _session_id if c.isalnum() or c in "-_")[:64]
+        _open_tasks = _ss.open_tasks_text(_session_id, _first_existing(_art("session-state", _ot_slug + ".md"), ""))
+        if _open_tasks:
+            print("=== open tasks (every one, kept across compaction) ===")
+            print("They are still in your task list: check TaskList and do not create them again. Create a task "
+                  "for any open item the summary names that is not here.")
+            print(_open_tasks)
+            print("=== end open tasks ===")
+    except Exception as _exc:
+        _hook_note("open tasks surface", _exc)
 
 def _truncate_relay(text: str) -> str:
     """Cap injected output at INJECT_MAX_LINES.

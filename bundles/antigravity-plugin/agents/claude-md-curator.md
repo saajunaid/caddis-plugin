@@ -35,6 +35,9 @@ You NEVER write to any file. You return proposed changes only. The main thread d
 | **Factual error** | A precise code claim contradicted by the actual source (verify with Grep/Read) | Correct it — **never** propagate the wrong fact |
 | **Dead `.claude/` path** | Cites `.claude/skills/…` (or other `.claude/` paths) that don't exist in this repo | Delete — copy-paste artifact, not live tooling |
 | **Grown CLAUDE.md shim** | A `CLAUDE.md` with rule content beyond the `@AGENTS.md` import (+ the root Claude-native block) | Fork smell — propose moving the rules into the sibling `AGENTS.md` and restoring the 2-line shim |
+| **No-op rule** | A rule a capable model follows without it ("Write clean code", "Be careful") | Delete. Test: would the agent act differently without this line? No → it is a no-op |
+| **Negated rule** | "Never X" / "Do not X" where X is not a known, likely failure | Rewrite as the positive instruction ("Use Y"). Naming a banned behaviour puts it in context. Keep a negation only when it names a real incident |
+| **Weak pointer** | A pointer that does not say when to read the target ("See docs/x.md") | Rewrite as "Before <task>, read <path>". The wording decides when the material loads |
 
 ## Step 1 — Discover the rules files
 

@@ -31,6 +31,10 @@ Feature: Shorten URL
   - Error: empty string
 ```
 
+### Plan in vertical slices (tracer bullets)
+
+Build one thin slice at a time. One slice is one test that goes from the input through every layer to an observable output. Make it green, then build the next slice. If you write all the tests of one layer first (horizontal slicing), they test what the layers assume about each other, not the behavior.
+
 ## Phase 2: WRITE Failing Test (Red)
 
 Write one test at a time. It must fail — this proves it tests something real.
@@ -174,6 +178,7 @@ def test_creates_user(db_session):
 | Tests depend on each other | Each test sets up its own data |
 | No assertions in test | Every test must assert something |
 | Testing implementation details | Test what users/callers see |
+| Tautological test: the expected value comes from the code under test, or copies its formula (`expected = price * 1.2` beside `return price * 1.2`) | Take the expected value from an independent source: the spec, a hand-worked example, a fixed fixture |
 
 ## Quick Reference
 

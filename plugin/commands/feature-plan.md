@@ -433,6 +433,7 @@ that run once with `--run <id>`; write no "still waiting" turns.
 **DB review:** design + diff - sql-expert  *(DB phases only; or "none - <reason>")*
 **DB checklist:**  *(DB phases only; the 10 keys above, each answered)*
 **Requires measured:** <key> - <fact>  *(only when the design depends on a PROD fact)*
+**Rollback:** <trigger> - <revert path>  *(deploy phases only: a phase whose merge deploys. Trigger = the signal that starts a rollback, such as "health check red for 5 minutes". Revert path = "revert PR through the queue" or the named script. /caddis:ship-merge Step 2 prints it)*
 **Goal:** <one sentence>
 **Touches:** `<files>`
 **TDD:**
@@ -596,6 +597,7 @@ done:
   not take a lane that cannot escalate, no matter how completely it is specified. Every other bullet
   here checks that the spec is COMPLETE; only this one checks that a mistake would be noticed.
 - **DB phases** - `python "<home>/.caddis/bin/caddis_run.py" caddis_gate.py db-plan-check --plan <plan>` exits 0.
+- **Rollback named** — every deploy phase has a `**Rollback:**` line.
 
 If any phase relies on the implementer *reasoning out* a gap, close the gap in the plan now.
 

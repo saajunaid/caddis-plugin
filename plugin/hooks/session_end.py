@@ -45,7 +45,7 @@ except Exception:  # pragma: no cover — defensive
 # the sessions it saves.
 try:
     from session_state import (  # noqa: E402
-        extract_state, read_carry, record_worktrees, render, repo_root_or_none, write_state,
+        extract_state, read_carry, record_worktrees, render, repo_root_or_none, with_task_store, write_state,
     )
 except Exception:  # pragma: no cover — defensive
     extract_state = None
@@ -111,7 +111,12 @@ def write_session_state(data: dict):
     else:
         target = os.path.join(art_dir, "session-state.md")
         carry = None
-    state = extract_state(str(data.get("transcript_path", "") or ""), carry=carry)
+    transcript = str(data.get("transcript_path", "") or "")
+    state = extract_state(transcript, carry=carry)
+    if os.path.isfile(transcript):
+        # The task store holds every task; the transcript tail loses the early ones (9 Dec 2026). With no
+        # transcript nothing is rewritten: a tasks-only file would replace a fuller previous one.
+        state = with_task_store(state, sid)
     record_worktrees(state, sid)  # new `git worktree add` calls go to the created list; render reads it by the same id
     text = render(state, {
         "updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),

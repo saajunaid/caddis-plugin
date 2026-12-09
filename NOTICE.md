@@ -34,3 +34,14 @@ The following skill files contain third-party terms or were identified as derive
 - `.github/skills/workflow/brainstorming/SKILL.md` | obra/superpowers `brainstorming` 7.0.2 (the first copy was before Feb 2026). `builder-check-prompt.md` is adapted from the same version; both are tracked in `.github/upstream-sources.json` | MIT
 
 caddis owns only the routing-critical superpowers skills (`brainstorming`, `writing-plans`, `executing-plans`, `subagent-driven-development`, `using-git-worktrees`) and blocks their superpowers twins with deny rules. The other superpowers skills (`systematic-debugging`, `verification-before-completion`, `test-driven-development`, `receiving-code-review`, `writing-skills` and the rest) are used directly from the superpowers plugin and are not copied.
+
+## mattpocock/skills
+
+Ideas from mattpocock/skills v1.3.2, Copyright (c) 2026 Matt Pocock, MIT. caddis rewrote each idea; it copied no text verbatim.
+
+- `claude-harness/agents/claude-md-curator.md`, `claude-harness/commands/preload-review.md`, `.github/skills/workflow/skill-creator/SKILL.md` | mattpocock/skills `writing-for-agents` | MIT
+- `claude-harness/agents/debug.md` | mattpocock/skills `diagnosing-bugs` | MIT
+- `.github/skills/testing/tdd-workflow/SKILL.md` | mattpocock/skills `tdd` | MIT
+- `claude-harness/commands/ship-pr.md` | mattpocock/skills `pr`, which credits Dex Horthy (humanlayer/skills `show-me`; MIT per the GitHub API, licence text not read) | MIT
+- `claude-harness/commands/handoff.md` | mattpocock/skills `retro` | MIT
+- `.github/skills/workflow/brainstorming/SKILL.md` | mattpocock/skills `grilling` | MIT

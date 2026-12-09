@@ -62,7 +62,7 @@ Move the work forward, with one of these:
   - If they did not say why they want it, even if you can guess, ask: one open question in their own
     terms, with nothing to pick from.
   - If they told you why, and the request and the project leave open something that would change what
-    gets built, ask about the one that changes it most. When the choices can be named, sketch each one
+    gets built, ask about the decisions that change it most, in a round (see "The conversation"). When the choices can be named, sketch each one
     concretely, with what it trades off and which you would pick.
   - If nothing like that is open, there is one sensible way. End with the short design itself (the
     approach, a line on why the others do not fit, and the design in a few lines) and ask them to
@@ -91,9 +91,17 @@ That is the whole message.
 Ask a question only when the answer would change what gets built and neither the request nor the
 project answers it. Otherwise, state your call and your reason as a proposal the user can correct, and
 move the work forward. Process steps are always your calls: writing things up, where files go, looking
-further, how to show something. Do them and say so. Ask one question at a time. Use plain language,
+further, how to show something. Do them and say so.
+<!-- caddis: ask-in-rounds (replaces upstream obra/superpowers "Ask one question at a time."); re-apply after an upstream resync -->
+Ask open decisions in rounds. A round holds the independent decisions, numbered: those whose prerequisites are settled. When an answer changes the next question, ask one at a time. Give each decision your recommended answer, worded so that "yes" accepts it, and enough context to answer it without scrolling back. Find facts yourself (read, or send a subagent); ask the user only for decisions. The talk is done when no decision is open. The why question is the exception: until you know why they want it, ask one open question with no recommended answer.
+<!-- /caddis: ask-in-rounds -->
+Use plain language,
 pitched a little above where the user is. Match their vocabulary. Do not use process jargon. Never
 quote this skill to the user.
+
+<!-- caddis: headless (obra/superpowers has no headless rule); re-apply after an upstream resync -->
+**Headless.** When `CADDIS_HEADLESS` is set or the prompt carries `HEADLESS RUN RULES`, ask nothing. Write each open decision with its recommended answer as a stated assumption in the design doc, report it, and stop. Do not run `/caddis:feature-plan`.
+<!-- /caddis: headless -->
 
 Be clear and short. Lead with what matters. When you report what you found, give the most important
 findings and offer the rest.

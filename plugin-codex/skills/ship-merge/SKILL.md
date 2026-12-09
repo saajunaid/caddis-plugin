@@ -73,9 +73,12 @@ whether it conflicts) and **stop**. Never merge around a red or a rule.
 
 ## Step 2 — Explicit human-confirm gate (the deploy warning)
 
-State plainly, then wait for confirmation:
+In one message, print this warning and the rollback line below it:
 
 > Merging PR #N will **DEPLOY** `<head-sha>` to prod via the pipeline. Confirm to proceed.
+
+Rollback line: list the plans this PR changed (GitHub lane: `gh pr diff <pr> --name-only`; Gitea lane: `git fetch origin <head-sha>` then `git diff --name-only origin/<default>...<head-sha>`; keep the `.caddis/plans/` files). Print only the `**Rollback:**` lines of the phases this PR touches, as `Rollback: <trigger> - <revert path>`. No line found: print `Rollback: not stated - the owner decides; a rollback is a revert PR through the queue.`
+Only after both are printed, wait for confirmation.
 
 This is the one irreversible, outward-facing step. Approval here **does not carry over** to any
 future run — ask every time, even for the same PR five minutes later.

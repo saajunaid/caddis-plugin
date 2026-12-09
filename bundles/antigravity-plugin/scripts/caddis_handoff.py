@@ -171,8 +171,21 @@ def _shared(root: Path, session_id: str) -> str:
     return "unknown (" + (_output(res)[:200] or "no answer") + ")"
 
 
-def _tasks_file(root: Path, session_id: str, name: str) -> tuple[str, str]:
-    """Run `session_state.py tasks-file`; return (row status, tasks line text)."""
+FORMAT_HELP = ("the relay file needs frontmatter (type: relay, workstream, branch, plan, session_id, generated.at), "
+               "a `## Next step` section, a `## Resume prompt` section with one fenced block, and a last line that is "
+               "exactly one of: STATUS: CONTINUE | STATUS: OWNER-GATE <P>-OG<n> (a gate id such as P2-OG1) | "
+               "STATUS: BLOCKED <owner> | STATUS: FAILED <reason>")
+# The capture-check format (caddis_fleet.py CAPTURE_KINDS and CAPTURE_STORES), said before the draft is written.
+CAPTURE_HELP = ("the relay's `## Learnings captured` section holds ONE capture line: `capture: <n> routed` followed by n "
+                "lines `- <kind>: <one line> -> <store>: <target>`, or `capture: none -> <reason>` (3+ words). "
+                "Kinds: decision, root-cause, workaround, owner-rule. Stores: memory, kb, agents-md, park. "
+                "Every `- ` line in that section must be a routed line")
+
+
+def _tasks_file(root: Path, session_id: str, name: str, warned: list | None = None) -> tuple[str, str]:
+    """Run `session_state.py tasks-file`; return (row status, tasks line text). Its `CHECKPOINT WARNING` lines
+    (open rows kept because this session's task list lacks them, an empty task store) are printed here, so the
+    checkpoint never hides a shrinking task list."""
     res = _run(root, "session_state.py", "tasks-file", "--session-id", session_id, "--relay", name,
                "--root", str(root))
     if res is None:
@@ -192,6 +205,13 @@ def _tasks_file(root: Path, session_id: str, name: str) -> tuple[str, str]:
         rest = skipped[len(prefix):] if prefix else skipped[len("[TASKS]"):]
         reason = rest.lstrip(": ").strip()[:200]
         status = ("skipped: " + reason if reason else "skipped") if skipped else "done"
+        warnings = [ln for ln in (res.stdout or "").splitlines() if ln.startswith("CHECKPOINT WARNING")]
+        for line in warnings:
+            print(line)
+        if warned is not None:
+            warned.extend(warnings)
+        if warnings and status == "done":
+            status = "done (open rows carried or task store empty: see CHECKPOINT WARNING)"
     rel = f".caddis/relay/{name}.tasks.md"  # printed repo-relative, checked under the root
     if (root / rel).is_file():
         return status, f"{rel} (put this line in the resume prompt: Load every row of {rel} with TaskCreate.)"
@@ -239,7 +259,8 @@ def prepare(args: argparse.Namespace) -> int:
     print(f"shared: {shared}")
     print(f"tasks: {tasks}")
     print(f"budget: {BUDGET}")
-    print("format: the relay file needs frontmatter (type: relay, workstream, branch, plan, session_id, generated.at), a `## Resume prompt` section with one fenced block, and a last line `STATUS: CONTINUE` (or OWNER-GATE, BLOCKED, FAILED)")
+    print("format: " + FORMAT_HELP)
+    print("learnings: " + CAPTURE_HELP)
     print(f'next: python "{Path(__file__).resolve()}" checkpoint --session-id {args.session_id} --name {name} '
           f"--relay-file <tmp> --expected-hash {digest} --kt <done|skipped:reason> --idle{plan}")
     return 0
@@ -340,8 +361,8 @@ def finish(args: argparse.Namespace) -> int:
         print("CHECKPOINT: row 3 relay failed: the relay was not written; nothing after it ran")
         return 1
     print(f"relay written: .caddis/relay/{name}.md")
-    if dropped and (put.stderr or "").strip():
-        print(put.stderr.strip())  # `dropped on purpose (<reason>):` and the lines, so the owner sees them
+    if (put.stderr or "").strip():
+        print(put.stderr.strip())  # `dropped on purpose (<reason>):` lines and any WARNING, so the owner sees them
     print(capture)
     state = {"resume": False}
     try:
@@ -390,6 +411,17 @@ def _kb_index_row(root: Path, shared: str) -> str:
     return "done"
 
 
+def _task_summary(warnings: list[str]) -> None:
+    """One line at the very end when the tasks export carried rows or found the store empty."""
+    if not warnings:
+        return
+    carried = sum(1 for ln in warnings if ln.startswith("CHECKPOINT WARNING:   #"))
+    if carried:
+        print(f"CHECKPOINT WARNING: {carried} task row(s) carried, not in the task store - check before /clear")
+    else:
+        print("CHECKPOINT WARNING: the task store is empty or has gaps - check the tasks file before /clear")
+
+
 def _after_put(args: argparse.Namespace, name: str, rows: dict[str, str], state: dict, shared: str) -> int:
     root = args.root
     rows["relay"] = "done"
@@ -397,7 +429,8 @@ def _after_put(args: argparse.Namespace, name: str, rows: dict[str, str], state:
     if index is not None and index.returncode != 0:
         rows["relay"] = "done (render-index failed: " + _output(index)[:160] + ")"
 
-    rows["tasks-file"], _tasks = _tasks_file(root, args.session_id, name)
+    task_warnings: list[str] = []
+    rows["tasks-file"], _tasks = _tasks_file(root, args.session_id, name, task_warnings)
 
     gate = _run(root, "caddis_gate.py", "handover-check", "--doc", str(root / ".caddis" / "relay" / f"{name}.md"),
                 "--repo-root", str(root), "--max-chars", str(BUDGET))
@@ -428,6 +461,7 @@ def _after_put(args: argparse.Namespace, name: str, rows: dict[str, str], state:
         print("plan file modified, not committed")
     _checklist(rows)
     failed = _resume_block(root, name, args.session_id, state, getattr(args, "new_name", False))
+    _task_summary(task_warnings)  # last, so the long output above cannot hide it
     if failed is not None:
         _late_error(failed)
         return 1

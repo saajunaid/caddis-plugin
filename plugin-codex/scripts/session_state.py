@@ -99,7 +99,9 @@ _NOISE_PREFIXES = (
 # happens to start with the word "Skill".
 _SKILL_NOTICE_RE = re.compile(r"^Skill\s+/\S+\s+is already loaded\b", re.I)
 
-_STATUS_ORDER = {"in_progress": 0, "pending": 1, "completed": 2}
+# Open statuses first; any other open word (a store may hold one) before the closed ones.
+_STATUS_ORDER = {"in_progress": 0, "pending": 1, "completed": 3, "deleted": 4}
+_CLOSED_STATUSES = ("completed", "deleted")
 _MAX_TASKS = 20
 _MAX_FILES = 12
 _REQUEST_CHARS = 400
@@ -429,6 +431,124 @@ def _code_mode_task_id(event) -> str:
         return ""
 
 
+# ── Claude Code's task store: the authoritative task list ───────────────────────────────
+# Measured 9 Dec 2026 (Claude Code 2.1.x): <config>/tasks/<session-id>/<n>.json, one file per task,
+# {"id": "8", "subject", "description", "status": "pending|in_progress|completed", "blocks", "blockedBy"},
+# plus a .lock file. A completed task keeps its file. The transcript tail is only a fallback for a harness
+# with no store (agy, Codex): it loses every task created before the tail window (9 open -> 2 rows).
+_STORE_MAX_FILES = 2000
+_STATUS_WORD = re.compile(r"[a-z][a-z_-]{0,30}")
+
+
+def _claude_config_dir() -> str:
+    return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+
+
+def _task_store_dir(session_id: str) -> str:
+    """The task store folder: `CLAUDE_CODE_TASK_LIST_ID` names a shared list (unverified, from the Claude Code docs);
+    else the session id."""
+    return os.path.join(_claude_config_dir(), "tasks",
+                        os.environ.get("CLAUDE_CODE_TASK_LIST_ID", "").strip() or str(session_id or ""))
+
+
+def read_task_store(session_id: str) -> list[dict] | None:
+    """Every task in this session's task store, ordered by id, or None when the session has no store.
+
+    Each task is {"id", "subject", "status", "note", "caddis_id"}. A file that does not parse is skipped.
+    Never raises: the Stop hook calls it on every turn."""
+    try:
+        folder = _task_store_dir(session_id)
+        slug = os.path.basename(folder)
+        if not slug or slug != "".join(c for c in slug if c.isalnum() or c in "-_")[:64] \
+                or os.path.dirname(folder) != os.path.join(_claude_config_dir(), "tasks"):
+            return None
+        if not os.path.isdir(folder):
+            return None
+        names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))[:_STORE_MAX_FILES]
+    except Exception:
+        return None
+    tasks: list[dict] = []
+    for name in names:
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                data = json.load(fh)
+        except Exception:
+            continue  # torn mid-write, or not a task file
+        if not isinstance(data, dict):
+            continue
+        subject = " ".join(str(data.get("subject") or "").split())
+        if not subject:
+            continue
+        status = " ".join(str(data.get("status") or "").split()).lower()
+        tasks.append({
+            "id": str(data.get("id") or name[:-len(".json")]).strip(),
+            "subject": subject,
+            "status": status if _STATUS_WORD.fullmatch(status) else "pending",
+            "note": str(data.get("description") or "").strip(),
+            "caddis_id": _caddis_id(data.get("metadata")),
+        })
+    tasks.sort(key=_id_key)
+    return tasks
+
+
+def with_task_store(state: dict, session_id: str) -> dict:
+    """`state` with its task list taken from the task store, when this session has one.
+
+    The store is the truth; the transcript only adds what the store does not hold (an open-work id, a note).
+    A deleted task is gone from the list, as it is in Claude Code. Never raises."""
+    try:
+        store = read_task_store(session_id)
+        if not store:  # missing or empty: the transcript is all there is
+            return state
+        seen = {str(t.get("id")): t for t in state.get("tasks") or []}
+        tasks = []
+        for task in store:
+            if task["status"] == "deleted":
+                continue
+            old = seen.get(task["id"]) or {}
+            task["caddis_id"] = task["caddis_id"] or str(old.get("caddis_id") or "")
+            task["note"] = task["note"] or str(old.get("note") or "")
+            tasks.append(task)
+        return dict(state, tasks=tasks)
+    except Exception:
+        return state
+
+
+_COMPACT_MAX_ROWS = 40       # the compact list is a pointer; TaskList has the rest
+_COMPACT_MAX_SUBJECT = 160
+
+
+def open_tasks_text(session_id: str, state_path: str = "") -> str:
+    """Every open task of the session as a markdown table, from the task store, else from the `## Tasks` table of
+    the session-state file. "" when there is none. Never raises: SessionStart(compact) prints it."""
+    try:
+        store = read_task_store(session_id)
+        if store:  # a missing or an empty store falls back to the state file
+            rows, source = _store_rows(store), "the task store"
+        else:
+            with open(state_path, encoding="utf-8", errors="replace") as fh:
+                rows, source = _read_tasks_table(fh.read()), "the session-state file"
+        rows = [(n, "in_progress" if st == "**IN PROGRESS**" else st, task) for n, st, task in rows
+                if st not in ("done", "deleted")]
+        if not rows:
+            return ""
+        lines = ["%d open task(s), from %s:" % (len(rows), source), "| # | Status | Subject |", "|---|---|---|"]
+        for n, st, task in rows[:_COMPACT_MAX_ROWS]:
+            if len(task) > _COMPACT_MAX_SUBJECT:
+                task = task[:_COMPACT_MAX_SUBJECT - 1].rstrip() + _ELLIPSIS
+            lines.append("| %s | %s | %s |" % (n, st, _UNESCAPED_PIPE.sub(r"\\|", task)))
+        if len(rows) > _COMPACT_MAX_ROWS:
+            lines.append("+%d more: run TaskList" % (len(rows) - _COMPACT_MAX_ROWS))
+        return "\n".join(lines)
+    except Exception:
+        return ""
+
+
+def _store_rows(store: list[dict]) -> list[tuple[str, str, str]]:
+    """(#, status, task) rows of the task store, open or not, in the shape `write_tasks_file` reads."""
+    return [(t["id"], "done" if t["status"] == "completed" else t["status"], t["subject"]) for t in store]
+
+
 def extract_state(transcript_path: str, max_bytes: int = TAIL_BYTES, carry=None) -> dict:
     """Single forward pass over the transcript tail. Empty lists when there is nothing to say.
 
@@ -583,7 +703,13 @@ def _carry_line(state: dict) -> str:
 
 
 def _rank(task) -> tuple:
-    return (_STATUS_ORDER.get(str(task.get("status") or ""), 3), int(task.get("id") or 0))
+    return (_STATUS_ORDER.get(str(task.get("status") or ""), 2),) + _id_key(task)
+
+
+def _id_key(task) -> tuple:
+    """Sort key of a task id: numbers in number order, then any other id by its text."""
+    task_id = str(task.get("id") or "")
+    return (0, int(task_id), "") if task_id.isdigit() else (1, 0, task_id)
 
 
 def _caddis_id(metadata: object) -> str:
@@ -632,9 +758,10 @@ def render(state: dict, meta: dict) -> str:
         lines += ["## Last thing you asked", "", "> " + _trim(request, _REQUEST_CHARS), ""]
 
     ranked = sorted(state.get("tasks") or [], key=_rank)
-    # Done tasks rank last, so the cap trims them first; seeded ones (with an open-work id)
-    # are kept anyway, or /handoff's reconcile would never see them close.
-    tasks = ranked[:_MAX_TASKS] + [t for t in ranked[_MAX_TASKS:] if t.get("caddis_id")]
+    # Done tasks rank last, so the cap trims them first. An open task is never cut (9 Dec 2026: the
+    # resume block showed 2 of 9 open tasks); seeded ones (with an open-work id) are kept as well.
+    tasks = ranked[:_MAX_TASKS] + [t for t in ranked[_MAX_TASKS:]
+                                   if t.get("caddis_id") or t.get("status") not in _CLOSED_STATUSES]
     if tasks:
         lines += ["## Tasks", "", "| # | Status | Task |", "|---|---|---|"]
         for task in tasks:
@@ -1121,9 +1248,12 @@ def _is_task_store(path: str) -> bool:
 _CADDIS_MARKER = re.compile(r"\s*<!-- caddis: .*?-->\s*$")
 
 
-def _session_rows(state_path: str, state_text: str = "", items: object = None) -> list[tuple[str, str, str]]:
-    """Every task row of the session, open or not, as (#, status, task). Raises OSError when the state file
-    cannot be read."""
+def _session_rows(state_path: str, state_text: str = "", items: object = None,
+                  rows: list | None = None) -> list[tuple[str, str, str]]:
+    """Every task row of the session, open or not, as (#, status, task). `rows` (from the task store) wins, then
+    `items`, then the state text or file. Raises OSError when the state file cannot be read."""
+    if rows is not None:
+        return list(rows)
     if items is not None:
         return _rows_from_items(items)
     if state_text:
@@ -1133,7 +1263,7 @@ def _session_rows(state_path: str, state_text: str = "", items: object = None) -
 
 
 def merge_into_task_store(state_path: str, out_path: str, relay_name: str, state_text: str = "",
-                          items: object = None) -> str:
+                          items: object = None, rows: list | None = None) -> str:
     """Fold this session's tasks into the `caddis_task_*` list at `out_path`; return the `[TASKS]` line.
 
     An agy session keeps its list in that 9-column file. A Claude Code session that resumed the relay loaded the
@@ -1150,7 +1280,7 @@ def merge_into_task_store(state_path: str, out_path: str, relay_name: str, state
         if os.path.normcase(os.path.realpath(str(tasks.resolve_tasks_file(repo, relay_name)))) != \
                 os.path.normcase(os.path.realpath(out_path)):
             return "[TASKS] skipped: %s is not where caddis_tasks.py keeps the %s list" % (out_path, relay_name)
-        rows = _session_rows(state_path, state_text, items)
+        rows = _session_rows(state_path, state_text, items, rows)
     except (OSError, ValueError) as exc:
         return "[TASKS] skipped: cannot read the session's tasks (%s)" % type(exc).__name__
     try:
@@ -1164,25 +1294,84 @@ def merge_into_task_store(state_path: str, out_path: str, relay_name: str, state
     return "[TASKS] caddis_task_* list %s: %d updated, %d added" % (out_path, counts["updated"], counts["added"])
 
 
+CARRIED_MARK = "(carried; not in task store)"
+_ELLIPSIS = "\u2026"
+
+
+def _subject_key(subject: str) -> str:
+    """A subject as compared across lists: no carry mark, no caddis marker, no escapes, one space, any case."""
+    text = str(subject or "").replace("\\|", "|").strip()
+    if text.endswith(CARRIED_MARK):  # the carry mark is last, after any caddis marker
+        text = text[:-len(CARRIED_MARK)]
+    text = _CADDIS_MARKER.sub("", text)
+    return " ".join(text.split()).casefold()
+
+
+def _same_subject(a: str, b: str) -> bool:
+    """Equal keys, or one is a render() cut (ends in the ellipsis) of the other."""
+    if a == b:
+        return True
+    for cut, full in ((a, b), (b, a)):
+        stem = cut[:-1].rstrip() if cut.endswith(_ELLIPSIS) else ""
+        if len(stem) >= 20 and full.startswith(stem):
+            return True
+    return False
+
+
+def _previous_open_rows(path: str) -> list[tuple[str, str, str]]:
+    """The open rows of an existing 3-column tasks file, as (old #, status, subject); [] when there is none."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return []
+    rows = []
+    for line in lines:
+        parts = _UNESCAPED_PIPE.split(line.strip(), 3)
+        if len(parts) < 4 or parts[0] or not parts[3].endswith("|"):
+            continue
+        num, status, subject = parts[1].strip(), parts[2].strip(), parts[3][:-1].strip()
+        if num.lower() in ("old #", "#") or set(num) <= set("-: ") or not subject:
+            continue
+        status = "in_progress" if status == "**IN PROGRESS**" else status
+        if status.lower() not in ("done", "deleted", "completed"):
+            rows.append((num, status, subject))
+    return rows
+
+
 def write_tasks_file(state_path: str, out_path: str, relay_name: str, session_id: str,
-                     state_text: str = "", items: object = None) -> int:
-    """Write the open tasks of a session-state file to `out_path`. Returns the row count.
+                     state_text: str = "", items: object = None, rows: list | None = None,
+                     carried_out: list | None = None) -> int:
+    """Write the open tasks of a session to `out_path`. Returns the row count written.
 
-    `state_text` is a fresher rendering of the state (see `_live_state_text`); with none, the file
-    at `state_path` is read. `items` (see `_rows_from_items`) replaces both.
+    The rows come from `rows` (the task store), else `items` (see `_rows_from_items`), else `state_text`, a
+    fresher rendering of the state (see `_live_state_text`), else the file at `state_path`.
 
-    With no open row it deletes an old tasks file and writes nothing: a stale list is worse
+    Never shrinks the open list silently (9 Dec 2026: 9 open tasks became 2 rows). An open row of the existing file
+    whose subject is in none of the new rows, open or closed, is kept, marked `(carried; not in task store)`, and
+    appended to `carried_out` so the caller can warn. A row the session closed is dropped: that is a real close.
+
+    With no open row and nothing carried it deletes an old tasks file and writes nothing: a stale list is worse
     than none, because the next session would reload finished work."""
     try:
-        rows = _session_rows(state_path, state_text, items)
+        all_rows = _session_rows(state_path, state_text, items, rows)
     except OSError:
         return 0  # no state file: nothing is known, so an existing tasks file stays
     open_rows = [
         (num, "in_progress" if status == "**IN PROGRESS**" else status, task)
-        for num, status, task in rows
+        for num, status, task in all_rows
         if status not in ("done", "deleted")
     ]
-    if not open_rows:
+    known = [_subject_key(task) for _num, _status, task in all_rows]
+    carried = []
+    for num, status, subject in _previous_open_rows(out_path):
+        key = _subject_key(subject)
+        if key and not any(_same_subject(key, other) for other in known):
+            carried.append((num, status, subject))
+            known.append(key)
+    if carried_out is not None:
+        carried_out.extend(carried)
+    if not open_rows and not carried:
         try:
             os.unlink(out_path)
         except OSError:
@@ -1197,8 +1386,12 @@ def write_tasks_file(state_path: str, out_path: str, relay_name: str, session_id
     ]
     for num, status, task in open_rows:
         lines.append("| %s | %s | %s |" % (num, status, _UNESCAPED_PIPE.sub(r"\\|", task)))
-    if len(rows) >= _MAX_TASKS:
-        # render() cuts the table at _MAX_TASKS and leaves no marker, so a full table may be cut.
+    for num, status, task in carried:
+        task = task if task.endswith(CARRIED_MARK) else "%s %s" % (task, CARRIED_MARK)
+        lines.append("| %s | %s | %s |" % (num, status, _UNESCAPED_PIPE.sub(r"\\|", task)))
+    if rows is None and len(all_rows) >= _MAX_TASKS:
+        # An older render() cut the table at _MAX_TASKS and left no marker, so a full table may be cut.
+        # The task store is never cut.
         lines += ["", "WARNING: %d or more tasks; some may be missing." % _MAX_TASKS]
     directory = os.path.dirname(out_path) or "."
     os.makedirs(directory, exist_ok=True)
@@ -1213,7 +1406,24 @@ def write_tasks_file(state_path: str, out_path: str, relay_name: str, session_id
         except OSError:
             pass
         raise
-    return len(open_rows)
+    return len(open_rows) + len(carried)
+
+
+def _report_tasks(n: int, out: str, carried: list) -> None:
+    """Print the [TASKS] line, and a loud warning for every carried row (the checkpoint forwards it)."""
+    if carried:
+        print("CHECKPOINT WARNING: %d open row(s) of %s are not in this session's task list; kept them, "
+              "marked %s:" % (len(carried), out, CARRIED_MARK))
+        for num, status, subject in carried:
+            print("CHECKPOINT WARNING:   #%s %s %s" % (num, status, subject.replace(CARRIED_MARK, "").strip()))
+        print("CHECKPOINT WARNING: if one is still open, load it with TaskCreate; if it is done, delete its row "
+              "from the file by hand.")
+    if not n:
+        print("[TASKS] none open")
+    elif carried:
+        print("[TASKS] %d open task(s) (%d carried) -> %s" % (n, len(carried), out))
+    else:
+        print("[TASKS] %d open task(s) -> %s" % (n, out))
 
 
 def main(argv=None) -> int:
@@ -1255,11 +1465,29 @@ def main(argv=None) -> int:
                     if store:
                         print(merge_into_task_store("", out, args.relay, items=items))
                         return 0
-                    n = write_tasks_file("", out, args.relay, sid or "none", items=items)
+                    carried: list = []
+                    n = write_tasks_file("", out, args.relay, sid or "none", items=items, carried_out=carried)
                 except (OSError, ValueError) as exc:
                     print("[TASKS] skipped: cannot use --items (%s)" % type(exc).__name__)
                     return 0
-                print("[TASKS] %d open task(s) -> %s" % (n, out) if n else "[TASKS] none open")
+                _report_tasks(n, out, carried)
+                return 0
+            # Claude Code's task store is the truth: it holds every task of the session, however long or
+            # resumed. The transcript tail below is only the fallback for a harness without one.
+            task_store = read_task_store(sid)
+            if task_store is not None:
+                if not task_store:
+                    # A compact or fork can start a new session id; an empty store then is not "no open work".
+                    print("CHECKPOINT WARNING: the task store of session %s is empty (%s). A compacted or forked "
+                          "session may hold its tasks under another id; the old tasks file is not emptied."
+                          % (sid, _task_store_dir(sid)))
+                rows = _store_rows(task_store)
+                if store:
+                    print(merge_into_task_store("", out, args.relay, rows=rows))
+                    return 0
+                carried = []
+                n = write_tasks_file("", out, args.relay, sid, rows=rows, carried_out=carried)
+                _report_tasks(n, out, carried)
                 return 0
             # The Stop hook writes the state file under the folder the session started in, which
             # can differ from the work repo that owns the relay.
@@ -1272,9 +1500,9 @@ def main(argv=None) -> int:
             if store:
                 print(merge_into_task_store(state, out, args.relay, _live_state_text(state, sid)))
                 return 0
-            n = write_tasks_file(state, out, args.relay, sid,
-                                 _live_state_text(state, sid))
-            print("[TASKS] %d open task(s) -> %s" % (n, out) if n else "[TASKS] none open")
+            carried = []
+            n = write_tasks_file(state, out, args.relay, sid, _live_state_text(state, sid), carried_out=carried)
+            _report_tasks(n, out, carried)
         elif args.cmd == "usage":
             transcript = args.transcript or find_transcript(args.session_id)
             if not transcript or not os.path.isfile(transcript):

@@ -144,6 +144,17 @@ Output: feat(auth): implement JWT-based authentication
 
 Try to explain to the model why things are important in lieu of heavy-handed musty MUSTs. Use theory of mind and try to make the skill general and not super-narrow to specific examples. Start by writing a draft and then look at it with fresh eyes and improve it.
 
+<!-- caddis: writing-for-agents rules (idea from mattpocock/skills, MIT); added to anthropics/skills skill-creator; re-apply after an upstream resync -->
+#### Writing for agents (caddis)
+
+For each line you write into a skill or a rules file, apply three tests:
+
+- The no-op test: would the agent act differently without this line? If not, delete it.
+- The negation test: does the line name a behaviour the agent would not try on its own? If so, write the positive instruction instead. Keep a negation only when it names a real incident.
+- The pointer test: does a pointer say when to read its target? Write "Before <task>, read <path>".
+
+<!-- /caddis: writing-for-agents -->
+
 ### Test Cases
 
 After writing the skill draft, come up with 2-3 realistic test prompts — the kind of thing a real user would actually say. Share them with the user: [you don't have to use this exact language] "Here are a few test cases I'd like to try. Do these look right, or do you want to add more?" Then run them.

@@ -88,8 +88,20 @@ One line: the path. Nothing else.
    It must match `^[0-9a-f]{7,40}$`; if it does not, say so and change nothing.
 5. Fill in **Root cause**, **Fix**, and **How verified** only with facts from this session or the
    fixing commit. A section you do not know stays as its Step 3 prompt; never guess.
+5b. **Review-lane miss: record it as a proposed eval case.** A review lane missed the bug when a review
+   record covers the commit that introduced it (a `.caddis/reviews/` file for its range, or a
+   `REVIEW: CLEAN` or approved verdict on its PR) and you already know that commit from this session or
+   the fixing commit. Do not search history for it. Otherwise report `eval case: skipped - <no introducing
+   commit | no review record>`.
+   - Add a section `## Proposed eval case` to the RCA file: `id` `m<next free number>`, `base`
+     `<introducing sha>~1`, `head` `<introducing sha>`, the root cause in one sentence, and 3-5 keywords from it.
+   - Tell the user to add it to `evals/review-cases` by the README procedure (caddis source repo), or
+     to run `/caddis:park --harness review lane missed <rca path>: add eval case <git remote url>
+     <introducing sha> to .caddis/evals/review-cases-private.json` (any other repo).
+   - Edit no `evals/` file and push no tag.
 6. Run the Step 4 docs-check. If it does not exit 0, restore the file and report the error.
-7. Report the path and the recorded commit. Nothing else.
+7. Report the path and the recorded commit, and the eval-case line (proposed `<id>` or skipped with its
+   reason). Nothing else.
 
 ## Rules
 - **Never** overwrite an existing RCA file. A repeat symptom is either the same file (edit it by

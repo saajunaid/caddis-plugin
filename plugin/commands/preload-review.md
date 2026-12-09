@@ -45,6 +45,8 @@ or skills that do not come from the plugin cache. Compare the `/context` output 
 For each cut candidate, say the one action it names (run `caddis:claude-md-curator`, shorten the
 memory index lines, move how-to text into a doc that loads on demand, or turn a plugin off).
 
+For each always-loaded line, apply three tests: the no-op test (would the agent act differently without it?), the negation test (does it name a behaviour the agent would not try? Keep a negation only when it names a real incident) and the pointer test (does a pointer say when to read its target?). A line that fails the no-op test is the first cut.
+
 **Never edit a rules file, a memory file or a setting without the owner's yes.** Show the change
 first. Then ask.
 

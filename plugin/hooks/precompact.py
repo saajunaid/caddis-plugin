@@ -155,6 +155,8 @@ def instructions(custom: str = "", facts=None, headless: bool = False) -> str:
         "- Paths of the files that were edited or created.\n"
         "- Open questions that have no answer yet.\n"
         "- The exact next step.\n"
+        "- List every open item, promise or owner request from the conversation that is not already a task; "
+        "the next turn must create a task for each.\n"
         "- Numbers that were measured: timings, counts, sizes, test results.\n"
         "Drop tool output, file contents, logs and chatter. Keep only the result of a tool call that matters."
     )
@@ -165,6 +167,7 @@ def instructions(custom: str = "", facts=None, headless: bool = False) -> str:
         what = "this session's facts file" + (f" and {back}" if back else "")
     parts.append(
         f"After the compaction, a SessionStart hook puts back {what} word for word. "
+        "It also lists every open task from the task list. "
         "Say this in the summary. You do not need to copy their lines into it."
     )
     text = "\n".join(parts)

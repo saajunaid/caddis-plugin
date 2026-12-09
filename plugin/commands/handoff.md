@@ -123,7 +123,8 @@ the facts file is what the next context reads back.
    python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_handoff.py" checkpoint --session-id <session-id> --plan <plan> --phase <N>
    ```
    (Source checkout: `scripts/caddis_handoff.py`. Add `--name <name>` when you know the workstream.) It
-   prints `workstream:`, `relay:`, `hash:`, `shared:`, `tasks:`, `budget: 4000` and `next:`.
+   prints `workstream:`, `relay:`, `hash:`, `shared:`, `tasks:`, `budget: 4000`, `format:`, `learnings:` and `next:`.
+   A `CHECKPOINT WARNING` line means the tasks file kept open rows that this session's task list lacks: read it.
 2. **Finish.** Write the new relay to a temp file with the Write tool (never a heredoc). Then run the
    `next:` command as printed. Replace `<tmp>` with the temp file path. Set `--kt` to `done` or
    `skipped:<reason>`. Keep `--idle` only when no agent or background command runs.
@@ -137,7 +138,10 @@ the facts file is what the next context reads back.
   shared checkout (Step 0), make no Tracker edit: finish prints row 2 as
   `skipped: shared checkout (card state is in the relay)`, so the checkpoint changes no tracked file.
 - **The capture decision.** Do the Step 1 capture and write it in the relay's `## Learnings captured`
-  section. Then pass `--kt done` when the `knowledge-transfer` agent ran, else `--kt skipped:<reason>`.
+  section: one `capture: <n> routed` line and n lines `- <kind>: <one line> -> <store>: <target>`, or
+  `capture: none -> <reason>`. The kinds are only `decision`, `root-cause`, `workaround` and `owner-rule`
+  (not `fact`). The stores are only `memory`, `kb`, `agents-md` and `park`. Prepare prints this as its
+  `learnings:` line. Then pass `--kt done` when the `knowledge-transfer` agent ran, else `--kt skipped:<reason>`.
   Finish runs `caddis_fleet.py capture-check` on the draft first.
 
 **What finish prints.** `=== CHECKPOINT CHECKLIST ===` with the same 12 rows as Step 8, in the same order.
@@ -178,6 +182,8 @@ owner rules. Capture only what matters. When nothing needs capture, say why.
 | `memory` | An owner preference or rule that holds across repos | One Claude Code memory file and its `MEMORY.md` line. agy and Codex have no memory folder: they route it to `kb`. |
 | `kb` or `agents-md` | A root cause, workaround or repo rule the next agent in this repo needs | Dispatch the `knowledge-transfer` subagent. It writes `.caddis/kb/<note>.md` or the right AGENTS.md. |
 | `park` | A decision or follow-up that needs work later | `/caddis:park` |
+
+- **Check or standard?** For a mistake this session made or caught: a mechanical mistake (a wrong path, a missing flag, a format slip: a script can detect it) gets a deterministic check. Route it to `park` as a check or hook request (`/caddis:park --harness` when the check belongs in caddis). A judgement call gets a standard: route it to `kb` or `agents-md`. Write a standard only for what a check cannot catch.
 
 - **Trigger (default ON):** if this session's `git diff` touched any code or config, OR you debugged
   anything / proved a non-obvious behavior → you **MUST** dispatch the `knowledge-transfer` subagent first.
@@ -368,7 +374,7 @@ STATUS: <CONTINUE | OWNER-GATE <P>-OG<n> | BLOCKED <owner> | FAILED <reason>>
 
 Small work that does not meet a trigger skips its block.
 
-**Trigger: Always.** The relay ends with a status line, the last non-empty line, and it is exactly one of `STATUS: CONTINUE`, `STATUS: OWNER-GATE <P>-OG<n>`, `STATUS: BLOCKED <owner>` or `STATUS: FAILED <reason>`. In Step 3, point 5, write the relay with `python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_workstreams.py" put <name> <temp-file> --require-status --expected-hash <hash>` instead of `write` (in short: put --require-status), with the same hash Step 3 read, so a peer's newer relay is never overwritten. It rejects a relay with no valid status line, and renders the index.
+**Trigger: Always.** The relay ends with a status line, the last non-empty line, and it is exactly one of `STATUS: CONTINUE`, `STATUS: OWNER-GATE <P>-OG<n>`, `STATUS: BLOCKED <owner>` or `STATUS: FAILED <reason>`. An OWNER-GATE needs its gate id: an upper-case plan prefix (letters, digits, hyphens), `-OG` and a number, such as `P2-OG1` or `UAT-OG3`. A bare `STATUS: OWNER-GATE` is refused, because the hub inbox and the roadmap runner route the gate by its id. The relay also needs a heading that starts with `## Next`: the dropped-item check reads it, so `put --require-status` refuses a relay without one. In Step 3, point 5, write the relay with `python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_workstreams.py" put <name> <temp-file> --require-status --expected-hash <hash>` instead of `write` (in short: put --require-status), with the same hash Step 3 read, so a peer's newer relay is never overwritten. It rejects a relay with no valid status line, and renders the index.
 
 ## Step 3c - Save the open tasks
 The task list dies with the session unless it is saved. Write this session's open tasks beside
@@ -376,11 +382,21 @@ the relay:
 ```
 python "${CLAUDE_PLUGIN_ROOT}/scripts/session_state.py" tasks-file --session-id <session-id> --relay <name> --root .
 ```
-It reads the `## Tasks` table of `.caddis/session-state/<session-id>.md`, keeps the rows that are
-not `done` or `deleted`, and prints `[TASKS] <n> open task(s) -> <path>` or `[TASKS] none open`
-(with no open task it deletes an old `.caddis/relay/<name>.tasks.md`). The state file is in the
-folder the session started in; if that is not the work repo, add `--state-root <start folder>`
-(the tasks file still goes under `--root`). A missing state file prints the path it tried. When it wrote a file, the
+It reads Claude Code's task store, `<config>/tasks/<session-id>/*.json` (`<config>` is `CLAUDE_CONFIG_DIR`,
+else `~/.claude`), which holds every task of the session however long or resumed. It keeps every task that is
+not `completed` or `deleted`, ordered by id, and prints `[TASKS] <n> open task(s) -> <path>` or
+`[TASKS] none open` (with no open task it deletes an old `.caddis/relay/<name>.tasks.md`). Only when the
+store is missing does it fall back to the `## Tasks` table of `.caddis/session-state/<session-id>.md`,
+rebuilt from the transcript tail. The tail loses tasks created early in a long session (9 Dec 2026: 9 open
+tasks became 2 rows), so the store always wins. The state file is in the folder the session started in; if
+that is not the work repo, add `--state-root <start folder>` (the tasks file still goes under `--root`). A
+missing state file prints the path it tried.
+
+**It never shrinks the open list silently.** An open row of the old tasks file whose subject is not in this
+session's task list (open or closed) is kept, marked `(carried; not in task store)`, and listed in
+`CHECKPOINT WARNING` lines. A row this session closed is dropped. If a carried row is still open, load it with
+TaskCreate; if it is done, delete its row by hand. An empty task store (a compact or fork can start a new
+session id) prints a `CHECKPOINT WARNING` and does not empty the old file. When it wrote a file, the
 relay's resume prompt must hold the sentence
 `Load every row of .caddis/relay/<name>.tasks.md with TaskCreate.`: Step 5 blocks a relay whose
 tasks file exists and is not named. If you wrote the relay before running this, rewrite it with

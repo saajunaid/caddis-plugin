@@ -263,7 +263,7 @@ def _open_items(text: str) -> list[str]:
         heading = heading.strip().lower()
         if heading.startswith("open questions"):
             anchored_only = False
-        elif heading.startswith("next step"):
+        elif heading.startswith("next"):  # `## Next`, `## Next steps`, `## Next step (exact)` (9 Dec 2026 RCA)
             anchored_only = True
         else:
             continue
@@ -282,6 +282,11 @@ def _open_items(text: str) -> list[str]:
                 continue
             items.append(line)
     return items
+
+
+def has_next_heading(text: str) -> bool:
+    """True when the relay has a `## Next...` heading (any case), the section the dropped-item check reads."""
+    return any(heading.strip().lower().startswith("next") for heading, _body in _SECTION.findall(text))
 
 
 def _anchor_regex(anchor: str) -> str:
@@ -569,6 +574,10 @@ def render_index(root: Path, session_id: str | None, branch: str | None) -> str:
         return result
 
 
+STATUS_FORMS = ("STATUS: CONTINUE, STATUS: OWNER-GATE <P>-OG<n> (a gate id such as P2-OG1), "
+                "STATUS: BLOCKED <owner> or STATUS: FAILED <reason>")
+
+
 def parse_status(text: str) -> tuple[str, str]:
     """Parse the terminal status line from a relay body."""
     body = split_document(text)[1]
@@ -587,7 +596,8 @@ def parse_status(text: str) -> tuple[str, str]:
     last = non_empty[-1]
     if last == "STATUS: CONTINUE":
         return "CONTINUE", ""
-    m = re.fullmatch(r"STATUS: OWNER-GATE ([A-Z]{2,4}-OG\d+)", last)
+    # The gate id is <plan prefix>-OG<n>; a prefix may hold digits and hyphens (P2-OG1, ARC-FLEET-OG3).
+    m = re.fullmatch(r"STATUS: OWNER-GATE ([A-Z][A-Z0-9]{0,15}(?:-[A-Z0-9]{1,15}){0,3}-OG\d{1,4})", last)
     if m:
         return "OWNER-GATE", m.group(1)
     m = re.fullmatch(r"STATUS: BLOCKED (.+)", last)
@@ -596,7 +606,7 @@ def parse_status(text: str) -> tuple[str, str]:
     m = re.fullmatch(r"STATUS: FAILED (.+)", last)
     if m and m.group(1).strip():
         return "FAILED", m.group(1).strip()
-    raise ValueError(f"invalid or missing status line: {last!r}")
+    raise ValueError(f"invalid or missing status line: {last!r} (want {STATUS_FORMS})")
 
 
 class MigrationReport(dict):
@@ -1005,6 +1015,11 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError as exc:
                 sys.stderr.write(f"relay rejected: {exc}\n")
                 return 1
+            if not has_next_heading(content):
+                # Existing relays use only `## Resume prompt` / `## Open...`, so this never refuses. Without a
+                # `## Next...` heading the dropped-item check reads only `## Open questions`.
+                sys.stderr.write("WARNING: the relay has no ## Next heading; the dropped-item check reads only "
+                                 "## Open questions (write ## Next step with the next card)\n")
         if args.expected_hash is not None:
             expected = None if args.expected_hash == "none" else args.expected_hash
         else:
