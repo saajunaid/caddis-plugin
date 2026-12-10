@@ -21,16 +21,20 @@ Rules the runner trusts unattended:
 - owner-only changes (`set` Status `not-needed`, any `set` Owner, `unblock` of an `owner-gate`, `block --check`) need
   `--by-owner` and are refused headless: CADDIS_HEADLESS or CLAUDECODE in the
   environment (any value, even empty), stdin not a terminal, or (Windows) stdin not a console (a NUL stdin is not);
-- an agent may make an owner-only change with `--owner-approved-in-chat EVIDENCE` (never with `--by-owner` too) ONLY
-  right after the owner said yes in an interactive question in that same session (owner decision 10 Dec 2026). EVIDENCE
-  is the question and the answer, quoted, at least 15 characters. It is refused with CADDIS_HEADLESS in the environment
-  (any value) and unless CLAUDECODE is set and CLAUDE_CODE_ENTRYPOINT is `cli` (interactive Claude Code); no stdin
-  test (the Bash tool has no console). The same docs PR adds `- <id> <change>: <verb> by agent <sid8> on owner chat
-  approval <UTC>: <evidence, 200 characters at most>` under `## Notes` (verb `cleared`, `set` or `added`); the commit,
-  the PR body and the audit entry carry the same text. It never merges (`--merge` exits 4): the PR goes to bot:core
-  for review. For `block --check` the evidence must quote the exact command in backticks or double quotes, and the change text names it. The
-  evidence is masked (secrets, paths) and `@` and `[skip ci]`-style tokens are neutralized. Known limit: a subagent or a bot session has the main
-  session's environment, so the code cannot refuse it; the rule in ~/AGENTS.md does (docs/known-limits.md);
+- an agent may make an owner-only change with `--owner-approved-in-chat` (a plain flag, no value; never with
+  `--by-owner` too) ONLY right after the owner said yes in an interactive question in that same session (owner
+  decision 10 Dec 2026). The script reads the newest AskUserQuestion answer (at most 30 minutes old) from this
+  Claude Code session's saved history (`<CLAUDE_CONFIG_DIR or ~/.claude>/projects/*/<CLAUDE_CODE_SESSION_ID>.jsonl`)
+  instead of trusting a quote the agent types. It is refused with CADDIS_HEADLESS in the environment (any value) and
+  unless CLAUDECODE is set and CLAUDE_CODE_ENTRYPOINT is `cli` (interactive Claude Code); no stdin test (the Bash
+  tool has no console). The same docs PR adds `- <id> <change>: <verb> by agent <sid8> on owner chat approval <UTC>:
+  "<answer>" (to: <question>)` (at most 200 characters of evidence) under `## Notes` (verb `cleared`, `set` or
+  `added`); the commit, the PR body and the audit entry carry the same text. It never merges (`--merge` exits 4):
+  the PR goes to bot:core for review. For `block --check` the real question or answer must quote the exact command in
+  backticks or double quotes, and the change text names it. The evidence is masked (secrets, paths) and `@` and
+  skip-ci tokens are neutralized. Known limits: a subagent or a bot session has the main session's environment, the
+  script cannot judge whether the answer means yes to this change, and an agent that edits the history file could
+  fake one (docs/known-limits.md);
 - Exit check and Check commands run in a temporary worktree of `origin/<default>` (the merged code), with no stdin,
   in their own process group (a job object on Windows); the tree is killed on every exit;
 - that worktree has no venv, no node_modules and no build. An optional roadmap line `**Exit setup:** <command>` runs
@@ -76,9 +80,9 @@ Usage: caddis_roadmap.py list [--root DIR] [--json]
        caddis_roadmap.py unblock --roadmap SLUG [--root DIR] --id ID --type TYPE --reason TEXT [--check CMD]
                          [--by-owner] [--dry-run] [--merge]
        (an agent, on owner chat approval; never --merge, never --by-owner:)
-       caddis_roadmap.py set ... --owner-approved-in-chat EVIDENCE [--reason ...] [--dry-run]
-       caddis_roadmap.py block ... --check CMD --owner-approved-in-chat EVIDENCE [--dry-run]
-       caddis_roadmap.py unblock ... --owner-approved-in-chat EVIDENCE [--dry-run]
+       caddis_roadmap.py set ... --owner-approved-in-chat [--reason ...] [--dry-run]
+       caddis_roadmap.py block ... --check CMD --owner-approved-in-chat [--dry-run]
+       caddis_roadmap.py unblock ... --owner-approved-in-chat [--dry-run]
        caddis_roadmap.py rollup --roadmap SLUG [--root DIR] --id ID [--dry-run] [--merge]
        caddis_roadmap.py recheck --roadmap SLUG [--root DIR] [--dry-run] [--merge]
        caddis_roadmap.py reconcile --roadmap SLUG [--root DIR] [--apply] [--stories] [--tracker] [--strict] [--dry-run] [--json]
@@ -140,11 +144,13 @@ SETTABLE = ("Status", "Owner", "Target")
 MILESTONE_COLS = ["ID", "Milestone", "Phases", "Depends on", "Exit check", "Status", "Owner", "Target"]
 BLOCKER_COLS = ["Milestone", "Type", "Reason", "Check"]
 HEADLESS_VARS = ("CADDIS_HEADLESS", "CLAUDECODE")
-# --owner-approved-in-chat: the entrypoint of interactive Claude Code, and the evidence length bounds.
+# --owner-approved-in-chat: interactive Claude Code entrypoint, max answer age/skew, and recorded evidence length cap.
 CHAT_ENTRYPOINT = "cli"
-CHAT_EVIDENCE_MIN = 15
+CHAT_ANSWER_MAX_AGE_MIN = 30
+CHAT_ANSWER_MAX_FUTURE_MIN = 2
 CHAT_EVIDENCE_MAX = 200
 CHAT_NEVER_MERGES = "--owner-approved-in-chat never merges: the PR goes to bot:core for review"
+CHAT_SID_RE = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 # Commit/PR body tokens that skip CI on GitHub; never copied from the evidence into a record.
 SKIP_CI_RE = re.compile(r"\[\s*(?:skip\s+ci|ci\s+skip|no\s+ci|skip\s+actions|actions\s+skip)\s*\]", re.IGNORECASE)
 EXIT_CHECK_TIMEOUT = 300
@@ -1157,21 +1163,139 @@ def _env_state(env, name: str) -> str:
     return "set" if env[name] else "empty"
 
 
-def _check_chat_approval(evidence: str, what: str, env=None) -> str:
-    """Refuse (RoadmapError, exit 4) unless this is an interactive Claude Code session and the evidence is long enough.
+def _owner_chat_candidate(env=None, now: datetime.datetime | None = None) -> tuple[tuple[str, str], ...]:
+    """Read the newest real AskUserQuestion answer from this Claude Code session's saved history.
+
+    Returns every `(question, answer)` pair of `toolUseResult.answers`, in dict order, so callers record all pairs
+    and search every question and answer for `block --check`.
+
+    Looks up `<config>/projects/*/<CLAUDE_CODE_SESSION_ID>.jsonl` (`<config>` = `CLAUDE_CONFIG_DIR` or `~/.claude`),
+    reads it line by line in one pass, maps non-sidechain assistant `tool_use` ids to tool names, and accepts a
+    non-sidechain user line only when it has a parseable timestamp, a non-error `tool_result` whose `tool_use_id`
+    maps to `AskUserQuestion`, and a top-level `toolUseResult` dict whose `answers` is a non-empty `dict[str, str]`.
+    Refuses when no answer is found, the newest answer is more than CHAT_ANSWER_MAX_FUTURE_MIN minutes in the future
+    or more than CHAT_ANSWER_MAX_AGE_MIN minutes old (against `now`, UTC), or every answer in it is empty.
+    """
+    env = os.environ if env is None else env
+    sid = (env.get("CLAUDE_CODE_SESSION_ID") or "").strip()
+    if not sid or not CHAT_SID_RE.match(sid):
+        raise RoadmapError("--owner-approved-in-chat needs CLAUDE_CODE_SESSION_ID (8-64 hex/hyphen characters) "
+                           "to read this session's history")
+    raw_config = (env.get("CLAUDE_CONFIG_DIR") or "").strip()
+    config_dir = Path(raw_config) if raw_config else Path.home() / ".claude"
+    projects = config_dir / "projects"
+    matches = sorted(p for p in projects.glob(f"*/{sid}.jsonl") if p.is_file()) if projects.is_dir() else []
+    if not matches:
+        raise RoadmapError(f"--owner-approved-in-chat: no session history found for session {sid[:8]} "
+                           f"under {projects}")
+    if len(matches) > 1:
+        raise RoadmapError(f"--owner-approved-in-chat: found {len(matches)} session history files for session "
+                           f"{sid[:8]} under {projects}; expected one")
+    transcript = matches[0]
+
+    tool_names: dict[str, str] = {}
+    candidates: list[tuple[datetime.datetime, int, tuple[tuple[str, str], ...]]] = []
+    order = 0
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(obj, dict) or bool(obj.get("isSidechain")):
+                    continue
+                msg = obj.get("message")
+                content = msg.get("content") if isinstance(msg, dict) else None
+                if not isinstance(content, list):
+                    continue
+                line_type = obj.get("type")
+                if line_type == "assistant":
+                    for item in content:
+                        if not isinstance(item, dict) or item.get("type") != "tool_use":
+                            continue
+                        tid, name = item.get("id"), item.get("name")
+                        if isinstance(tid, str) and tid and isinstance(name, str):
+                            tool_names[tid] = name
+                    continue
+                if line_type != "user":
+                    continue
+                ts = _parse_utc(obj.get("timestamp"))
+                if ts is None:
+                    continue
+                has_ask_result = any(
+                    isinstance(item, dict)
+                    and item.get("type") == "tool_result"
+                    and isinstance(item.get("tool_use_id"), str)
+                    and tool_names.get(item["tool_use_id"]) == "AskUserQuestion"
+                    and not bool(item.get("is_error"))
+                    for item in content
+                )
+                if not has_ask_result:
+                    continue
+                result = obj.get("toolUseResult")
+                if not isinstance(result, dict):
+                    continue
+                answers = result.get("answers")
+                if (not isinstance(answers, dict) or not answers
+                        or not all(isinstance(k, str) and isinstance(v, str) for k, v in answers.items())):
+                    continue
+                pairs = tuple(answers.items())
+                order += 1
+                candidates.append((ts, order, pairs))
+    except OSError as exc:
+        raise RoadmapError(f"--owner-approved-in-chat: cannot read session history {transcript}: {exc}") from exc
+
+    if not candidates:
+        raise RoadmapError("--owner-approved-in-chat: no answer from the owner in this session's history")
+    ts, _order, pairs = max(candidates, key=lambda c: (c[0], c[1]))
+    current = datetime.datetime.now(datetime.timezone.utc) if now is None else now
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=datetime.timezone.utc)
+    age = current - ts
+    if age < -datetime.timedelta(minutes=CHAT_ANSWER_MAX_FUTURE_MIN):
+        ahead = -age
+        mins = int(ahead.total_seconds() // 60)
+        secs = int(ahead.total_seconds() % 60)
+        ahead_text = f"{mins} min" if secs == 0 else f"{mins} min {secs} s"
+        raise RoadmapError(f"--owner-approved-in-chat: the owner's newest answer has a timestamp {ahead_text} "
+                           f"in the future (max {CHAT_ANSWER_MAX_FUTURE_MIN} min clock skew)")
+    if age > datetime.timedelta(minutes=CHAT_ANSWER_MAX_AGE_MIN):
+        mins = int(age.total_seconds() // 60)
+        secs = int(age.total_seconds() % 60)
+        age_text = f"{mins} min" if secs == 0 else f"{mins} min {secs} s"
+        raise RoadmapError(f"--owner-approved-in-chat: the owner's newest answer is {age_text} old "
+                           f"(max {CHAT_ANSWER_MAX_AGE_MIN} min); ask the owner again")
+    if not any(_collapse_ws(a) for _q, a in pairs):
+        raise RoadmapError("--owner-approved-in-chat: the owner's newest answer in this session is empty")
+    return pairs
+
+
+def owner_chat_answer(env=None, now: datetime.datetime | None = None) -> tuple[str, str]:
+    """Read the newest real AskUserQuestion `(question, answer)` from this Claude Code session's saved history."""
+    pairs = _owner_chat_candidate(env=env, now=now)
+    return pairs[-1]
+
+
+def _check_chat_approval(what: str, env=None,
+                         now: datetime.datetime | None = None) -> tuple[tuple[str, str], ...]:
+    """Refuse (RoadmapError, exit 4) unless this is an interactive Claude Code session with a recent owner answer.
 
     - CADDIS_HEADLESS in the environment (any value, even empty): a caddis headless run. Refused.
     - CLAUDECODE set (not empty) and CLAUDE_CODE_ENTRYPOINT exactly `cli` (interactive Claude Code). Anything else is
       refused. That `claude -p` and the Agent SDK set another value (the binary holds `sdk-cli`, `sdk-ts`,
       `sdk-py`) is unverified (docs/known-limits.md).
-    - The evidence (the question and the owner's answer, quoted) is at least CHAT_EVIDENCE_MIN characters after
-      _one_line.
+    - Reads the newest real AskUserQuestion answer from this session's saved history via _owner_chat_candidate.
     The stdin console test of is_headless() is NOT used: Claude Code's Bash tool has no console stdin.
 
-    Known limit: a subagent or a bot (wave/core) session of an interactive Claude Code session has the same
-    environment as the main session (CLAUDECODE=1, CLAUDE_CODE_ENTRYPOINT=cli), and a `claude -p` child may inherit
-    that entrypoint (unverified), so this check cannot tell them apart. The rule in ~/AGENTS.md covers them: only the main session,
-    right after the owner said yes in an interactive question in that session (docs/known-limits.md)."""
+    Known limits: a subagent or a bot (wave/core) session of an interactive Claude Code session has the same
+    environment as the main session (CLAUDECODE=1, CLAUDE_CODE_ENTRYPOINT=cli), a `claude -p` child may inherit
+    that entrypoint (unverified), the script cannot judge whether the answer means yes to this change, and an agent
+    that edits the history file or points CLAUDE_CONFIG_DIR / CLAUDE_CODE_SESSION_ID at a file it wrote could fake
+    one (docs/known-limits.md)."""
     env = os.environ if env is None else env
     if "CADDIS_HEADLESS" in env:
         raise RoadmapError(f"{what} on owner chat approval is refused: CADDIS_HEADLESS is in the environment "
@@ -1182,27 +1306,34 @@ def _check_chat_approval(evidence: str, what: str, env=None) -> str:
                            f"and CLAUDE_CODE_ENTRYPOINT={CHAT_ENTRYPOINT} (here CLAUDECODE is "
                            f"{_env_state(env, 'CLAUDECODE')}, CLAUDE_CODE_ENTRYPOINT is "
                            f"{entrypoint if entrypoint else _env_state(env, 'CLAUDE_CODE_ENTRYPOINT')})")
-    text = _one_line(evidence)
-    if len(text) < CHAT_EVIDENCE_MIN:
-        raise RoadmapError(f"--owner-approved-in-chat needs the question and the owner's answer, quoted, at least "
-                           f"{CHAT_EVIDENCE_MIN} characters (got {len(text)})")
-    return text
+    return _owner_chat_candidate(env=env, now=now)
 
 
-def _require_owner(by_owner: bool, what: str, chat_approval: str | None = None, verb: str = "set",
-                   merge: bool = False) -> str | None:
+def _require_owner(by_owner: bool, what: str, chat_approval: bool = False, verb: str = "set",
+                   merge: bool = False, check_cmd: str | None = None) -> str | None:
     """Gate an owner-only change. The owner path (`--by-owner`, attended, not headless) returns None.
 
-    With `chat_approval` (`--owner-approved-in-chat EVIDENCE`) an agent makes the change right after the owner said
-    yes in an interactive question in that session: _check_chat_approval decides, and this returns the
-    chat_attribution text (`<verb> by agent ...`) that write_change records in the roadmap Notes, the commit, the PR
-    body and the audit log. It never merges (`merge` refused): the PR goes to bot:core for review."""
-    if chat_approval is not None:
+    With `chat_approval` (`--owner-approved-in-chat`) an agent makes the change right after the owner said
+    yes in an interactive question in that session: _check_chat_approval reads the newest answer from the session
+    history, and this returns the chat_attribution text (`<verb> by agent ...`) that write_change records in the
+    roadmap Notes, the commit, the PR body and the audit log. It never merges (`merge` refused): the PR goes to
+    bot:core for review. When `check_cmd` is given (`block --check`), the exact command must appear in backticks or
+    double quotes in one of the candidate's questions or answers."""
+    if chat_approval:
         if by_owner:
             raise RoadmapError("--by-owner and --owner-approved-in-chat do not go together: give one")
         if merge:
             raise RoadmapError(CHAT_NEVER_MERGES)
-        return chat_attribution(verb, _check_chat_approval(chat_approval, what))
+        pairs = _check_chat_approval(what)
+        if check_cmd is not None:
+            raw_cmd = _collapse_ws(check_cmd)
+            texts = tuple(_collapse_ws(t) for pair in pairs for t in pair)
+            if not raw_cmd or not any(f"`{raw_cmd}`" in t or f'"{raw_cmd}"' in t for t in texts):
+                raise RoadmapError("--owner-approved-in-chat for block --check must quote the exact --check command "
+                                   f"in backticks (`{raw_cmd}`) or double quotes (\"{raw_cmd}\") in the owner's "
+                                   "question or answer")
+        evidence = " / ".join(f'"{answer}" (to: {question})' for question, answer in pairs)
+        return chat_attribution(verb, evidence)
     if is_headless():
         raise RoadmapError(f"{what} is owner-only and this session is headless "
                            f"({', '.join(HEADLESS_VARS)} in the environment, or stdin is not a console)")
@@ -2156,15 +2287,15 @@ def add_note(text: str, item: str) -> str:
     return "".join(lines)
 
 
-def _warn_unused_chat(chat_approval: str | None, approval: str | None) -> None:
+def _warn_unused_chat(chat_approval: bool, approval: str | None) -> None:
     """A stderr note when --owner-approved-in-chat is given on a change that is not owner-only (nothing recorded)."""
-    if chat_approval is not None and approval is None:
+    if chat_approval and approval is None:
         print("WARNING: --owner-approved-in-chat ignored: this change is not owner-only, so no approval is recorded",
               file=sys.stderr)
 
 
 def _check_set(col: str, value: str, by_owner: bool, reason: str | None,
-               chat_approval: str | None = None, merge: bool = False) -> tuple[str | None, str | None]:
+               chat_approval: bool = False, merge: bool = False) -> tuple[str | None, str | None]:
     """Check one `set`: (the checked reason, the chat_attribution when an owner-only change passed on owner chat
     approval, else None)."""
     approval = None
@@ -2188,7 +2319,7 @@ def _check_set(col: str, value: str, by_owner: bool, reason: str | None,
 
 def set_cell(root: Path, slug: str, mid: str, col: str, value: str, by_owner: bool = False,
              dry_run: bool = False, out=print, reason: str | None = None,
-             today: datetime.date | None = None, merge: bool = False, chat_approval: str | None = None) -> int:
+             today: datetime.date | None = None, merge: bool = False, chat_approval: bool = False) -> int:
     reason, approval = _check_set(col, value, by_owner, reason, chat_approval, merge)
     _warn_unused_chat(chat_approval, approval)
     drop = col == "Status" and value == "not-needed"
@@ -2212,7 +2343,7 @@ def set_cell(root: Path, slug: str, mid: str, col: str, value: str, by_owner: bo
 
 
 def set_cells(root: Path, slug: str, col: str, pairs: list[tuple[str, str]], by_owner: bool = False,
-              dry_run: bool = False, out=print, merge: bool = False, chat_approval: str | None = None) -> int:
+              dry_run: bool = False, out=print, merge: bool = False, chat_approval: bool = False) -> int:
     if len(pairs) == 0:
         raise RoadmapError("set needs at least one --id/--value pair")
     seen: set[str] = set()
@@ -2247,7 +2378,7 @@ def set_cells(root: Path, slug: str, col: str, pairs: list[tuple[str, str]], by_
 
 
 def block(root: Path, slug: str, mid: str, btype: str, reason: str, check_cmd: str = "", by_owner: bool = False,
-          dry_run: bool = False, out=print, merge: bool = False, chat_approval: str | None = None) -> int:
+          dry_run: bool = False, out=print, merge: bool = False, chat_approval: bool = False) -> int:
     approval = None
     if btype not in BLOCKER_TYPES:
         raise RoadmapError(f"--type must be one of {', '.join(BLOCKER_TYPES)}, not `{btype}`")
@@ -2257,17 +2388,11 @@ def block(root: Path, slug: str, mid: str, btype: str, reason: str, check_cmd: s
         # A calendar Check is a date that recheck compares, never a command it runs: no owner check.
     elif check_cmd.strip():
         # recheck runs this command unattended later, so only the owner may add one.
-        approval = _require_owner(by_owner, "adding a Check command", chat_approval, "added", merge)
+        approval = _require_owner(by_owner, "adding a Check command", chat_approval, "added", merge,
+                                  check_cmd=check_cmd)
     _warn_unused_chat(chat_approval, approval)
     change = f"block {btype}"
     if approval:
-        # The command recheck will run unattended: the owner's answer must quote it in backticks or double quotes,
-        # and the record names it too.
-        raw_cmd = _collapse_ws(check_cmd)
-        raw_ev = _collapse_ws(chat_approval or "")
-        if not raw_cmd or (f"`{raw_cmd}`" not in raw_ev and f'"{raw_cmd}"' not in raw_ev):
-            raise RoadmapError("--owner-approved-in-chat for block --check must quote the exact --check command "
-                               f"in backticks (`{raw_cmd}`) or double quotes (\"{raw_cmd}\") in the evidence")
         command = _one_line(check_cmd)
         change = f"block {btype} check: {command}" if command else f"block {btype} check"
     return write_change(root, slug, mid, change,
@@ -2277,7 +2402,7 @@ def block(root: Path, slug: str, mid: str, btype: str, reason: str, check_cmd: s
 
 def unblock(root: Path, slug: str, mid: str, btype: str, reason: str, by_owner: bool = False,
             dry_run: bool = False, out=print, check_cmd: str | None = None, merge: bool = False,
-            chat_approval: str | None = None) -> int:
+            chat_approval: bool = False) -> int:
     if btype not in BLOCKER_TYPES:
         raise RoadmapError(f"--type must be one of {', '.join(BLOCKER_TYPES)}, not `{btype}`")
     approval = None
@@ -3398,18 +3523,19 @@ def roadmaps_json(root: Path) -> dict:
 
 
 CHAT_APPROVAL_HELP = ("an agent makes this owner-only change right after the owner said yes in an interactive "
-                      "question in this session: EVIDENCE is the question and the owner's answer, quoted (at least "
-                      "15 characters). Interactive Claude Code only (CLAUDECODE, CLAUDE_CODE_ENTRYPOINT=cli, no "
+                      "question in this session: reads the newest AskUserQuestion answer (at most "
+                      f"{CHAT_ANSWER_MAX_AGE_MIN} min old) from this session's saved history. Interactive Claude "
+                      "Code only (CLAUDECODE, CLAUDE_CODE_ENTRYPOINT=cli, CLAUDE_CODE_SESSION_ID, no "
                       "CADDIS_HEADLESS); recorded as 'cleared/set/added by agent <sid8> on owner chat approval <utc>: "
-                      "<evidence>'")
+                      "\"<answer>\" (to: <question>)'")
 
 
 def _owner_flags(p: argparse.ArgumentParser) -> None:
-    """`--by-owner` (the owner, attended) and `--owner-approved-in-chat EVIDENCE` (an agent, on owner chat approval):
+    """`--by-owner` (the owner, attended) and `--owner-approved-in-chat` (an agent, on owner chat approval):
     one or the other, never both (a usage error, exit 4)."""
     group = p.add_mutually_exclusive_group()
     group.add_argument("--by-owner", action="store_true")
-    group.add_argument("--owner-approved-in-chat", metavar="EVIDENCE", default=None, help=CHAT_APPROVAL_HELP)
+    group.add_argument("--owner-approved-in-chat", action="store_true", help=CHAT_APPROVAL_HELP)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -3504,7 +3630,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             print(f"ERROR: {e}")
         print(f"{len(errors)} error(s), {len(warnings)} warning(s)")
         return caddis_exit.BLOCKED if errors else caddis_exit.CLEAN
-    if getattr(args, "owner_approved_in_chat", None) is not None and getattr(args, "merge", False):
+    if getattr(args, "owner_approved_in_chat", False) and getattr(args, "merge", False):
         raise RoadmapError(CHAT_NEVER_MERGES)
     if args.cmd == "set":
         if len(args.id) != len(args.value):
