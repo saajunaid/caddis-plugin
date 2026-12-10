@@ -43,6 +43,8 @@ export interface AgentStatus {
   source?: string;
   /** True when the agent has caddis but it is disabled rather than active. */
   disabled?: boolean;
+  /** True when the agent's plugin list could not be read, so `installed` is not known. */
+  unreadable?: boolean;
   /** Undefined when the adapter does not support an extras plugin at all. */
   extras?: ExtrasStatus;
   note?: string;

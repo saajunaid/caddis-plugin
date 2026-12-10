@@ -173,6 +173,7 @@ caddis-codex@caddis  installed, enabled  1.3.125   /home/user/plugins/caddis
       .mockResolvedValueOnce(fail('codex error', 1));
     const status = await codexAdapter.status();
     expect(status.installed).toBe(false);
+    expect(status.unreadable).toBe(true);
     expect(status.note).toMatch(/could not read plugin list/);
   });
 });

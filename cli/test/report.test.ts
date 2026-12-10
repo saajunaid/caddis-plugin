@@ -96,6 +96,14 @@ describe('drift classification', () => {
     expect(report.agents[0]?.drift).toBe('missing');
   });
 
+  it('unknown, not missing, when the plugin list could not be read', async () => {
+    const report = await gather([
+      fakeAdapter({ id: 'codex', agentStatus: { installed: false, unreadable: true } }),
+    ]);
+    expect(report.agents[0]?.drift).toBe('unknown');
+    expect(actionable(report)).toHaveLength(1);
+  });
+
   it('unknown when the agent will not report a version', async () => {
     const report = await gather([fakeAdapter({ id: 'claude', agentStatus: { installed: true } })]);
     expect(report.agents[0]?.drift).toBe('unknown');

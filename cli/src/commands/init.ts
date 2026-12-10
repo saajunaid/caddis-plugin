@@ -43,9 +43,11 @@ export async function init(options: InitOptions): Promise<number> {
       `${entry.adapter.name} — ${
         current
           ? `caddis ${entry.status.version} ${color.dim('(current)')}`
-          : entry.status.installed
-            ? `caddis ${entry.status.version ?? '?'} → ${color.bold(report.poolVersion)}`
-            : color.amber('caddis not installed')
+          : entry.status.unreadable
+            ? color.yellow('could not read the plugin list')
+            : entry.status.installed
+              ? `caddis ${entry.status.version ?? '?'} → ${color.bold(report.poolVersion)}`
+              : color.amber('caddis not installed')
       }`,
     );
   }

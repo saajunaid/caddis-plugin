@@ -4,7 +4,7 @@
  * doctor explains and prescribes; status is the one table you glance at.
  * Same facts, same source (report.gather), no advice.
  */
-import type { AgentAdapter } from '../agents/types.js';
+import type { AgentAdapter, AgentStatus } from '../agents/types.js';
 import { color, line } from '../util/log.js';
 import { renderTable } from '../util/table.js';
 import type { AgentReport, DriftState, Report } from './report.js';
@@ -76,14 +76,14 @@ function toRow(entry: AgentReport): string[] {
     // Extras gets its own column rather than being folded into CADDIS: it
     // versions independently, so showing one number for both would be a lie.
     (managed && entry.status.extras?.version) || color.dim('—'),
-    stateLabel(entry.drift, entry.status.disabled ?? false),
+    stateLabel(entry.drift, entry.status),
   ];
 }
 
-function stateLabel(drift: DriftState, disabled: boolean): string {
+function stateLabel(drift: DriftState, agentStatus: AgentStatus): string {
   switch (drift) {
     case 'current':
-      return disabled ? color.yellow('current, disabled') : color.green('current');
+      return agentStatus.disabled ? color.yellow('current, disabled') : color.green('current');
     case 'stale':
       return color.yellow('update available');
     case 'ahead':
@@ -92,7 +92,7 @@ function stateLabel(drift: DriftState, disabled: boolean): string {
       // available" would invite a downgrade. Say what is true.
       return color.green('newer than CLI pool');
     case 'unknown':
-      return color.yellow('version unknown');
+      return agentStatus.unreadable ? color.yellow('could not check') : color.yellow('version unknown');
     case 'missing':
       return color.yellow('not installed');
     case 'unsupported':
@@ -110,6 +110,7 @@ function toJson(report: Report) {
       id: entry.adapter.id,
       present: entry.detection.present,
       caddisVersion: entry.status.version ?? null,
+      unreadable: entry.status.unreadable ?? false,
       drift: entry.drift,
     })),
   };

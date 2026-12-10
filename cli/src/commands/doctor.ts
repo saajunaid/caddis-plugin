@@ -304,8 +304,15 @@ function describe(entry: AgentReport, poolVersion: string): string {
       );
     case 'stale':
       return `caddis ${color.yellow(entry.status.version ?? '?')} ${color.dim('→')} ${color.bold(poolVersion)} available`;
-    case 'unknown':
+    case 'unknown': {
+      if (entry.status.unreadable) {
+        const { note } = entry.status;
+        if (!note) return color.yellow('could not read the plugin list');
+        if (/^could not read (?:the )?plugin list/i.test(note)) return color.yellow(note);
+        return `${color.yellow('could not read the plugin list')} ${color.dim(`(${note})`)}`;
+      }
       return 'caddis installed, version not reported';
+    }
     case 'missing':
       return color.yellow('caddis not installed');
     case 'unsupported':
@@ -369,12 +376,26 @@ function problemFor(entry: AgentReport, poolVersion: string): Problem | null {
         text: `${entry.adapter.name} is installed but has no caddis`,
         fix: `caddis init ${scope}`,
       };
-    case 'unknown':
+    case 'unknown': {
+      if (entry.status.unreadable) {
+        const reason = entry.status.note
+          ?.replace(/^could not read (?:the )?plugin list[\s:-]*/i, '')
+          .replace(/^\((.*)\)$/, '$1')
+          .trim();
+        const suffix = reason ? ` (${reason})` : '';
+        const listCmd = entry.status.source?.replace(/^`|`$/g, '').trim() || `${entry.adapter.id} plugin list`;
+        return {
+          kind: 'problem',
+          text: `${entry.adapter.name}: could not read the plugin list, so its caddis state is unknown${suffix}`,
+          fix: `run ${listCmd}, then run caddis doctor again`,
+        };
+      }
       return {
         kind: 'problem',
         text: `${entry.adapter.name} has caddis but will not report a version — drift cannot be checked`,
         fix: `caddis update ${scope}`,
       };
+    }
     case 'unsupported':
       return {
         kind: 'note',
@@ -411,6 +432,7 @@ function toJson(report: Report, project?: ProjectCheck) {
       agentVersion: entry.detection.agentVersion ?? null,
       caddisVersion: entry.status.version ?? null,
       disabled: entry.status.disabled ?? false,
+      unreadable: entry.status.unreadable ?? false,
       drift: entry.drift,
       extrasVersion: entry.status.extras?.version ?? null,
       extrasDrift: entry.extrasDrift ?? null,

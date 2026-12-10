@@ -116,6 +116,7 @@ async function status(): Promise<AgentStatus> {
   if (!listed.ok) {
     return {
       installed: false,
+      unreadable: true,
       source: '`codex plugin list`',
       note: `could not read plugin list (${listed.failure ?? `exit ${listed.code}`})`,
     };

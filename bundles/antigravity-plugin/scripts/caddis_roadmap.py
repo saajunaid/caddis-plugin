@@ -21,6 +21,16 @@ Rules the runner trusts unattended:
 - owner-only changes (`set` Status `not-needed`, any `set` Owner, `unblock` of an `owner-gate`, `block --check`) need
   `--by-owner` and are refused headless: CADDIS_HEADLESS or CLAUDECODE in the
   environment (any value, even empty), stdin not a terminal, or (Windows) stdin not a console (a NUL stdin is not);
+- an agent may make an owner-only change with `--owner-approved-in-chat EVIDENCE` (never with `--by-owner` too) ONLY
+  right after the owner said yes in an interactive question in that same session (owner decision 10 Dec 2026). EVIDENCE
+  is the question and the answer, quoted, at least 15 characters. It is refused with CADDIS_HEADLESS in the environment
+  (any value) and unless CLAUDECODE is set and CLAUDE_CODE_ENTRYPOINT is `cli` (interactive Claude Code); no stdin
+  test (the Bash tool has no console). The same docs PR adds `- <id> <change>: <verb> by agent <sid8> on owner chat
+  approval <UTC>: <evidence, 200 characters at most>` under `## Notes` (verb `cleared`, `set` or `added`); the commit,
+  the PR body and the audit entry carry the same text. It never merges (`--merge` exits 4): the PR goes to bot:core
+  for review. For `block --check` the evidence must quote the exact command in backticks or double quotes, and the change text names it. The
+  evidence is masked (secrets, paths) and `@` and `[skip ci]`-style tokens are neutralized. Known limit: a subagent or a bot session has the main
+  session's environment, so the code cannot refuse it; the rule in ~/AGENTS.md does (docs/known-limits.md);
 - Exit check and Check commands run in a temporary worktree of `origin/<default>` (the merged code), with no stdin,
   in their own process group (a job object on Windows); the tree is killed on every exit;
 - that worktree has no venv, no node_modules and no build. An optional roadmap line `**Exit setup:** <command>` runs
@@ -65,6 +75,10 @@ Usage: caddis_roadmap.py list [--root DIR] [--json]
                          [--dry-run] [--merge]
        caddis_roadmap.py unblock --roadmap SLUG [--root DIR] --id ID --type TYPE --reason TEXT [--check CMD]
                          [--by-owner] [--dry-run] [--merge]
+       (an agent, on owner chat approval; never --merge, never --by-owner:)
+       caddis_roadmap.py set ... --owner-approved-in-chat EVIDENCE [--reason ...] [--dry-run]
+       caddis_roadmap.py block ... --check CMD --owner-approved-in-chat EVIDENCE [--dry-run]
+       caddis_roadmap.py unblock ... --owner-approved-in-chat EVIDENCE [--dry-run]
        caddis_roadmap.py rollup --roadmap SLUG [--root DIR] --id ID [--dry-run] [--merge]
        caddis_roadmap.py recheck --roadmap SLUG [--root DIR] [--dry-run] [--merge]
        caddis_roadmap.py reconcile --roadmap SLUG [--root DIR] [--apply] [--stories] [--tracker] [--strict] [--dry-run] [--json]
@@ -126,6 +140,13 @@ SETTABLE = ("Status", "Owner", "Target")
 MILESTONE_COLS = ["ID", "Milestone", "Phases", "Depends on", "Exit check", "Status", "Owner", "Target"]
 BLOCKER_COLS = ["Milestone", "Type", "Reason", "Check"]
 HEADLESS_VARS = ("CADDIS_HEADLESS", "CLAUDECODE")
+# --owner-approved-in-chat: the entrypoint of interactive Claude Code, and the evidence length bounds.
+CHAT_ENTRYPOINT = "cli"
+CHAT_EVIDENCE_MIN = 15
+CHAT_EVIDENCE_MAX = 200
+CHAT_NEVER_MERGES = "--owner-approved-in-chat never merges: the PR goes to bot:core for review"
+# Commit/PR body tokens that skip CI on GitHub; never copied from the evidence into a record.
+SKIP_CI_RE = re.compile(r"\[\s*(?:skip\s+ci|ci\s+skip|no\s+ci|skip\s+actions|actions\s+skip)\s*\]", re.IGNORECASE)
 EXIT_CHECK_TIMEOUT = 300
 EXIT_SETUP_TIMEOUT = 900  # a fresh venv + pip install, or npm ci + a build, is slower than a check
 RECHECK_TIMEOUT = 120
@@ -1086,12 +1107,108 @@ def is_headless(env=None) -> bool:
     return WINDOWS and not _stdin_is_console()
 
 
-def _require_owner(by_owner: bool, what: str) -> None:
+def _collapse_ws(text: str) -> str:
+    """`text` on one line: zero-width/format characters dropped, any whitespace or control character collapsed to one
+    ASCII space."""
+    kept = []
+    for ch in text:
+        category = unicodedata.category(ch)
+        if category == "Cf":
+            continue
+        kept.append(" " if ch.isspace() or category in ("Cc", "Zl", "Zp", "Zs") else ch)
+    return re.sub(r" {2,}", " ", "".join(kept)).strip()
+
+
+def _one_line(text: str) -> str:
+    """`text` as one safe line of roadmap prose: line breaks, control characters and any whitespace become one space,
+    zero-width and other format characters go, a `[skip ci]`-style token goes, `[` and `]` become `(` and `)` so no
+    bracket token can form, `|` becomes `/`, `@` becomes `(at)` (no GitHub mention), and an HTML comment marker is
+    broken up."""
+    line = _collapse_ws(text)
+    while True:
+        cleaned = re.sub(r" {2,}", " ", SKIP_CI_RE.sub(" ", line)).strip()
+        if cleaned == line:
+            break
+        line = cleaned
+    line = line.replace("[", "(").replace("]", ")").replace("|", "/").replace("@", "(at)")  # no brackets or @-mention
+    return line.replace("<!--", "<! --").replace("-->", "-- >")
+
+
+def _chat_sid8(env=None) -> str:
+    """The first 8 characters of CLAUDE_CODE_SESSION_ID, or `unknown`."""
+    env = os.environ if env is None else env
+    match = re.match(r"([0-9a-f]{8})[0-9a-f-]*$", (env.get("CLAUDE_CODE_SESSION_ID") or "").strip().lower())
+    return match.group(1) if match else "unknown"
+
+
+def chat_attribution(verb: str, evidence: str, env=None, now: str | None = None) -> str:
+    """The record of an owner-only change an agent made on owner chat approval: `<verb> by agent <sid8> on owner chat
+    approval <UTC ISO time>: <evidence, cut to 200 characters>`. It never reads as if the owner ran it. The evidence
+    goes through mask_output first (secret values, token shapes, URL credentials, absolute paths): it lands on origin."""
+    masked = mask_output(evidence, caddis_redact.load_secrets(Path.home()))
+    cut = _one_line(masked)[:CHAT_EVIDENCE_MAX].rstrip()
+    return f"{verb} by agent {_chat_sid8(env)} on owner chat approval {now or _utc()}: {cut}"
+
+
+def _env_state(env, name: str) -> str:
+    """`set`, `empty` or `not set`, for a refusal message."""
+    if name not in env:
+        return "not set"
+    return "set" if env[name] else "empty"
+
+
+def _check_chat_approval(evidence: str, what: str, env=None) -> str:
+    """Refuse (RoadmapError, exit 4) unless this is an interactive Claude Code session and the evidence is long enough.
+
+    - CADDIS_HEADLESS in the environment (any value, even empty): a caddis headless run. Refused.
+    - CLAUDECODE set (not empty) and CLAUDE_CODE_ENTRYPOINT exactly `cli` (interactive Claude Code). Anything else is
+      refused. That `claude -p` and the Agent SDK set another value (the binary holds `sdk-cli`, `sdk-ts`,
+      `sdk-py`) is unverified (docs/known-limits.md).
+    - The evidence (the question and the owner's answer, quoted) is at least CHAT_EVIDENCE_MIN characters after
+      _one_line.
+    The stdin console test of is_headless() is NOT used: Claude Code's Bash tool has no console stdin.
+
+    Known limit: a subagent or a bot (wave/core) session of an interactive Claude Code session has the same
+    environment as the main session (CLAUDECODE=1, CLAUDE_CODE_ENTRYPOINT=cli), and a `claude -p` child may inherit
+    that entrypoint (unverified), so this check cannot tell them apart. The rule in ~/AGENTS.md covers them: only the main session,
+    right after the owner said yes in an interactive question in that session (docs/known-limits.md)."""
+    env = os.environ if env is None else env
+    if "CADDIS_HEADLESS" in env:
+        raise RoadmapError(f"{what} on owner chat approval is refused: CADDIS_HEADLESS is in the environment "
+                           "(a headless run)")
+    entrypoint = env.get("CLAUDE_CODE_ENTRYPOINT")
+    if not env.get("CLAUDECODE") or entrypoint != CHAT_ENTRYPOINT:
+        raise RoadmapError(f"{what} on owner chat approval needs an interactive Claude Code session: CLAUDECODE set "
+                           f"and CLAUDE_CODE_ENTRYPOINT={CHAT_ENTRYPOINT} (here CLAUDECODE is "
+                           f"{_env_state(env, 'CLAUDECODE')}, CLAUDE_CODE_ENTRYPOINT is "
+                           f"{entrypoint if entrypoint else _env_state(env, 'CLAUDE_CODE_ENTRYPOINT')})")
+    text = _one_line(evidence)
+    if len(text) < CHAT_EVIDENCE_MIN:
+        raise RoadmapError(f"--owner-approved-in-chat needs the question and the owner's answer, quoted, at least "
+                           f"{CHAT_EVIDENCE_MIN} characters (got {len(text)})")
+    return text
+
+
+def _require_owner(by_owner: bool, what: str, chat_approval: str | None = None, verb: str = "set",
+                   merge: bool = False) -> str | None:
+    """Gate an owner-only change. The owner path (`--by-owner`, attended, not headless) returns None.
+
+    With `chat_approval` (`--owner-approved-in-chat EVIDENCE`) an agent makes the change right after the owner said
+    yes in an interactive question in that session: _check_chat_approval decides, and this returns the
+    chat_attribution text (`<verb> by agent ...`) that write_change records in the roadmap Notes, the commit, the PR
+    body and the audit log. It never merges (`merge` refused): the PR goes to bot:core for review."""
+    if chat_approval is not None:
+        if by_owner:
+            raise RoadmapError("--by-owner and --owner-approved-in-chat do not go together: give one")
+        if merge:
+            raise RoadmapError(CHAT_NEVER_MERGES)
+        return chat_attribution(verb, _check_chat_approval(chat_approval, what))
     if is_headless():
         raise RoadmapError(f"{what} is owner-only and this session is headless "
                            f"({', '.join(HEADLESS_VARS)} in the environment, or stdin is not a console)")
     if not by_owner:
         raise RoadmapError(f"{what} is owner-only: run it yourself with --by-owner")
+    return None
 
 
 # -- running Exit check / Check commands -----------------------------------------------------------------------
@@ -1319,12 +1436,13 @@ def _drain(pipe, out, guard: threading.Lock) -> None:
 def run_check(cwd: Path, cmd: str, timeout: float) -> tuple[int | None, str]:
     """Run one command: (exit code, or None on timeout; the last 64 KB of output). It cannot hang the caller.
 
-    The process tree is killed on every exit, not only on timeout (Ctrl+C too, which is then re-raised), and the
-    output file never passes 1 MB.
+    The child runs headless (`CADDIS_HEADLESS=1`). The process tree is killed on every exit, not only on timeout
+    (Ctrl+C too, which is then re-raised), and the output file never passes 1 MB.
     """
     guard = threading.Lock()
+    env = {**os.environ, "CADDIS_HEADLESS": "1"}
     with tempfile.TemporaryFile() as out:
-        proc, job = _start(cmd, shell=True, cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        proc, job = _start(cmd, shell=True, cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         with _owned(proc, job):
             reader = threading.Thread(target=_drain, args=(proc.stdout, out, guard), daemon=True)
             reader.start()
@@ -1827,11 +1945,14 @@ def _diff(old: str, new: str, path: str) -> str:
 RELEASE_NOTE_NONE = "Release note: none"  # app-ci check-release-note accepts it; the collector leaves it out
 
 
-def pr_body(slug: str, mid: str, change: str) -> str:
+def pr_body(slug: str, mid: str, change: str, approval: str | None = None) -> str:
     """The docs PR body. `Release note: none`: app-ci (v1.5.0) refuses a PR body with no `Release note:` line and puts
     every other value into the PROD release notes, which roadmap bookkeeping must not reach. `Arch impact: none`
-    is for a repo whose PR check asks for it."""
+    is for a repo whose PR check asks for it. `approval` (a chat_attribution) adds one line saying who made an
+    owner-only change on owner chat approval; without it the body is as before."""
+    said = f"Owner-only change {approval}\n\n" if approval else ""
     return (f"Roadmap change by caddis_roadmap.py: {slug} {mid} {change}.\n\n"
+            f"{said}"
             f"{RELEASE_NOTE_NONE}\n"
             "Arch impact: none\n")
 
@@ -1864,7 +1985,7 @@ def handoff_hint(gh_repo: str, pr: int, sha: str, title: str) -> str:
 
 
 def write_change(root: Path, slug: str, mid: str, change: str, edit, dry_run: bool = False, out=print,
-                 merge: bool = False) -> int:
+                 merge: bool = False, approval: str | None = None) -> int:
     """Apply `edit(snapshot) -> text` to a fresh origin copy and open it as one docs PR. Return a caddis exit code.
 
     The PR is NOT merged unless `merge` is true: it stops at "PR open" and prints the PR number, the head SHA
@@ -1873,15 +1994,25 @@ def write_change(root: Path, slug: str, mid: str, change: str, edit, dry_run: bo
     scheduled recheck task (`roadmap-recheck.ps1`) (decision 2026-12-02-roadmap-runner-keeps-self-merge).
 
     `edit` runs under the lock on a fresh, valid origin copy; it raises RoadmapError to refuse (nothing written).
+
+    `approval` (a chat_attribution, from `--owner-approved-in-chat`): an agent makes an owner-only change on owner chat
+    approval. The same docs PR then adds `- <id> <change>: <approval>` under `## Notes`, the commit message and the
+    PR body carry it, and the audit entry gets an `approval` key. Without it (the owner path) nothing changes.
     """
+    if approval and merge:
+        raise RoadmapError(CHAT_NEVER_MERGES)
     root = Path(root)
     path = roadmap_path(slug)
+    if approval:
+        edit = _with_approval_note(edit, mid, change, approval)
     if dry_run:
         snap = load(root, slug)
         new = edit(snap)
         diff = _diff(snap.text, new, path)
         out(f"would write:\n{diff}" if diff else "no change")
         if diff:
+            if approval:
+                out(f"would record: {approval}")
             out("would run: caddis_merge_chain.py <pr> --docs-only" if merge
                 else "would stop at PR open (no merge) and print the bot:core handoff line")
         return caddis_exit.CLEAN
@@ -1906,14 +2037,16 @@ def write_change(root: Path, slug: str, mid: str, change: str, edit, dry_run: bo
             _git(root, "worktree", "add", "--quiet", "-b", branch, str(worktree), f"origin/{snap.branch}")
             (worktree / path).write_bytes(new.encode("utf-8"))
             _git(worktree, "add", "--", path)
-            _git(worktree, "commit", "--quiet", "-m", title)
+            _git(worktree, "commit", "--quiet", "-m", title, *(("-m", approval) if approval else ()))
             _git(worktree, "push", "--quiet", "-u", "origin", branch)
             pushed_tip = _git(worktree, "rev-parse", "HEAD").stdout.strip()  # the tip we pushed: the only one we delete
             try:
-                pr = open_pr(root, gh_repo, branch, snap.branch, title, pr_body(slug, mid, change))
+                pr = open_pr(root, gh_repo, branch, snap.branch, title, pr_body(slug, mid, change, approval))
             except Exception:
                 _git(root, *caddis_worktree_safety.remote_delete_args(branch, pushed_tip), check=False)
                 raise
+            if approval:
+                out(f"owner chat approval recorded: {approval}")
             if not merge:  # the PR and its remote branch stay: the merge queue merges it
                 merge_exit = "open"
                 rc = caddis_exit.CLEAN
@@ -1938,10 +2071,27 @@ def write_change(root: Path, slug: str, mid: str, change: str, edit, dry_run: bo
                 _git(root, "branch", "-D", branch, check=False)
             finally:   # the temp folder goes even when git fails or is missing (tidy v2 Phase 5)
                 caddis_worktree_safety.remove_tree(tmp)
-            _audit(root, slug, {"utc": _utc(), "roadmap": slug, "id": mid, "change": change, "branch": branch,
-                                "pr": pr, "merge_exit": merge_exit if merge_exit is not None
-                                else (rc if pr is not None else None)})
+            entry = {"utc": _utc(), "roadmap": slug, "id": mid, "change": change, "branch": branch,
+                     "pr": pr, "merge_exit": merge_exit if merge_exit is not None else (rc if pr is not None else None)}
+            if approval:
+                entry["approval"] = approval
+            _audit(root, slug, entry)
         return rc
+
+
+def _with_approval_note(edit, mid: str, change: str, approval: str):
+    """Wrap `edit`: when it changes the roadmap, also add `- <id> <change>: <approval>` under `## Notes` (a batch,
+    id `batch`, writes `- <change>: <approval>`). A note that would make the roadmap malformed refuses the change."""
+    def wrapped(snap: Snapshot) -> str:
+        new = edit(snap)
+        if new == snap.text:
+            return new
+        new = add_note(new, (f"{change}" if mid == "batch" else f"{mid} {change}") + f": {approval}")
+        errors = parse_roadmap(new).errors
+        if errors:
+            raise RoadmapError("the owner chat approval note would make the roadmap malformed: " + "; ".join(errors))
+        return new
+    return wrapped
 
 
 def _audit(root: Path, slug: str, entry: dict) -> None:
@@ -2006,7 +2156,18 @@ def add_note(text: str, item: str) -> str:
     return "".join(lines)
 
 
-def _check_set(col: str, value: str, by_owner: bool, reason: str | None) -> str | None:
+def _warn_unused_chat(chat_approval: str | None, approval: str | None) -> None:
+    """A stderr note when --owner-approved-in-chat is given on a change that is not owner-only (nothing recorded)."""
+    if chat_approval is not None and approval is None:
+        print("WARNING: --owner-approved-in-chat ignored: this change is not owner-only, so no approval is recorded",
+              file=sys.stderr)
+
+
+def _check_set(col: str, value: str, by_owner: bool, reason: str | None,
+               chat_approval: str | None = None, merge: bool = False) -> tuple[str | None, str | None]:
+    """Check one `set`: (the checked reason, the chat_attribution when an owner-only change passed on owner chat
+    approval, else None)."""
+    approval = None
     drop = col == "Status" and value == "not-needed"
     if reason is not None and not drop:
         raise RoadmapError("--reason is only for --col Status --value not-needed")
@@ -2018,17 +2179,18 @@ def _check_set(col: str, value: str, by_owner: bool, reason: str | None) -> str 
         if value not in STATUSES:
             raise RoadmapError(f"Status `{value}` is not one of {', '.join(STATUSES)}")
         if value == "not-needed":
-            _require_owner(by_owner, "setting Status not-needed")
+            approval = _require_owner(by_owner, "setting Status not-needed", chat_approval, "set", merge)
             reason = _drop_reason(reason)
     if col == "Owner":
-        _require_owner(by_owner, "changing Owner")
-    return reason
+        approval = _require_owner(by_owner, "changing Owner", chat_approval, "set", merge)
+    return reason, approval
 
 
 def set_cell(root: Path, slug: str, mid: str, col: str, value: str, by_owner: bool = False,
              dry_run: bool = False, out=print, reason: str | None = None,
-             today: datetime.date | None = None, merge: bool = False) -> int:
-    reason = _check_set(col, value, by_owner, reason)
+             today: datetime.date | None = None, merge: bool = False, chat_approval: str | None = None) -> int:
+    reason, approval = _check_set(col, value, by_owner, reason, chat_approval, merge)
+    _warn_unused_chat(chat_approval, approval)
     drop = col == "Status" and value == "not-needed"
 
     def edit(snap: Snapshot) -> str:
@@ -2045,11 +2207,12 @@ def set_cell(root: Path, slug: str, mid: str, col: str, value: str, by_owner: bo
             raise RoadmapError("the note would make the roadmap malformed: " + "; ".join(errors))
         return new
 
-    return write_change(root, slug, mid, f"{col} {value or '-'}", edit, dry_run, out, merge)
+    return write_change(root, slug, mid, f"{col} {value or '-'}", edit, dry_run, out, merge,
+                        **({"approval": approval} if approval else {}))
 
 
 def set_cells(root: Path, slug: str, col: str, pairs: list[tuple[str, str]], by_owner: bool = False,
-              dry_run: bool = False, out=print, merge: bool = False) -> int:
+              dry_run: bool = False, out=print, merge: bool = False, chat_approval: str | None = None) -> int:
     if len(pairs) == 0:
         raise RoadmapError("set needs at least one --id/--value pair")
     seen: set[str] = set()
@@ -2059,8 +2222,10 @@ def set_cells(root: Path, slug: str, col: str, pairs: list[tuple[str, str]], by_
         seen.add(mid)
     if col == "Status" and any(value == "not-needed" for _, value in pairs):
         raise RoadmapError("Status not-needed needs --reason; set it one milestone at a time")
+    approval = None
     for _, value in pairs:
-        _check_set(col, value, by_owner, None)
+        approval = _check_set(col, value, by_owner, None, chat_approval, merge)[1] or approval
+    _warn_unused_chat(chat_approval, approval)
 
     def edit(snap: Snapshot) -> str:
         text = snap.text
@@ -2077,11 +2242,13 @@ def set_cells(root: Path, slug: str, col: str, pairs: list[tuple[str, str]], by_
         change = f"{col} for {len(pairs)} milestones: " + ", ".join(mid for mid, _ in pairs)
     if len(change) > 100:
         change = change[:97] + "..."
-    return write_change(root, slug, "batch", change, edit, dry_run, out, merge)
+    return write_change(root, slug, "batch", change, edit, dry_run, out, merge,
+                        **({"approval": approval} if approval else {}))
 
 
 def block(root: Path, slug: str, mid: str, btype: str, reason: str, check_cmd: str = "", by_owner: bool = False,
-          dry_run: bool = False, out=print, merge: bool = False) -> int:
+          dry_run: bool = False, out=print, merge: bool = False, chat_approval: str | None = None) -> int:
+    approval = None
     if btype not in BLOCKER_TYPES:
         raise RoadmapError(f"--type must be one of {', '.join(BLOCKER_TYPES)}, not `{btype}`")
     if btype == "calendar":
@@ -2090,23 +2257,40 @@ def block(root: Path, slug: str, mid: str, btype: str, reason: str, check_cmd: s
         # A calendar Check is a date that recheck compares, never a command it runs: no owner check.
     elif check_cmd.strip():
         # recheck runs this command unattended later, so only the owner may add one.
-        _require_owner(by_owner, "adding a Check command")
-    return write_change(root, slug, mid, f"block {btype}",
-                        lambda snap: add_blocker(snap.text, mid, btype, reason, check_cmd), dry_run, out, merge)
+        approval = _require_owner(by_owner, "adding a Check command", chat_approval, "added", merge)
+    _warn_unused_chat(chat_approval, approval)
+    change = f"block {btype}"
+    if approval:
+        # The command recheck will run unattended: the owner's answer must quote it in backticks or double quotes,
+        # and the record names it too.
+        raw_cmd = _collapse_ws(check_cmd)
+        raw_ev = _collapse_ws(chat_approval or "")
+        if not raw_cmd or (f"`{raw_cmd}`" not in raw_ev and f'"{raw_cmd}"' not in raw_ev):
+            raise RoadmapError("--owner-approved-in-chat for block --check must quote the exact --check command "
+                               f"in backticks (`{raw_cmd}`) or double quotes (\"{raw_cmd}\") in the evidence")
+        command = _one_line(check_cmd)
+        change = f"block {btype} check: {command}" if command else f"block {btype} check"
+    return write_change(root, slug, mid, change,
+                        lambda snap: add_blocker(snap.text, mid, btype, reason, check_cmd), dry_run, out, merge,
+                        **({"approval": approval} if approval else {}))
 
 
 def unblock(root: Path, slug: str, mid: str, btype: str, reason: str, by_owner: bool = False,
-            dry_run: bool = False, out=print, check_cmd: str | None = None, merge: bool = False) -> int:
+            dry_run: bool = False, out=print, check_cmd: str | None = None, merge: bool = False,
+            chat_approval: str | None = None) -> int:
     if btype not in BLOCKER_TYPES:
         raise RoadmapError(f"--type must be one of {', '.join(BLOCKER_TYPES)}, not `{btype}`")
+    approval = None
     if btype == "owner-gate":
-        _require_owner(by_owner, "clearing an owner gate")
+        approval = _require_owner(by_owner, "clearing an owner gate", chat_approval, "cleared", merge)
+    _warn_unused_chat(chat_approval, approval)
 
     def edit(snap: Snapshot) -> str:
         _known(snap, mid)
         return remove_blockers(snap.text, _find_blockers(snap.roadmap, mid, btype, reason, check_cmd))
 
-    return write_change(root, slug, mid, f"unblock {btype}", edit, dry_run, out, merge)
+    return write_change(root, slug, mid, f"unblock {btype}", edit, dry_run, out, merge,
+                        **({"approval": approval} if approval else {}))
 
 
 def _rollup_gate(snap: Snapshot, mid: str) -> Milestone | None:
@@ -3042,6 +3226,10 @@ def reconcile(root: Path, slug: str, apply: bool = False, stories: bool = False,
 
 
 class _Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
     def error(self, message: str):  # type: ignore[override]
         self.print_usage(sys.stderr)
         print(f"ERROR: {message}", file=sys.stderr)
@@ -3209,6 +3397,21 @@ def roadmaps_json(root: Path) -> dict:
     return {"schema": JSON_SCHEMA, "roadmaps": entries}
 
 
+CHAT_APPROVAL_HELP = ("an agent makes this owner-only change right after the owner said yes in an interactive "
+                      "question in this session: EVIDENCE is the question and the owner's answer, quoted (at least "
+                      "15 characters). Interactive Claude Code only (CLAUDECODE, CLAUDE_CODE_ENTRYPOINT=cli, no "
+                      "CADDIS_HEADLESS); recorded as 'cleared/set/added by agent <sid8> on owner chat approval <utc>: "
+                      "<evidence>'")
+
+
+def _owner_flags(p: argparse.ArgumentParser) -> None:
+    """`--by-owner` (the owner, attended) and `--owner-approved-in-chat EVIDENCE` (an agent, on owner chat approval):
+    one or the other, never both (a usage error, exit 4)."""
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--by-owner", action="store_true")
+    group.add_argument("--owner-approved-in-chat", metavar="EVIDENCE", default=None, help=CHAT_APPROVAL_HELP)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = _Parser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -3236,7 +3439,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--id", action="append", required=True)
     p.add_argument("--col", required=True)
     p.add_argument("--value", action="append", required=True)
-    p.add_argument("--by-owner", action="store_true")
+    _owner_flags(p)
     p.add_argument("--reason", default=None,
                    help="for Status not-needed: \"dropped: <why>\" or .caddis/parking-lot/<file>.md (on origin)")
     for name in ("block", "unblock"):
@@ -3248,7 +3451,7 @@ def _build_parser() -> argparse.ArgumentParser:
             p.add_argument("--check", default="")
         else:
             p.add_argument("--check", default=None, help="the row's Check text, when several rows share a reason")
-        p.add_argument("--by-owner", action="store_true")
+        _owner_flags(p)
     p = add("rollup", write=True)
     p.add_argument("--id", required=True)
     add("recheck", write=True)
@@ -3301,22 +3504,24 @@ def _dispatch(args: argparse.Namespace) -> int:
             print(f"ERROR: {e}")
         print(f"{len(errors)} error(s), {len(warnings)} warning(s)")
         return caddis_exit.BLOCKED if errors else caddis_exit.CLEAN
+    if getattr(args, "owner_approved_in_chat", None) is not None and getattr(args, "merge", False):
+        raise RoadmapError(CHAT_NEVER_MERGES)
     if args.cmd == "set":
         if len(args.id) != len(args.value):
             raise RoadmapError(f"give one --value per --id (got {len(args.id)} ids, {len(args.value)} values)")
         if len(args.id) == 1:
             return set_cell(root, args.roadmap, args.id[0], args.col, args.value[0], args.by_owner, args.dry_run,
-                            reason=args.reason, merge=args.merge)
+                            reason=args.reason, merge=args.merge, chat_approval=args.owner_approved_in_chat)
         if args.reason is not None:
             raise RoadmapError("--reason is for one milestone at a time")
         return set_cells(root, args.roadmap, args.col, list(zip(args.id, args.value)), args.by_owner,
-                         args.dry_run, merge=args.merge)
+                         args.dry_run, merge=args.merge, chat_approval=args.owner_approved_in_chat)
     if args.cmd == "block":
         return block(root, args.roadmap, args.id, args.type, args.reason, args.check, args.by_owner, args.dry_run,
-                     merge=args.merge)
+                     merge=args.merge, chat_approval=args.owner_approved_in_chat)
     if args.cmd == "unblock":
         return unblock(root, args.roadmap, args.id, args.type, args.reason, args.by_owner, args.dry_run,
-                       check_cmd=args.check, merge=args.merge)
+                       check_cmd=args.check, merge=args.merge, chat_approval=args.owner_approved_in_chat)
     if args.cmd == "rollup":
         return rollup(root, args.roadmap, args.id, args.dry_run, merge=args.merge)
     if args.cmd == "recheck":

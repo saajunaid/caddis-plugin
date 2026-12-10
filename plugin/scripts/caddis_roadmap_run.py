@@ -1426,7 +1426,8 @@ def _stale_notice(ctx: _Ctx, message: str) -> None:
 
 def _roadmap_write(ctx: _Ctx, roadmap_cmd: Sequence[str], args: list[str]) -> int:
     """Run one `caddis_roadmap.py` write as a child process with CADDIS_HEADLESS=1; return its exit code."""
-    if "--by-owner" in args:
+    if "--by-owner" in args or any(a == "--owner-approved-in-chat" or a.startswith("--owner-approved-in-chat=")
+                                   for a in args):
         raise ValueError("the runner never makes an owner-only roadmap change")
     argv = [*roadmap_cmd, *args, "--roadmap", ctx.target.slug, "--root", str(ctx.repo), "--merge"]
     try:
@@ -2647,7 +2648,7 @@ def lock_state(repo: Path, roadmap: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--plan", help="run a plain plan: .caddis/plans/<slug>.md (plan mode)")
     mode.add_argument("--roadmap", help="run a roadmap: .caddis/roadmaps/<slug>/roadmap.md on origin (roadmap mode)")

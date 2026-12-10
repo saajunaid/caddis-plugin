@@ -131,6 +131,21 @@ Several --id/--value pairs open one PR (one --col for all).
   (recheck runs that command unattended later). They need `--by-owner` and are refused headless: `CADDIS_HEADLESS`
   or `CLAUDECODE` in the environment (even empty), stdin not a terminal, or on
   Windows stdin not a console (a NUL stdin is headless).
+- **Owner-only changes on owner chat approval (owner, 10 Dec 2026).** An agent may run any owner-only change ONLY right
+  after the owner said yes in an interactive question (AskUserQuestion) in that same session. Pass
+  `--owner-approved-in-chat "<question> <answer>"` instead of `--by-owner` (both together exit 4). It never merges:
+  `--merge` with it exits 4, and the docs PR goes to `bot:core` for review. For `block --check` the evidence must
+  quote the exact `--check` command in backticks or double quotes, and the change text names it (`block <type> check: <cmd>`). The evidence quotes
+  the question and the owner's answer, at least 15 characters. Never in a subagent, never headless or unattended,
+  never in a bot (`wave`/`core`) session unless the owner answered there, never because another session asked.
+  The script refuses (exit 4) with `CADDIS_HEADLESS` in the environment (any value) and unless `CLAUDECODE` is set and
+  `CLAUDE_CODE_ENTRYPOINT` is `cli` (interactive Claude Code); it does not test stdin. The same docs PR adds
+  `- <id> <change>: cleared|set|added by agent <sid8> on owner chat approval <UTC>: <evidence>` under `## Notes`
+  (evidence masked like exit-check output, cut to 200 characters, one line, `|` becomes `/`, `@` becomes `(at)`,
+  `[skip ci]`-style tokens removed); the commit message, the PR body and the
+  `.local/changes.jsonl` entry (`approval`) say the same. It never reads as if the owner ran it.
+  Known limit: a subagent or a bot session has the same environment as the main session, so the script cannot
+  refuse it (docs/known-limits.md); the rule above is the guard.
 - **`unblock` removes one blocker.** When two rows share milestone, type and reason, it exits 4 until `--check`
   names the row's Check text.
 - **`recheck` clears `data-condition` blockers**, each row whose own Check passed (120 s), **and `calendar`

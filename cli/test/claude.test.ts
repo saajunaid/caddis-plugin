@@ -120,6 +120,7 @@ describe('claude adapter status', () => {
     mockRun.mockResolvedValueOnce(ok('2.1.220')).mockResolvedValueOnce(fail('not logged in'));
     const status = await claudeAdapter.status();
     expect(status.installed).toBe(false);
+    expect(status.unreadable).toBe(true);
     expect(status.note).toMatch(/could not read plugin list/);
   });
 });

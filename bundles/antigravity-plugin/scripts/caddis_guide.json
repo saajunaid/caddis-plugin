@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "version": "1.3.226",
- "generated": "2026-12-10 01:27 UTC",
+ "version": "1.3.227",
+ "generated": "2026-12-10 15:20 UTC",
  "commands": [
   {
    "name": "add-rules",
@@ -1379,6 +1379,16 @@
    "daily": false
   },
   {
+   "name": "tasks",
+   "description": "Print this session's task list (name, id, every task with its status)",
+   "hint": "[--open]",
+   "steps": [],
+   "scripts": [],
+   "noArgs": false,
+   "stage": "continuity",
+   "daily": false
+  },
+  {
    "name": "tdd",
    "description": "Run a strict red-green-refactor TDD cycle for a unit of behavior",
    "hint": "<behavior to build>",
@@ -2565,7 +2575,7 @@
   ]
  },
  "counts": {
-  "commands": 44,
+  "commands": 45,
   "agents": 12,
   "skills": 132,
   "core": 51,

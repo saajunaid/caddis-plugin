@@ -22,6 +22,7 @@ vi.mock('../src/util/exec.js', async (importOriginal) => {
 });
 
 import { doctor } from '../src/commands/doctor.js';
+import { init } from '../src/commands/init.js';
 import { status } from '../src/commands/status.js';
 import { update } from '../src/commands/update.js';
 import { run } from '../src/util/exec.js';
@@ -142,14 +143,85 @@ describe('doctor', () => {
     const parsed = JSON.parse(capture.output());
     expect(parsed.poolVersion).toBe('1.3.39');
     expect(parsed.agents).toHaveLength(4);
-    expect(parsed.agents[0]).toMatchObject({ id: 'claude', caddisVersion: '1.3.38', drift: 'stale' });
-    expect(parsed.agents[3]).toMatchObject({ id: 'copilot', present: false, drift: 'absent' });
+    expect(parsed.agents[0]).toMatchObject({ id: 'claude', caddisVersion: '1.3.38', unreadable: false, drift: 'stale' });
+    expect(parsed.agents[3]).toMatchObject({ id: 'copilot', present: false, unreadable: false, drift: 'absent' });
+
+    capture.restore();
+    capture = captureStdout();
+    await doctor({
+      adapters: [fakeAdapter({ id: 'codex', name: 'Codex', agentStatus: { installed: false, unreadable: true } })],
+      json: true,
+    });
+    expect(JSON.parse(capture.output()).agents[0]).toMatchObject({ id: 'codex', unreadable: true, drift: 'unknown' });
   });
 
   it('calls out a package with no shipped bundles', async () => {
     vi.mocked(bundleManifest).mockReturnValue({ poolVersion: 'unknown', bundles: {} });
     expect(await doctor({ adapters: realWorldAdapters(), strict: true })).toBe(1);
     expect(capture.output()).toContain('this package has no shipped bundles');
+  });
+
+  it('describes an unreadable plugin list with its note instead of saying version not reported', async () => {
+    const adapters = [
+      fakeAdapter({
+        id: 'codex',
+        name: 'Codex',
+        agentStatus: {
+          installed: false,
+          unreadable: true,
+          note: 'could not read plugin list (timed out after 60000ms)',
+        },
+      }),
+      fakeAdapter({
+        id: 'claude',
+        name: 'Claude Code',
+        agentStatus: { installed: true },
+      }),
+    ];
+    await doctor({ adapters });
+    const out = capture.output();
+    expect(out).toContain('Codex — could not read plugin list (timed out after 60000ms)');
+    expect(out).not.toContain('could not read the plugin list (could not read plugin list');
+    expect(out).toContain('Claude Code — caddis installed, version not reported');
+  });
+
+  it('omits empty parens when an unreadable status has no note', async () => {
+    const adapters = [
+      fakeAdapter({
+        id: 'codex',
+        name: 'Codex',
+        agentStatus: { installed: false, unreadable: true },
+      }),
+    ];
+    await doctor({ adapters });
+    const out = capture.output();
+    expect(out).toContain('Codex — could not read the plugin list');
+    expect(out).not.toContain('could not read the plugin list ()');
+  });
+
+  it('explains an unreadable plugin list in Summary and suggests the list command, not caddis update', async () => {
+    const adapters = [
+      fakeAdapter({
+        id: 'codex',
+        name: 'Codex',
+        agentStatus: {
+          installed: false,
+          unreadable: true,
+          source: '`codex plugin list`',
+          note: 'could not read plugin list (timed out after 60000ms)',
+        },
+      }),
+    ];
+    expect(await doctor({ adapters, strict: true })).toBe(1);
+    const out = capture.output();
+    const summary = out.slice(out.indexOf('◆ Summary'));
+    expect(summary).toContain(
+      'Codex: could not read the plugin list, so its caddis state is unknown (timed out after 60000ms)',
+    );
+    expect(summary).toContain('codex plugin list');
+    expect(summary).toContain('caddis doctor');
+    expect(summary).not.toContain('caddis update');
+    expect(summary).not.toContain('will not report a version');
   });
 });
 
@@ -180,6 +252,36 @@ describe('status', () => {
     const parsed = JSON.parse(capture.output());
     expect(parsed).toMatchObject({ cliVersion: '0.1.0', poolVersion: '1.3.39' });
     expect(parsed.agents.map((a: { drift: string }) => a.drift)).toEqual(['stale', 'stale', 'unsupported', 'absent']);
+    expect(parsed.agents[0]).toMatchObject({ id: 'claude', unreadable: false });
+
+    capture.restore();
+    capture = captureStdout();
+    await status({
+      adapters: [fakeAdapter({ id: 'codex', name: 'Codex', agentStatus: { installed: false, unreadable: true } })],
+      json: true,
+    });
+    expect(JSON.parse(capture.output()).agents[0]).toMatchObject({ id: 'codex', unreadable: true, drift: 'unknown' });
+  });
+
+  it('shows "could not check" when the plugin list could not be read, and "version unknown" otherwise', async () => {
+    await status({
+      adapters: [
+        fakeAdapter({
+          id: 'codex',
+          name: 'Codex',
+          agentStatus: { installed: false, unreadable: true, note: 'could not read plugin list (exit 1)' },
+        }),
+        fakeAdapter({
+          id: 'claude',
+          name: 'Claude Code',
+          agentStatus: { installed: true },
+        }),
+      ],
+    });
+    const out = capture.output();
+    expect(out).toMatch(/Codex\s+yes\s+—\s+—\s+could not check/);
+    expect(out).not.toContain('not installed');
+    expect(out).toMatch(/Claude Code\s+yes\s+—\s+—\s+version unknown/);
   });
 });
 
@@ -279,5 +381,21 @@ describe('status qualifies what it cannot know', () => {
     const out = capture.output();
     expect(out).not.toContain('behind');
     expect(out).not.toContain('doctor');
+  });
+});
+
+describe('init', () => {
+  it('prints "could not read the plugin list" instead of "caddis not installed" for an unreadable agent', async () => {
+    const adapters = [
+      fakeAdapter({
+        id: 'codex',
+        name: 'Codex',
+        agentStatus: { installed: false, unreadable: true, note: 'could not read plugin list (exit 1)' },
+      }),
+    ];
+    expect(await init({ adapters, dryRun: true, yes: true })).toBe(0);
+    const out = capture.output();
+    expect(out).toContain('Codex — could not read the plugin list');
+    expect(out).not.toContain('caddis not installed');
   });
 });

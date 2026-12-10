@@ -61,6 +61,7 @@ import shlex
 import sys
 import tempfile
 from datetime import datetime, timezone
+from pathlib import Path
 
 
 def _norm(path: str) -> str:
@@ -444,10 +445,14 @@ def _claude_config_dir() -> str:
     return os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
 
 
+def _task_store_root() -> str:
+    return os.path.join(_claude_config_dir(), "tasks")
+
+
 def _task_store_dir(session_id: str) -> str:
     """The task store folder: `CLAUDE_CODE_TASK_LIST_ID` names a shared list (unverified, from the Claude Code docs);
     else the session id."""
-    return os.path.join(_claude_config_dir(), "tasks",
+    return os.path.join(_task_store_root(),
                         os.environ.get("CLAUDE_CODE_TASK_LIST_ID", "").strip() or str(session_id or ""))
 
 
@@ -460,7 +465,7 @@ def read_task_store(session_id: str) -> list[dict] | None:
         folder = _task_store_dir(session_id)
         slug = os.path.basename(folder)
         if not slug or slug != "".join(c for c in slug if c.isalnum() or c in "-_")[:64] \
-                or os.path.dirname(folder) != os.path.join(_claude_config_dir(), "tasks"):
+                or os.path.dirname(folder) != _task_store_root():
             return None
         if not os.path.isdir(folder):
             return None
@@ -1426,9 +1431,191 @@ def _report_tasks(n: int, out: str, carried: list) -> None:
         print("[TASKS] %d open task(s) -> %s" % (n, out))
 
 
+def _project_folder_names(path: str) -> set[str]:
+    """Claude Code's project folder name(s) for `path`, reusing `caddis_preload_review.project_memory_dir`."""
+    target = os.path.abspath(path or os.getcwd())
+    candidates = {target}
+    try:
+        candidates.add(str(Path(target).resolve()))
+    except Exception:
+        pass
+    preload = _script_module("caddis_preload_review")
+    names: set[str] = set()
+    for cand in candidates:
+        if preload is not None and hasattr(preload, "project_memory_dir"):
+            name = preload.project_memory_dir(Path("."), Path(cand)).parent.name
+        else:
+            name = re.sub(r"[^A-Za-z0-9]", "-", cand)
+        names.add(os.path.normcase(name))
+    return names
+
+
+def _store_newest_json_mtime(folder: str) -> float | None:
+    """Newest mtime of the `*.json` files in `folder`, or None when there is none.
+
+    On NTFS rewriting a file inside a folder does not update the folder's own mtime, so a task-store
+    folder is ranked by its newest task JSON file, never by the folder mtime."""
+    newest: float | None = None
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return None
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            if not os.path.isfile(path):
+                continue
+            mtime = os.path.getmtime(path)
+        except OSError:
+            continue
+        if newest is None or mtime > newest:
+            newest = mtime
+    return newest
+
+
+def _newest_repo_task_store(cwd: str) -> tuple[str, str] | None:
+    """(session_id, transcript_path) of the newest task-store folder (by newest `*.json` file mtime)
+    under the store root whose transcript sits in this repo's Claude Code project folder, or None."""
+    store_root = _task_store_root()
+    projects_root = os.path.join(_claude_config_dir(), "projects")
+    if not os.path.isdir(store_root) or not os.path.isdir(projects_root):
+        return None
+    try:
+        proj_entries = [
+            (os.path.normcase(name), os.path.join(projects_root, name))
+            for name in os.listdir(projects_root)
+            if os.path.isdir(os.path.join(projects_root, name))
+        ]
+        store_names = os.listdir(store_root)
+    except OSError:
+        return None
+
+    here = os.path.abspath(cwd or os.getcwd())
+    roots = [here]
+    repo_root = repo_root_or_none(here)
+    if repo_root and os.path.normcase(os.path.abspath(repo_root)) != os.path.normcase(here):
+        roots.append(repo_root)
+
+    for candidate_dir in roots:
+        want = _project_folder_names(candidate_dir)
+        proj_dirs = [full for key, full in proj_entries if key in want]
+        if not proj_dirs:
+            continue
+        best: tuple[float, str, str] | None = None
+        for name in store_names:
+            slug = "".join(c for c in name if c.isalnum() or c in "-_")[:64]
+            if not slug or slug != name:
+                continue
+            folder = os.path.join(store_root, name)
+            if not os.path.isdir(folder):
+                continue
+            transcript = ""
+            for pdir in proj_dirs:
+                cand = os.path.join(pdir, name + ".jsonl")
+                if os.path.isfile(cand):
+                    transcript = cand
+                    break
+            if not transcript:
+                continue
+            mtime = _store_newest_json_mtime(folder)
+            if mtime is None:
+                continue
+            if best is None or (mtime, name) > (best[0], best[1]):
+                best = (mtime, name, transcript)
+        if best is not None:
+            return best[1], best[2]
+    return None
+
+
+def _custom_title(transcript_path: str) -> str:
+    """The last `{"type": "custom-title", "customTitle": ...}` title in `transcript_path`, or "".
+    Streams line by line so large transcripts (>10 MB) use constant memory. Never raises."""
+    if not transcript_path or not os.path.isfile(transcript_path):
+        return ""
+    title = ""
+    try:
+        with open(transcript_path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if "custom-title" not in line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(event, dict) and event.get("type") == "custom-title":
+                    raw = event.get("customTitle")
+                    if isinstance(raw, str) and raw.strip():
+                        title = " ".join(raw.split())
+    except Exception:
+        return ""
+    return title
+
+
+def _session_display_name(session_id: str, root: str, transcript_path: str = "") -> str:
+    """Session display name: last custom-title in transcript, else caddis_fleet.session_name when known, else ""."""
+    title = _custom_title(transcript_path or find_transcript(session_id))
+    if title:
+        return title
+    try:
+        fleet = _script_module("caddis_fleet")
+        if fleet is not None and hasattr(fleet, "session_name"):
+            name, known = fleet.session_name(session_id, Path(root))
+            if known and name:
+                return " ".join(str(name).split())
+    except Exception:
+        pass
+    return ""
+
+
+def tasks_show(session_id: str = "", cwd: str = "", only_open: bool = False) -> tuple[int, str]:
+    """Render this session's task list from Claude Code's task store. Returns (exit_code, text)."""
+    here = cwd or os.getcwd()
+    explicit = (session_id or "").strip()
+    env_sid = (os.environ.get("CLAUDE_CODE_SESSION_ID") or "").strip()
+    shared_list = (os.environ.get("CLAUDE_CODE_TASK_LIST_ID") or "").strip()
+    used_fallback = False
+    transcript = ""
+    if explicit:
+        sid = explicit
+    elif env_sid:
+        sid = env_sid
+    elif shared_list:
+        sid = ""
+    else:
+        found = _newest_repo_task_store(here)
+        if found is None:
+            return 3, "tasks-show: no task list found for this session"
+        sid, transcript = found
+        used_fallback = True
+    tasks = read_task_store(sid)
+    if tasks is None:
+        return 3, "tasks-show: no task list found for this session"
+    open_tasks = [t for t in tasks if t["status"] not in _CLOSED_STATUSES]
+    header = f"{len(open_tasks)} open of {len(tasks)} \u00b7 task store"
+    if sid:
+        root = find_repo_root(here)
+        name = _session_display_name(sid, root, transcript)
+        sid8 = sid[:8]
+        who = f"{name} [{sid8}]" if name else f"[{sid8}]"
+        header = f"{who} \u00b7 {header}"
+    if shared_list:
+        header = f"{header} \u00b7 shared list {shared_list}"
+    lines = [header]
+    shown = open_tasks if only_open else tasks
+    if shown:
+        id_w = max(len(f"#{t['id']}") for t in shown)
+        st_w = max(len(f"[{t['status']}]") for t in shown)
+        for t in shown:
+            lines.append(f"{('#' + t['id']).ljust(id_w)} {('[' + t['status'] + ']').ljust(st_w)} {t['subject']}")
+    if used_fallback:
+        lines.append("(newest task list in this repo; pass --session-id if more than one session is open)")
+    return 0, "\n".join(lines)
+
+
 def main(argv=None) -> int:
-    """`usage`, `prune` and `tasks-file`, for /handoff. Never fails the handoff: always exits 0
-    once parsed."""
+    """`usage`, `prune`, `tasks-file` (for /handoff) and `tasks-show` (for /caddis:tasks)."""
     parser = argparse.ArgumentParser(prog="session_state.py", description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     usage_p = sub.add_parser("usage", help="append this session's usage record to usage-log.jsonl")
@@ -1448,7 +1635,15 @@ def main(argv=None) -> int:
     tasks_p.add_argument("--state-root", default="",
                          help="the folder the session started in, which holds its session-state file "
                               "(default: --root)")
+    show_p = sub.add_parser("tasks-show", help="print this session's task list from the task store")
+    show_p.add_argument("--session-id", default="", help="default: CLAUDE_CODE_SESSION_ID, else newest in this repo")
+    show_p.add_argument("--cwd", default="", help="default: the current directory")
+    show_p.add_argument("--open", dest="only_open", action="store_true", help="show only open tasks")
     args = parser.parse_args(argv)
+    if args.cmd == "tasks-show":
+        code, output = tasks_show(args.session_id, args.cwd, only_open=args.only_open)
+        print(output)
+        return code
     root = args.root or find_repo_root(os.getcwd())
     try:
         if args.cmd == "tasks-file":

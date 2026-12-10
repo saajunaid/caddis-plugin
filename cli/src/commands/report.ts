@@ -14,7 +14,7 @@ export type DriftState =
   | 'current' // agent has exactly the shipped pool version
   | 'stale' // agent has caddis, at an OLDER version than the shipped pool
   | 'ahead' // agent has a NEWER version than this CLI bundles — never drive it, that is a downgrade
-  | 'unknown' // agent has caddis but will not say which version
+  | 'unknown' // agent has caddis but will not say which version, or its plugin list could not be read
   | 'missing' // agent is present, caddis is not installed into it
   | 'absent' // agent is not on this machine
   | 'unsupported'; // agent detected, no v0.1 adapter
@@ -73,6 +73,7 @@ export async function checkCliUpdate(currentVersion: string): Promise<CliUpdateI
 function classify(adapter: AgentAdapter, detection: Detection, status: AgentStatus, poolVersion: string): DriftState {
   if (!detection.present) return 'absent';
   if (!adapter.supported) return 'unsupported';
+  if (status.unreadable) return 'unknown';
   if (!status.installed) return 'missing';
   if (!status.version) return 'unknown';
   if (poolVersion === 'unknown') return 'unknown';
