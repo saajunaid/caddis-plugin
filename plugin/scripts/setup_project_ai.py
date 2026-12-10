@@ -28,6 +28,7 @@ import re
 from datetime import datetime, timezone
 import shutil
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 def _resolve_harness_dir() -> Path:
@@ -275,8 +276,38 @@ def deploy_dir(src: Path, dest: Path, force: bool, dry: bool) -> list[str]:
 _LEGACY_HARNESS_ASK = {"Bash(git push:*)", "Bash(rm:*)", "Bash(git reset:*)"}
 
 
+# The 15 `.env` deny rules caddis writes (settings.template.json, in its order). With CADDIS_GUARD_ALLOW_ENV on, setup
+# does not add them, and a refresh removes exact matches of these strings only: an owner rule such as `Read(./.env)`
+# or `Bash(cat .env:*)` is never touched (plan env-switch, owner decision 2, 9 Dec 2026).
+ENV_DENY_RULES: tuple[str, ...] = tuple(
+    f"{tool}({pattern})"
+    for tool in ("Read", "Edit", "Write")
+    for pattern in ("**/.env", "**/.env.local", "**/.env.*.local", "**/.env.production", "**/.env.development")
+)
+_ALLOW_ENV_KEY = "CADDIS_GUARD_ALLOW_ENV"
+_SWITCH_TRUTHY = {"1", "true", "yes", "on"}  # the guard's _TRUTHY
+
+
+def guard_allow_env(environ: Mapping[str, str] | None = None, home: Path | None = None) -> bool:
+    """True when CADDIS_GUARD_ALLOW_ENV is on: the process env when it is set (not empty), else the `env` block of
+    `<home>/.claude/settings.json` (`home`: CADDIS_HOME or the user home). Setup often runs from a plain terminal
+    that lacks the settings env. An unreadable or invalid settings file counts as off."""
+    environ = os.environ if environ is None else environ
+    raw = environ.get(_ALLOW_ENV_KEY)
+    if raw is None or str(raw).strip() == "":
+        try:
+            data = json.loads(_user_settings_path(home).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        env = data.get("env") if isinstance(data, dict) else None
+        raw = env.get(_ALLOW_ENV_KEY) if isinstance(env, dict) else None
+    return str(raw if raw is not None else "").strip().lower() in _SWITCH_TRUTHY
+
+
 def merge_settings(target: Path, stack: dict, dry: bool) -> str:
     base = json.loads((HARNESS_DIR / "settings.template.json").read_text(encoding="utf-8"))
+    allow_env = guard_allow_env()
+    base_deny = [r for r in base["permissions"]["deny"] if not (allow_env and r in ENV_DENY_RULES)]
     allow = list(base["permissions"]["allow"])
     for det in stack["matched"]:
         for a in det.get("settings_allow", []):
@@ -292,9 +323,14 @@ def merge_settings(target: Path, stack: dict, dry: bool) -> str:
                 ex_allow.append(a)
         existing.setdefault("permissions", {})["allow"] = ex_allow
         ex_deny = existing["permissions"].setdefault("deny", [])
-        for rule in base["permissions"]["deny"]:
+        for rule in base_deny:
             if rule not in ex_deny:
                 ex_deny.append(rule)
+        if allow_env:  # remove exact caddis-written .env rules only; every other rule keeps its place
+            kept = [r for r in ex_deny if r not in ENV_DENY_RULES]
+            if len(kept) != len(ex_deny):
+                notes.append(f"removed {len(ex_deny) - len(kept)} caddis .env deny rules ({_ALLOW_ENV_KEY}=1)")
+                existing["permissions"]["deny"] = kept
         # Self-heal: prune legacy harness-injected `ask` rules that override bypassPermissions.
         ex_ask = existing["permissions"].get("ask", [])
         pruned_ask = [a for a in ex_ask if a not in _LEGACY_HARNESS_ASK]
@@ -311,6 +347,7 @@ def merge_settings(target: Path, stack: dict, dry: bool) -> str:
         verb = "merge"
     else:
         base["permissions"]["allow"] = allow
+        base["permissions"]["deny"] = base_deny
         # No statusLine here on purpose: it is user-scope now, installed once per machine
         # by `/caddis:install-statusline`. A per-project copy is exactly how four status-line
         # scripts came to exist and drift apart.
@@ -612,6 +649,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -817,6 +855,57 @@ def _git_out(root: Path, *args: str) -> str | None:
 
 def _is_zero(sha: str) -> bool:
     return set(sha) == {"0"}
+
+
+# Env files never go into git (owner rule, 9 Dec 2026). Same definition as the guard: .env, .env.<x>, <name>.env (keys.env
+# too); templates (.env.example, .env.sample, .env.template, .env.dist, multi-part such as .env.chat.example) are fine.
+_ENV_NAME_RE = re.compile(r"^(\.env(\..*)?|.+\.env)$", re.I)
+_ENV_TEMPLATE_RE = re.compile(r"\.env(\.[\w-]+)*\.(example|sample|template|dist)$", re.I)
+ENV_BLOCK = "env files never go into git: git rm --cached <file> and amend"
+
+
+def is_env_file(path: str) -> bool:
+    """True when the basename of `path` is an env file (not a template)."""
+    base = path.replace("\\", "/").rsplit("/", 1)[-1].rstrip(". ")
+    return bool(_ENV_NAME_RE.match(base)) and not _ENV_TEMPLATE_RE.search(base)
+
+
+def _log_env_paths(root: Path, *rev: str) -> str | None:
+    return _git_out(root, "-c", "core.quotepath=off", "log", "--diff-merges=first-parent", "--no-renames",
+                    "--diff-filter=AM", "--name-only", "--pretty=format:", "-z", *rev)
+
+
+def env_files_pushed(stdin_text: str, root: Path) -> list | None:
+    """The env files that any commit of this push adds or modifies, sorted. None when any ref errors and none is found.
+
+    One `git log --diff-merges=first-parent --diff-filter=AM --name-only` per pushed ref, no network: every pushed
+    commit (side branches included) is walked and each merge is diffed against its first parent only, so an env file
+    added then removed on a side branch or merged with `-s ours` still counts, while a tracked env file already on the
+    remote does not. A new branch (remote sha all zeros), an unknown or unfetched remote sha (force-push, where
+    `^<remote>` fails) and empty stdin list the commits no remote-tracking branch has (`--not --remotes`)."""
+    refs: list = []
+    for line in stdin_text.splitlines():
+        parts = line.split()
+        if len(parts) != 4 or _is_zero(parts[1]):
+            continue
+        refs.append((parts[1], None if _is_zero(parts[3]) else parts[3]))
+    if stdin_text.strip() == "":
+        refs.append(("HEAD", None))
+    found: set = set()
+    failed = False
+    for local, remote in refs:
+        out = _log_env_paths(root, local, "^" + remote) if remote else None
+        if out is None:
+            out = _log_env_paths(root, local, "--not", "--remotes")
+        if out is None:
+            failed = True
+            continue
+        found.update(p for p in re.split(r"[\0\n]", out) if p and is_env_file(p))
+    if found:
+        return sorted(found)
+    if failed:
+        return None
+    return []
 
 
 def is_delete_only(stdin_text: str) -> bool:
@@ -1075,6 +1164,18 @@ def main(argv: list | None = None) -> int:
         print("[caddis] delete-only push - nothing to check", flush=True)
         return 0
     print("[caddis] pre-push quality gate", flush=True)
+    if args.root:
+        root = Path(args.root)
+    else:
+        top = _git_out(Path.cwd(), "rev-parse", "--show-toplevel")
+        root = Path(top.strip()) if top and top.strip() else Path.cwd()
+    root = root.resolve()
+    env_files = env_files_pushed(stdin_text, root)  # first, and with no config: it needs neither toml nor checks
+    if env_files:
+        print(f"[caddis] push BLOCKED - {', '.join(env_files)}: {ENV_BLOCK}", file=sys.stderr, flush=True)
+        return 1
+    if env_files is None:
+        print("[gate] note: env-file check skipped - git could not list the pushed commits", flush=True)
     if tomllib is None:
         print(f"[gate] this gate needs Python 3.11 or later (found {sys.version.split()[0]}) - nothing checked here, "
               "CI is the first gate.", flush=True)
@@ -1086,12 +1187,6 @@ def main(argv: list | None = None) -> int:
         return 1
     if os.environ.get("CADDIS_GATE_PYTEST", "") == "1":
         print("[gate] note: CADDIS_GATE_PYTEST is no longer used - pytest runs in CI", flush=True)
-    if args.root:
-        root = Path(args.root)
-    else:
-        top = _git_out(Path.cwd(), "rev-parse", "--show-toplevel")
-        root = Path(top.strip()) if top and top.strip() else Path.cwd()
-    root = root.resolve()
     try:
         loaded = load_checks(root, Path(args.config) if args.config else None)
     except ValueError as exc:
@@ -2128,6 +2223,105 @@ def ensure_superpowers_deny(dry: bool, home: Path | None = None) -> str:
     return f"superpowers deny rules: {verb} {len(missing)} to permissions.deny in {path}"
 
 
+# ── global gitignore: hide env files in every repo ──────────────────────────────────────────
+GLOBAL_GITIGNORE_HEADER = "# caddis: env files never go into git"
+GLOBAL_GITIGNORE_IGNORES = (".env", ".env.*", "*.env")
+GLOBAL_GITIGNORE_NEGATES = ("!.env*.example", "!.env*.sample", "!.env*.template", "!.env*.dist")
+GLOBAL_GITIGNORE_LINES = (*GLOBAL_GITIGNORE_IGNORES, *GLOBAL_GITIGNORE_NEGATES)
+
+
+def _global_git_home(home: Path | None = None) -> tuple[Path, bool]:
+    """(home_dir, isolated) for user-level git config. Explicit `home` and `CADDIS_HOME` win; else `HOME` before
+    `Path.home()` (Git for Windows reads $HOME before %USERPROFILE%)."""
+    if home is not None:
+        return Path(home), True
+    if os.environ.get("CADDIS_HOME"):
+        return Path(os.environ["CADDIS_HOME"]), True
+    if os.environ.get("HOME"):
+        return Path(os.environ["HOME"]), False
+    return Path.home(), False
+
+
+def global_excludes_path(home: Path | None = None, run=None) -> Path:
+    """Path of the user's global git excludes file (`git config --global core.excludesFile`, else `~/.config/git/ignore`)."""
+    import subprocess
+    root, isolated = _global_git_home(home)
+    git_env = dict(os.environ)
+    git_env["HOME"] = str(root)
+    git_env["USERPROFILE"] = str(root)
+    if isolated:
+        git_env.pop("XDG_CONFIG_HOME", None)
+    argv = ["git", "config", "--global", "core.excludesFile"]
+    kw = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace",
+          "timeout": 10, "stdin": subprocess.DEVNULL, "check": False, "env": git_env}
+    raw = ""
+    try:
+        proc = run(argv, **kw) if run is not None else subprocess.run(
+            argv, **kw, creationflags=0x08000000 if os.name == "nt" else 0)
+        if proc.returncode == 0:
+            raw = (proc.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        raw = ""
+    if raw:
+        if raw == "~":
+            return root
+        if raw.startswith(("~/", "~\\")):
+            return root / raw[2:]
+        p = Path(raw)
+        return p if p.is_absolute() else root / p
+    xdg = git_env.get("XDG_CONFIG_HOME", "").strip()
+    if xdg:
+        return Path(xdg) / "git" / "ignore"
+    return root / ".config" / "git" / "ignore"
+
+
+def ensure_global_gitignore(dry: bool, home: Path | None = None, run=None) -> str:
+    """Append missing env-ignore rules to the user's global git excludes file, keeping existing lines and order."""
+    if os.environ.get("CADDIS_NO_SETTINGS_ENV"):
+        return "global gitignore: skipped (CADDIS_NO_SETTINGS_ENV set)"
+    path = global_excludes_path(home=home, run=run)
+    try:
+        real = Path(os.path.realpath(path))
+    except OSError as exc:
+        return f"global gitignore: skipped (could not resolve {path}: {exc})"
+    raw_bytes = b""
+    try:
+        if real.exists():
+            raw_bytes = real.read_bytes()
+    except OSError as exc:
+        return f"global gitignore: skipped (could not read {path}: {exc})"
+    existing = raw_bytes.decode("utf-8", errors="replace")
+    stripped = [ln.strip() for ln in existing.splitlines()]
+    have = set(stripped)
+    missing_ignores = [ln for ln in GLOBAL_GITIGNORE_IGNORES if ln not in have]
+    if missing_ignores:
+        after_ignores: set[str] = set()
+    else:
+        last_ig = max(i for i, ln in enumerate(stripped) if ln in GLOBAL_GITIGNORE_IGNORES)
+        after_ignores = set(stripped[last_ig + 1:])
+    missing = missing_ignores + [ln for ln in GLOBAL_GITIGNORE_NEGATES if ln not in after_ignores]
+    if not missing:
+        return f"global gitignore: all {len(GLOBAL_GITIGNORE_LINES)} env rules already in {path}"
+    if not dry:
+        eol = "\r\n" if "\r\n" in existing else "\n"
+        if not existing or existing.endswith(("\r\n\r\n", "\n\n", "\r\n\n", "\n\r\n")):
+            sep = ""
+        elif existing.endswith(("\n", "\r")):
+            sep = eol
+        else:
+            sep = eol + eol
+        header = "" if GLOBAL_GITIGNORE_HEADER in have else f"{GLOBAL_GITIGNORE_HEADER}{eol}"
+        chunk = sep + header + eol.join(missing) + eol
+        try:
+            real.parent.mkdir(parents=True, exist_ok=True)
+            with real.open("ab") as fh:
+                fh.write(chunk.encode("utf-8"))
+        except OSError as exc:
+            return f"global gitignore: skipped (could not write {path}: {exc})"
+    verb = "would add" if dry else "added"
+    return f"global gitignore: {verb} {len(missing)} env rule(s) to {path}"
+
+
 # ── Orca worktree cache ─────────────────────────────────────────────────────────────────────
 # The session-start hook (claude-harness/hooks/repo_hygiene.py) waits at most 3 s for `orca worktree list`. A cold
 # call can take longer (9.5 s on the owner's server), so the hook keeps the answer in this file. Setup fills it once,
@@ -2539,6 +2733,7 @@ def main() -> int:
         print(f"   {line}")
     print(f"   {ensure_cleanup_period(args.dry_run)}")
     print(f"   {ensure_superpowers_deny(args.dry_run)}")
+    print(f"   {ensure_global_gitignore(args.dry_run)}")
 
     print("-- Orca worktree cache (so the first session start does not wait for orca)")
     print(f"   {warm_orca_cache(args.dry_run)}")

@@ -476,6 +476,22 @@ def idle_compact_line(settings: dict, environ: Mapping[str, str]) -> str | None:
     return None if value >= IDLE_COMPACT_MIN else fix
 
 
+ENV_SWITCH_KEY = "CADDIS_GUARD_ALLOW_ENV"
+ENV_SWITCH_LINE = (f"guard: {ENV_SWITCH_KEY}=1 - agents read and edit env files with no refusal and no question; "
+                   "env files never go into git (guard deny + pre-push gate)")
+
+
+def env_switch_line(settings: dict, environ: Mapping[str, str]) -> str | None:
+    """One INFO line when CADDIS_GUARD_ALLOW_ENV is on (1/true/yes/on), else None. The process env wins when it is
+    set (not empty); else the settings.json env block (plan env-switch)."""
+    raw = environ.get(ENV_SWITCH_KEY)
+    if raw is None or str(raw).strip() == "":
+        env = settings.get("env") if isinstance(settings, dict) else None
+        raw = env.get(ENV_SWITCH_KEY) if isinstance(env, dict) else None
+    on = str(raw if raw is not None else "").strip().lower() in {"1", "true", "yes", "on"}
+    return ENV_SWITCH_LINE if on else None
+
+
 def _user_claude_settings() -> dict:
     try:
         data = json.loads((_home() / ".claude" / "settings.json").read_text(encoding="utf-8"))
@@ -537,7 +553,9 @@ def host_guard_findings(
 
 
 # ── project checks (read-only — WARN or INFO, never FAIL) ─────────────────────
-def deny_rule_findings(dest: Path) -> list[tuple[str, str]]:
+def deny_rule_findings(dest: Path, allow_env: bool | None = None) -> list[tuple[str, str]]:
+    """WARN when a template deny rule is missing. With CADDIS_GUARD_ALLOW_ENV on (`allow_env`; None = read it the way
+    setup does), the 15 caddis .env rules are not required, and an INFO line names any that are left."""
     dest = Path(dest)
     if _is_caddis_source(dest):
         return []
@@ -565,9 +583,26 @@ def deny_rule_findings(dest: Path) -> list[tuple[str, str]]:
     except Exception:
         dest_deny = set()
 
+    env_rules: tuple = ()
+    try:
+        setup_mod = _load_sibling("setup_project_ai.py", scripts.parent / "scripts")
+        env_rules = tuple(getattr(setup_mod, "ENV_DENY_RULES", ())) if setup_mod is not None else ()
+        if allow_env is None and setup_mod is not None:
+            allow_env = bool(setup_mod.guard_allow_env(os.environ))  # its own home default, not _home()
+    except Exception:
+        env_rules = ()
+    allow_env = bool(allow_env) and bool(env_rules)
+    if allow_env:
+        required_deny = [r for r in required_deny if r not in env_rules]
+
     missing = [r for r in required_deny if r not in dest_deny]
     if missing:
         return [("WARN", f"deny rules: {len(missing)} missing — {FIX_HINTS['deny-rules']}")]
+    left = [r for r in env_rules if r in dest_deny] if allow_env else []
+    if left:
+        many = len(left) != 1
+        return [("INFO", f"deny rules: {len(left)} caddis .env deny rule{'s' if many else ''} left; "
+                         f"{ENV_SWITCH_KEY}=1 is set - run /caddis:setup-project-ai to remove {'them' if many else 'it'}")]
     return []
 
 
@@ -680,6 +715,9 @@ def run(dest: Path, quiet: bool) -> int:
     print(f"  WARN {backstop}" if backstop else f"  OK   auto-compact backstop: {AUTOCOMPACT_KEY} set")
     idle = idle_compact_line(_user_claude_settings(), os.environ)
     print(f"  WARN {idle}" if idle else f"  OK   idle compaction: {IDLE_COMPACT_KEY} is {IDLE_COMPACT_MIN} or more, or unset (default)")
+    env_switch = env_switch_line(_user_claude_settings(), os.environ)
+    if env_switch:
+        print(f"  INFO {env_switch}")
 
     host = host_guard_findings()
     if host:

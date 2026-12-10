@@ -139,6 +139,20 @@ def _hook_summary(root=None):
         return ""
 
 
+def _env_switch_line() -> str:
+    """One line when CADDIS_GUARD_ALLOW_ENV is on in an interactive session, else "". Never raises."""
+    try:
+        if os.environ.get("CADDIS_GUARD_ALLOW_ENV", "").strip().lower() in _TRUTHY and not _is_headless():
+            return (
+                "[caddis guard] CADDIS_GUARD_ALLOW_ENV=1: agents read and edit env files with no refusal and no "
+                "question; env files never go into git (guard deny + pre-push gate); after a risky env change the "
+                "agent reports it once, in one line, afterwards"
+            )
+    except Exception:
+        pass
+    return ""
+
+
 def _guard_summary():
     """One line about recent host-guard actions, or "" when clean. Never raises."""
     try:
@@ -971,6 +985,14 @@ try:
         print(_health)
 except Exception:
     pass  # the health check must never be the thing that breaks the session
+
+try:
+    _env_line = _env_switch_line()
+    if _env_line:
+        print("")
+        print(_env_line)
+except Exception:
+    pass  # the switch line must never be the thing that breaks the session
 
 try:
     _guard_health = _guard_summary()
