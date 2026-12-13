@@ -92,8 +92,8 @@ the RESUME block. The next full handoff does the rest.
 **When to checkpoint.** At a card end (or a task end), when one of these is true:
 - The context_size hook printed the 200k warning, and 2 or more cards are left in the phase. When 1 card
   or less is left, finish the phase and run the full handoff instead.
-- The hook printed the 280k stop line. Start no new card. Checkpoint at the first moment no agent or
-  background command runs.
+- The hook printed the stop line (280k on a 1M window). Finish the current card and start no new card.
+  Checkpoint at the first moment no agent or background command runs.
 - You stop for more than 1 hour and the conversation is over 100k tokens.
 
 **In a wave** (`/caddis:implement`, "Waves"), the card end is the safe point (rule 4): no child runs, and
@@ -744,9 +744,11 @@ The `cd` makes the relay's repo-relative paths work from any terminal folder (`;
   `${CLAUDE_PLUGIN_ROOT}` stays right in a command that runs now. `caddis_fleet.py resume-block` refuses a prompt that holds a
   versioned path.
 - **Context rule.** Above 200k: checkpoint at the next card end when 2 or more cards are left; else finish
-  the phase and run the full handoff. At 280k: checkpoint at the first moment no agent or background command
-  runs. Then ask the owner for `/clear`. Each turn re-reads the whole conversation, so a long session costs
-  more with every turn. The context_size hook prints the exact command at 200k and at 280k ("Checkpoint" above).
+  the phase and run the full handoff. At the stop line (280k on a 1M window): finish the current card, then
+  checkpoint at the first moment no agent or background command runs. On a smaller context window both lines
+  are lower (60% and 75% of the window). A subagent gets no line. Then ask the owner for `/clear`. Each turn
+  re-reads the whole conversation, so a long session costs more with every turn. The context_size hook prints
+  the exact command at warn and at the stop line ("Checkpoint" above).
 - **Model for the next session.** Take the model and effort from the session table:
   `python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_routing.py" session --role <role>` prints `<model> <effort>`.
   The role is `orchestrator` to run an approved plan and `plan-writer` to write a plan or design.

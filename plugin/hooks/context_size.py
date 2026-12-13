@@ -1,13 +1,22 @@
-"""UserPromptSubmit + PostToolUse — advise the session when context crosses 200k or 280k tokens.
+"""UserPromptSubmit + PostToolUse — advise the session when context crosses its warn or stop line.
 
 Reads the latest main-thread usage from the session transcript (via scripts/caddis_ctx_report.py)
-and emits a [caddis] advisory when the context level rises to warn (>= 200,000) or force (>= 280,000),
-and on every UserPromptSubmit while at force. The text names one exact command: the checkpoint
+and emits a [caddis] advisory when the context level rises to warn or force, and on every
+UserPromptSubmit while at force. Lines follow the model's context window:
+  warn = min(200,000, window * 60 // 100), force = min(280,000, window * 75 // 100).
+The window comes from (1) payload `context_window.context_window_size`, then (2) the status line's
+`~/.caddis/sessions/<id>.ctxwindow` file (valid range 50,000..10,000,000), else defaults 200,000 /
+280,000 (unchanged on a 1M window; 120,000 / 150,000 on a 200k window). `CADDIS_CTX_WARN` and
+`CADDIS_CTX_FORCE` still win when set. The text names one exact command: the checkpoint
 (`caddis_handoff.py checkpoint --session-id <id>`), or the full handoff when that script is not
 installed. A headless session (CADDIS_HEADLESS truthy) gets no warn text and a BLOCKED force text,
 because headless sessions never checkpoint. An unattended session (~/.caddis/UNATTENDED under 16h old
 or CADDIS_UNATTENDED truthy) is told to checkpoint and keep working, up to CADDIS_UNATTENDED_MAX_FORCE
 (default 6) stop lines per session. Never blocks a tool and always exits 0.
+
+Silent inside a subagent (the payload has agent_id): the transcript_path there gives the main thread's size.
+The hook then prints nothing and does not read or write the session's .ctxlevel file. A missing, empty or
+null agent_id means the main session.
 
 At warn and at force, a session that is not headless first gets one sentence that names the facts command
 (`caddis_facts.py add --session-id <id> --kind <kind> "<text>"`). An auto or idle compaction can come before
@@ -52,6 +61,15 @@ _TRUTHY = {"1", "true", "yes", "on"}
 
 def _headless() -> bool:
     return str(os.environ.get("CADDIS_HEADLESS", "")).strip().lower() in _TRUTHY
+
+
+def _in_subagent(data: dict) -> bool:
+    """True when the hook runs for a call inside a subagent: the payload has a non-empty agent_id.
+
+    A main-session payload has no agent_id key (measured, .caddis/kb/context-hook-subagent-probe.md), so a
+    missing key, None, "" or blanks all mean the main session. Never use agent_type: it is sometimes absent.
+    """
+    return bool(str(data.get("agent_id") or "").strip())
 
 
 def _unattended() -> bool:
@@ -114,7 +132,7 @@ def _message(
         first = f"[caddis] Context is {n:,} tokens (stop line {force:,}). "
         if _headless():
             return (
-                first + "Headless: start no new card. Commit only finished cards. "
+                first + "Headless: finish the current card and commit it. Start no new card. "
                 f"Write BLOCKED context {n} and your state (cards done, commits, next card) "
                 "where your prompt asks for the end status; a runner relay ends with the line "
                 f"STATUS: BLOCKED context {n}. Do not run the checkpoint."
@@ -133,16 +151,16 @@ def _message(
                     "Do not stop and do not ask for /clear."
                 )
             return (
-                first + facts + "Unattended: when no agent or background command runs, run the checkpoint now: "
+                first + facts + "Unattended: finish the current card. At the card end, when no agent or background command runs, run the checkpoint: "
                 f'python "{script}" checkpoint --session-id {session_id}. '
                 "Then keep working on the plan. Auto-compact will shorten the context and bring the relay back. "
                 "Do not stop and do not ask for /clear."
             )
         script = _checkpoint_script()
         if script is None:
-            return first + facts + "Write the handoff (/caddis:handoff), then ask for /clear."
+            return first + facts + "Finish the current card, then write the handoff (/caddis:handoff) and ask for /clear."
         return (
-            first + facts + "Start no new card. When no agent or background command runs, run the checkpoint now: "
+            first + facts + "Finish the current card, then start no new card. At the card end, when no agent or background command runs, run the checkpoint: "
             f'python "{script}" checkpoint --session-id {session_id}. Then ask for /clear.'
         )
     if _headless():
@@ -181,6 +199,50 @@ def _env_int(name: str, default: int) -> int:
     except ValueError:
         print(f"[caddis] {name}={raw!r} is not a whole number; using the default {default}.", file=sys.stderr)
         return default
+
+
+_WINDOW_MIN = 50_000
+_WINDOW_MAX = 10_000_000
+_DEFAULT_WARN = 200_000
+_DEFAULT_FORCE = 280_000
+
+
+def _valid_window(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if _WINDOW_MIN <= value <= _WINDOW_MAX else None
+
+
+def _session_window(session_id: str, data: dict | None = None) -> int | None:
+    """Model context window in tokens, or None when unknown or outside 50,000..10,000,000.
+
+    Reads in order:
+    1. data["context_window"]["context_window_size"] when it is a valid positive int;
+    2. ~/.caddis/sessions/<session_id>.ctxwindow written by the status line;
+    3. None (caller falls back to 200k warn / 280k stop defaults).
+    """
+    if isinstance(data, dict):
+        cw = data.get("context_window")
+        if isinstance(cw, dict):
+            from_payload = _valid_window(cw.get("context_window_size"))
+            if from_payload is not None:
+                return from_payload
+    if not session_id or "/" in session_id or "\\" in session_id or session_id in (".", ".."):
+        return None
+    window_file = os.path.join(os.path.expanduser("~"), ".caddis", "sessions", f"{session_id}.ctxwindow")
+    try:
+        with open(window_file, encoding="utf-8") as fh:
+            raw = fh.read().strip()
+        return _valid_window(int(raw))
+    except (OSError, ValueError):
+        return None
+
+
+def _lines_for_window(window: int | None) -> tuple[int, int]:
+    """(warn, force) defaults for `window`: 200k/280k on 1M+ or unknown, 60%/75% below."""
+    if window is None:
+        return (_DEFAULT_WARN, _DEFAULT_FORCE)
+    return (min(_DEFAULT_WARN, window * 60 // 100), min(_DEFAULT_FORCE, window * 75 // 100))
 
 
 _RESUME_MAX_ROWS = 5
@@ -284,8 +346,9 @@ def _context_message(data: dict) -> str | None:
     if "/" in session_id or "\\" in session_id or session_id in (".", ".."):
         return None
 
-    WARN = _env_int("CADDIS_CTX_WARN", 200000)
-    FORCE = _env_int("CADDIS_CTX_FORCE", 280000)
+    warn_default, force_default = _lines_for_window(_session_window(session_id, data))
+    WARN = _env_int("CADDIS_CTX_WARN", warn_default)
+    FORCE = _env_int("CADDIS_CTX_FORCE", force_default)
 
     n = last_context(transcript_path)
     if n is None:
@@ -362,6 +425,8 @@ def main() -> None:
     try:
         data = json.load(sys.stdin)
         if not isinstance(data, dict):
+            return
+        if _in_subagent(data):
             return
         notice = _resume_notice(data)
         try:

@@ -129,7 +129,7 @@ names the model AND the effort, in this form:
 `**Model:** <model>, effort <low|medium|high> — <one-line reason tied to this phase's difficulty>`.
 Take the default from the session table. It prints `<model> <effort>`:
 ```
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_routing.py" session --role <role>
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_routing.py" session --role <role>
 ```
 (Source checkout: `claude-harness/scripts/caddis_routing.py`.) Pick the role by the phase:
 - `mechanical-phase` — mechanical, fully specified phases that repeat an existing pattern.
@@ -149,7 +149,7 @@ default. If the command fails, write the model and the effort by hand and say wh
 Give every phase a task type and a risk, then ask the router. It reads `routing.toml` (shipped beside
 `caddis_routing.py`; overrides in `~/.caddis/routing.toml`, then `<repo>/.caddis/routing.toml`) and makes no model call:
 ```
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_routing.py" route --task <task> --risk <low|medium|high|critical> [--context-tokens N] --json
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_routing.py" route --task <task> --risk <low|medium|high|critical> [--context-tokens N] --json
 ```
 It prints the agent, model, effort, reviewer, `review_mode`, `escalation_next` and `human_approval`. Write that model
 on the `**Model:**` line and that reviewer on the review line. The table:
@@ -177,11 +177,11 @@ vendor: Carbon author -> `gemini-4-neon-high`, Neon high or xhigh author -> `gem
 `gemini-4-neon-medium` and every Hydrogen model never review. high and critical: always another vendor (agy author ->
 `sonnet`, `opus` at critical; Claude author -> `gemini-4-neon-high`, then `gemini-4-carbon-medium`), plus `sql-expert`
 for `DB: HIGH`. critical also needs the owner's approval. Check a pair with
-`python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_gate.py" review-pair --author-model <m> --reviewer-model <m> --risk <r>
+`python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_gate.py" review-pair --author-model <m> --reviewer-model <m> --risk <r>
 [--allow-same-vendor-cross-model]`.
 
 **Verify the launch.** agy can fall back to another model without a word. After a launch, run
-`python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_routing.py" verify-launch --requested <model> --effective <the model the
+`python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_routing.py" verify-launch --requested <model> --effective <the model the
 run reports>`. Exit 1 means the wrong model ran: stop and relaunch, and never count its result.
 
 **Telemetry.** Add `--task-type <task> --risk <risk>` (and `--escalations N`, `--review-findings N` when known) after
@@ -208,7 +208,7 @@ A tier can be served by an OSS provider instead of Anthropic (cheat sheet:
   - `ui`: `claude`, `codex-astra`
   - `tests`: `codex-sol`, `glm`, `claude`
   - `docs`: `agy`, `glm`, `claude`
-  Use `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_lanes.py" run --plan <plan-path> --phase N
+  Use `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_lanes.py" run --plan <plan-path> --phase N
   --type <type>` as the launch command. The chains are defaults, not limits on Claude: while Claude
   has budget, give any phase the `claude` lane. Override chains and model pins per project in
   `.caddis/config.toml` `[lanes.chains]` and `[lanes.models]`.
@@ -231,7 +231,7 @@ work; a headless one records the deviation in the Tracker. Write the launch comm
 phase — it is executed verbatim.
 
 **Choose each phase's Lane from the routing table.** Run
-`python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_routing.py" show --json`. A phase the orchestrator
+`python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_routing.py" show --json`. A phase the orchestrator
 does itself (verification, measurement, release judgement) uses the `critical` role. A phase whose
 Implementer line says "light" uses `light`. Every other phase uses `coding`. Take the first model
 of that role and write its Lane line as follows:
@@ -240,10 +240,10 @@ of that role and write its Lane line as follows:
 - `sonnet`: `claude — /model sonnet`
 - `claude`: `claude — this session`
 - `codex`: codex — `codex exec --ephemeral --sandbox workspace-write "HEADLESS RUN RULES. Read <plan path> and its Constraints. Implement Phase N only in the current checkout. Do not switch or create branches, commit, push, or edit files outside this phase. Run its exit gate and report the literal result."`
-- `agy`: agy — `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_spend.py" run --caller lane-pN -- agy --model <agy-model-id> --mode accept-edits --dangerously-skip-permissions --add-dir . --print-timeout 40m --output-format json -p "HEADLESS RUN RULES. Read <plan path> and its Constraints. Implement Phase N only in the current checkout. Do not switch or create branches, commit, push, or edit files outside this phase. Run its exit gate and report the literal result."`
+- `agy`: agy — `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_spend.py" run --caller lane-pN -- agy --model <agy-model-id> --mode accept-edits --dangerously-skip-permissions --add-dir . --print-timeout 40m --output-format json -p "HEADLESS RUN RULES. Read <plan path> and its Constraints. Implement Phase N only in the current checkout. Do not switch or create branches, commit, push, or edit files outside this phase. Run its exit gate and report the literal result."`
 
 Replace `<plan path>` and `N` (also in `lane-pN`) with this plan's path and phase number. Replace
-`<agy-model-id>` with the id that `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_routing.py" agy-model --effort <the effort
+`<agy-model-id>` with the id that `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_routing.py" agy-model --effort <the effort
 on this phase's Model line>` prints (it reads `AGY_MODEL_BY_EFFORT`; no effort gives `gemini-4-carbon-high`). Never type
 a model id from memory: it rots. Keep `--model <id>` BEFORE `-p` (agy reads `--model` only before `--print`). Without it
 agy runs its own default model, not the routed one (a downstream run, 2026-11-18: 7 of 7 lane runs had no `--model`, ran the
@@ -409,9 +409,10 @@ to the phase or task that owns the code. Write "none found" only after you check
 **Session rules for the orchestrator** (measured 24-25 Oct 2026: long Opus sessions re-read 400-600k tokens
 on every turn). Keep the context small: subagent replies under about 200 words, full reports in files,
 never paste or tail large outputs. Context rule: Above 200k: checkpoint at the next card end when 2 or more
-cards are left; else finish the phase and run the full handoff. At 280k: checkpoint at the first moment no
-agent or background command runs. (The checkpoint is the "Checkpoint" section of `/caddis:handoff`; the
-context_size hook prints its exact command.) At each phase end that ends a sitting, write the full handoff. Run the phase review as
+cards are left; else finish the phase and run the full handoff. At the stop line (280k on a 1M window):
+finish the current card, then checkpoint at the first moment no agent or background command runs. On a
+smaller context window both lines are lower (60% and 75% of the window). A subagent gets no line. (The
+checkpoint is the "Checkpoint" section of `/caddis:handoff`; the context_size hook prints its exact command.) At each phase end that ends a sitting, write the full handoff. Run the phase review as
 `/caddis:cross-review --range <base>..HEAD`. Send a task marked mechanical (literal tests, moves, deletes,
 renames) to agy through `caddis_spend.py run`. Run one `ci-watch` per PR head; on a queued-run timeout watch
 that run once with `--run <id>`; write no "still waiting" turns.
@@ -474,6 +475,7 @@ Three rules: one attempt, one review.
    Tier 0: gates only. Tier 1-small: your self-check only. Tier 1: one review by another vendor; stop at
    the first CLEAN. Tier 2: one review by another vendor (two only when the owner asks). Fix blocking findings only;
    park the rest. Re-review only the fix diff, and only when the fix changed logic. After 3 rounds, ask the owner.
+   Each round uses a fresh reviewer: a new agent or a new `/caddis:cross-review` run. Never continue an earlier round's reviewer (no SendMessage).
 
 - **agy runs:** at most 2 agy runs at once, staggered (start the second a few minutes after the first); more
   runs raise the chance of a stall and a timeout. A phase with 3 or more TDD tasks needs `--print-timeout 40m` on its
@@ -505,7 +507,7 @@ Three rules: one attempt, one review.
      do not build on it.
   5. **The checkpoint after the 200k warning** — at a card end, when 2 or more cards are left in the
      phase (`/caddis:handoff`, "Checkpoint"). Interactive sessions only: a headless session never
-     checkpoints; at 280k it ends `BLOCKED context <n>`.
+     checkpoints; at the stop line it ends `BLOCKED context <n>`.
 - **A lane change is NOT a halt.** `/caddis:implement` spawns the assigned lane itself and verifies
   the result. It used to need a human only because the routing was inert.
 - **At every halt, leave both:** the executor PERFORMS the handoff (writes `relay.md`, updates the

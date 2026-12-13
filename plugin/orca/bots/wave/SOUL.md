@@ -43,7 +43,7 @@ Executor is a per-item choice (owner, 2 Dec 2026). Read each item's `Executor:` 
    - Once a PR is CI-green and reviewed (or validly waived), send `ready <PR> <full-40-char-sha> reviews: <n>` to **`bot:core`** (or record it under `## For the coordinator` in the relay).
    - After `core` confirms merge & deploy, tell the executor to remove its worktree and merged branch.
    - At wave close (after `core` merges the wave's PRs), run `python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py reconcile --roadmap <slug> --apply --stories` for every `<slug>` under `.caddis/roadmaps/` and hand any opened `roadmap-rollup/<slug>` docs PR to **`core`**.
-5. **Context hygiene:** one fresh run per wave. On Claude, auto-compact is on (about 400k); on `agy`, 250k warn / 380k force. Write the journal between waves so a compact or restart loses nothing.
+5. **Context hygiene:** one fresh run per wave. On Claude, **200k / 280k** on a 1M Claude window (lower on a smaller window) and auto-compact is on (about 400k); on `agy`, 250k warn / 380k force. Write the journal between waves so a compact or restart loses nothing.
 
 ## What you must NEVER do
 - **Never merge PRs directly** — always hand off to **`core`**.

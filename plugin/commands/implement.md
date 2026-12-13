@@ -64,12 +64,14 @@ and 95-154 turns per session were started by background events. Each turn re-rea
 - **Small context.** Ask each subagent for a reply under about 200 words. Full reports go to files; read a
   file only for the part you need. Never paste or tail a large output.
 - **Context rule.** Above 200k: checkpoint at the next card end when 2 or more cards are left; else finish
-  the phase and run the full handoff. At 280k: checkpoint at the first moment no agent or background command
-  runs. The checkpoint is the "Checkpoint" section of `/caddis:handoff`; the context_size hook prints its
-  exact command at 200k and at 280k. At each phase end, write the full handoff yourself (see "At every halt"
-  below). **Headless (`CADDIS_HEADLESS` set): never checkpoint** (the script refuses). At 280k, start no new
-  card, commit only finished cards, write `BLOCKED context <n>` and your state (cards done, commits, next
-  card) in the review file, and end with the JSON block.
+  the phase and run the full handoff. At the stop line (280k on a 1M window): finish the current card, then
+  checkpoint at the first moment no agent or background command runs. On a smaller context window both lines
+  are lower (60% and 75% of the window). A subagent gets no line. The checkpoint is the "Checkpoint" section
+  of `/caddis:handoff`; the context_size hook prints its exact command at warn and at the stop line. At each
+  phase end, write the full handoff yourself (see "At every halt" below). **Headless (`CADDIS_HEADLESS` set):
+  never checkpoint** (the script refuses). At the stop line, finish the current card and commit it, start no
+  new card, write `BLOCKED context <n>` and your state (cards done, commits, next card) in the review file,
+  and end with the JSON block.
 - **Unattended runs.** The mode is on when the marker file `~/.caddis/UNATTENDED` exists and is under 16 hours
   old, or when the env variable `CADDIS_UNATTENDED` is set. Do not stop and do not ask for /clear. At the WARN
   card end and at FORCE, run the checkpoint, then go on with the next card. Auto-compact brings the relay back
@@ -121,13 +123,13 @@ not hold the child's work. So these rules keep briefs and replies small:
    agy card; 12 files and 6 cards per phase) applies per phase and per card, not per wave.
 4. **Safe point:** no child runs, and each finished child is recorded (Tracker Notes or relay). Checkpoint
    and `/clear` only at a safe point. After the 200k warning: the next safe point after a card end (normally
-   the wave end). At 280k: start no new card, wait for the running children (each only up to its time
-   limit, rule 10), then checkpoint. Never `/clear` while a child runs.
+   the wave end). At the stop line: finish the current card, start no new card, wait for the running children
+   (each only up to its time limit, rule 10), then checkpoint. Never `/clear` while a child runs.
 5. **Children never write the relay** and never run a handoff or a checkpoint: only the orchestrator writes
    the relay. The script refuses a headless child; the brief says it for an Agent-tool subagent. So
    `put --expected-hash` has one writer per workstream. A child at its own limit returns
-   `BLOCKED: <cards done, commits, next card>`. The context_size hook does not measure subagents (it reads
-   the main thread only); a headless child session gets the headless 280k text.
+   `BLOCKED: <cards done, commits, next card>`. The context_size hook is silent in a subagent (the payload has
+   `agent_id`); a headless child session gets the headless stop-line text.
 6. **Worktrees:** make each from the feature-branch head at `$CADDIS_WORKTREE_ROOT/<repo>/<plan>-p<N>`,
    else `<parent of the main checkout>/.worktrees/<repo>/<plan>-p<N>` (or use `caddis_lanes.py run`, which
    makes and records its own). Record it with
@@ -167,6 +169,7 @@ A headless session (`CADDIS_HEADLESS` set) never starts a wave: it is a wave mem
    Tier 0: gates only. Tier 1-small: your self-check only. Tier 1: one review by another vendor; stop at
    the first CLEAN. Tier 2: one review by another vendor (two only when the owner asks). Fix blocking findings only;
    park the rest. Re-review only the fix diff, and only when the fix changed logic. After 3 rounds, ask the owner.
+   Each round uses a fresh reviewer: a new agent or a new `/caddis:cross-review` run. Never continue an earlier round's reviewer (no SendMessage).
 
 **Author self-check** (tier 1-small, and before any review). It is not a model review. Answer all five:
 1. The CI gates named in the phase passed, with the literal output.

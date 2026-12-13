@@ -37,7 +37,7 @@ Measured 24-25 Oct 2026: each background wake-up re-reads the whole conversation
   `/caddis:coordinate start`.
 - Post a peer message only when the queue or a PR state changes. Send no acknowledgement of an
   acknowledgement. The watcher already prints a line only on a change, so a quiet cycle wakes nobody.
-- Restart with the full handoff (`/caddis:handoff`, `/clear`, `/caddis:coordinate`) when this conversation passes about 200k tokens, or once a day. The coordinator never runs the checkpoint: `caddis_handoff.py checkpoint` refuses the coordinator's relay. The context_size hook prints a [caddis] warning at 200k and a stop line at 280k.
+- Restart with the full handoff (`/caddis:handoff`, `/clear`, `/caddis:coordinate`) when this conversation passes about 200k tokens, or once a day. The coordinator never runs the checkpoint: `caddis_handoff.py checkpoint` refuses the coordinator's relay. The context_size hook prints a [caddis] warning at 200k and a stop line at 280k (on a 1M window; both are lower on a smaller window).
 
 ## How to call the script
 

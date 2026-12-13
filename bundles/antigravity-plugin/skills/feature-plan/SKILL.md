@@ -409,9 +409,10 @@ to the phase or task that owns the code. Write "none found" only after you check
 **Session rules for the orchestrator** (measured 24-25 Oct 2026: long Opus sessions re-read 400-600k tokens
 on every turn). Keep the context small: subagent replies under about 200 words, full reports in files,
 never paste or tail large outputs. Context rule: Above 200k: checkpoint at the next card end when 2 or more
-cards are left; else finish the phase and run the full handoff. At 280k: checkpoint at the first moment no
-agent or background command runs. (The checkpoint is the "Checkpoint" section of `/caddis:handoff`; the
-context_size hook prints its exact command.) At each phase end that ends a sitting, write the full handoff. Run the phase review as
+cards are left; else finish the phase and run the full handoff. At the stop line (280k on a 1M window):
+finish the current card, then checkpoint at the first moment no agent or background command runs. On a
+smaller context window both lines are lower (60% and 75% of the window). A subagent gets no line. (The
+checkpoint is the "Checkpoint" section of `/caddis:handoff`; the context_size hook prints its exact command.) At each phase end that ends a sitting, write the full handoff. Run the phase review as
 `/caddis:cross-review --range <base>..HEAD`. Send a task marked mechanical (literal tests, moves, deletes,
 renames) to agy through `caddis_spend.py run`. Run one `ci-watch` per PR head; on a queued-run timeout watch
 that run once with `--run <id>`; write no "still waiting" turns.
@@ -474,6 +475,7 @@ Three rules: one attempt, one review.
    Tier 0: gates only. Tier 1-small: your self-check only. Tier 1: one review by another vendor; stop at
    the first CLEAN. Tier 2: one review by another vendor (two only when the owner asks). Fix blocking findings only;
    park the rest. Re-review only the fix diff, and only when the fix changed logic. After 3 rounds, ask the owner.
+   Each round uses a fresh reviewer: a new agent or a new `/caddis:cross-review` run. Never continue an earlier round's reviewer (no SendMessage).
 
 - **agy runs:** at most 2 agy runs at once, staggered (start the second a few minutes after the first); more
   runs raise the chance of a stall and a timeout. A phase with 3 or more TDD tasks needs `--print-timeout 40m` on its
@@ -505,7 +507,7 @@ Three rules: one attempt, one review.
      do not build on it.
   5. **The checkpoint after the 200k warning** — at a card end, when 2 or more cards are left in the
      phase (`/caddis:handoff`, "Checkpoint"). Interactive sessions only: a headless session never
-     checkpoints; at 280k it ends `BLOCKED context <n>`.
+     checkpoints; at the stop line it ends `BLOCKED context <n>`.
 - **A lane change is NOT a halt.** `/caddis:implement` spawns the assigned lane itself and verifies
   the result. It used to need a human only because the routing was inert.
 - **At every halt, leave both:** the executor PERFORMS the handoff (writes `relay.md`, updates the

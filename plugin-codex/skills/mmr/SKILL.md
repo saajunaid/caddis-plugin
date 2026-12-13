@@ -23,10 +23,11 @@ The exit codes follow `caddis_exit.py`: 0 clean, 1 blocked, 2 advisory, 3 could 
 ## Three rules: one attempt, one review
 1. **Think before you send.** Before a task goes to any coder, write its edge cases and check the facts it depends on (one query or one file read).
 2. **Run it before review.** The coder runs only the tests of the files it touched, in the foreground, each command under 10 minutes (split into parts if needed). Name the exact commands in the task. Never start the full suite in the background and never wait on a monitor for it: CI runs the full suite on every PR. Then run the change once on real data.
-3. **Review by tier.** Run `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_gate.py" review-tier --range <base>...HEAD` (add `--plan <plan> --phase <N>` inside a plan; no `TIER:` line means tier 2).
+3. **Review by tier.** Run `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_gate.py" review-tier --range <base>...HEAD` (add `--plan <plan> --phase <N>` inside a plan; no `TIER:` line means tier 2).
    Tier 0: gates only. Tier 1-small: your self-check only. Tier 1: one review by another vendor; stop at
    the first CLEAN. Tier 2: one review by another vendor (two only when the owner asks). Fix blocking findings only;
    park the rest. Re-review only the fix diff, and only when the fix changed logic. After 3 rounds, ask the owner.
+   Each round uses a fresh reviewer: a new agent or a new `/caddis:cross-review` run. Never continue an earlier round's reviewer (no SendMessage).
 
 `/mmr` is for handing a task to another model, not for normal reviews. For a normal review, use
 `/cross-review`.
@@ -46,9 +47,9 @@ You can trigger MMR naturally without typing the full slash command:
 
 ### 1. Run an Ad-Hoc Task
 ```bash
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_adhoc.py" run "<task description>" [--type backend|tests|docs|ui|hard]
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_adhoc.py" run "<task description>" [--type backend|tests|docs|ui|hard]
 # Shorthand:
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_adhoc.py" "<task description>"
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_adhoc.py" "<task description>"
 ```
 - **Sandbox Isolation:** Creates an ephemeral 1-phase plan at `.caddis/orchestrator/adhoc/<slug>.md`.
 - **Pre-flight Checks:** Verifies dirty tree and API keys. Warns if local edits exist.
@@ -64,7 +65,7 @@ python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_
 
 ### 2. Keep the Result
 ```bash
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_adhoc.py" keep
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_adhoc.py" keep
 ```
 - Keeps the output branch `lane/adhoc-<slug>`.
 - **Main Branch Protection:** If you are on `main` or `master`, direct merge is disabled to protect trunk. Recommends running `/ship-pr`.
@@ -72,7 +73,7 @@ python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_
 
 ### 3. Drop the Result
 ```bash
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_adhoc.py" drop
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_adhoc.py" drop
 ```
 - Removes a kept worktree, prunes its registration, and deletes the task branch.
 - Deletes the ephemeral plan file and run logs.
@@ -80,7 +81,7 @@ python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_
 
 ### 4. Check Status
 ```bash
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_adhoc.py" status
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_adhoc.py" status
 ```
 - Displays API key readiness for all lanes (`Anthropic`, `DeepSeek`, `GLM`, `OpenAI`).
 - Shows the latest task status, model used, and gates/review verdicts.
@@ -88,9 +89,9 @@ python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_
 
 ### 5. Review Diff Only
 ```bash
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_adhoc.py" review [--range <range>]
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_adhoc.py" review [--range <range>]
 # Shorthand (no args):
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_adhoc.py"
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_adhoc.py"
 ```
 - Fast cross-model review of working tree or git range (e.g., `origin/main..HEAD`). A range can also be passed directly as the first argument.
 
@@ -99,8 +100,8 @@ python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_
 ## Tool Resolution
 Resolve `caddis_adhoc.py` deterministically:
 ```bash
-if [ -f "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_adhoc.py" ]; then
-  TOOL="${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.230/scripts/caddis_adhoc.py"
+if [ -f "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_adhoc.py" ]; then
+  TOOL="${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_adhoc.py"
 elif [ -f "scripts/caddis_adhoc.py" ]; then
   TOOL="scripts/caddis_adhoc.py"
 else

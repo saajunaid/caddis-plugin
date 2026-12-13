@@ -400,6 +400,53 @@ def _write_if_changed(target: str, payload: dict) -> None:
         raise
 
 
+_WINDOW_MIN = 50_000
+_WINDOW_MAX = 10_000_000
+
+
+def record_window(session_id: str, window: int) -> None:
+    """Cache the model's context window for hooks that run without a window field.
+
+    Writes `<home>/.caddis/sessions/<safe_id>.ctxwindow` as decimal digits with no newline,
+    only when the value changed. Accepts 50,000..10,000,000 only; skips empty or path-unsafe
+    session ids. Fail-open and silent.
+    """
+    try:
+        if isinstance(window, bool) or not isinstance(window, int):
+            return
+        if not (_WINDOW_MIN <= window <= _WINDOW_MAX):
+            return
+        raw_sid = str(session_id or "").strip()
+        if not raw_sid or "/" in raw_sid or "\\" in raw_sid or raw_sid in (".", ".."):
+            return
+        sid = _safe_session_id(raw_sid)
+        if not sid:
+            return
+        sessions_dir = os.path.join(os.path.expanduser("~"), ".caddis", "sessions")
+        target = os.path.join(sessions_dir, sid + ".ctxwindow")
+        text = str(window)
+        try:
+            with open(target, encoding="utf-8") as fh:
+                if fh.read().strip() == text:
+                    return
+        except OSError:
+            pass
+        os.makedirs(sessions_dir, exist_ok=True)
+        tmp = f"{target}.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.replace(tmp, target)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except Exception:
+        pass
+
+
 def relay_present(cwd: str) -> bool:
     """A parked resume pointer exists for this repo. `.caddis/relay.md` is canonical;
     a bare `relay.md` at the root is the pre-rename legacy location."""
@@ -537,6 +584,7 @@ def render_claude(data: dict, cfg: dict) -> str:
         max_tokens = as_int(cw.get("context_window_size"))
         pct = float(as_int(cw.get("used_percentage")))
         record_context(cwd, pct, str(dig(data, "session_id") or ""))  # feeds /caddis:spawn-session's 95% gate; see record_context
+        record_window(str(dig(data, "session_id") or ""), max_tokens)
         parts.append(context_segment(c, cfg, used, max_tokens, pct))
         loud = cached_segment(c, cfg, cached)
         if loud:
