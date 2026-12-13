@@ -163,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         path = add(root, args.session_id, args.kind, " ".join(args.text))
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         print(f"FACTS: refused: {exc}", file=sys.stderr)
         return 2
     print(f"FACTS: added [{args.kind}] to {path}")

@@ -103,7 +103,8 @@ instead of overwriting), then show the index again. Only with no relays and no o
    ... |`). Skip a row whose Status is `completed`, `done` or `deleted`. Make one `TaskCreate` per other row with the
    Subject cell, unchanged, as its subject, then a `TaskUpdate` to `in_progress` for each row with Status
    `in_progress`. No file means 0 tasks. If this session
-   already holds tasks (`TaskList`), do not create a row whose subject is already there. Count them.
+   already holds tasks (`TaskList`), do not create a row whose subject is already there. Count them. Then run
+   `python "<home>/.caddis/bin/caddis_run.py" caddis_handoff.py verify-resume --name <name>`.
 4. Restate where you were and resume the workstream; name the number of tasks you loaded.
 
 ## Rules

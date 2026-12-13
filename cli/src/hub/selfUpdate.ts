@@ -119,12 +119,19 @@ export function createUpdater(deps: UpdateDeps): Updater {
       return;
     }
     const latest = await deps.fetchLatest();
+    if (stopped) return;
     if (latest === null || compareVersions(latest, deps.currentVersion) !== 1) return;
     if (!deps.autoUpdate()) {
       once(`off:${latest}`, `caddis hub: version ${latest} is available (running ${deps.currentVersion}); auto_update is off`);
       return;
     }
-    if (!(await isGlobal())) {
+    const global = await isGlobal();
+    if (stopped) return;
+    if (!global) {
+      if (globalRoot === null) {
+        once(`noroot:${latest}`, 'caddis hub: could not read the global npm folder; will try again');
+        return;
+      }
       once(
         `local:${latest}`,
         `caddis hub: update available ${deps.currentVersion} -> ${latest}; this hub does not run from the global npm install, so it does not install it`,
@@ -142,6 +149,7 @@ export function createUpdater(deps: UpdateDeps): Updater {
     } finally {
       installing = false;
     }
+    if (stopped) return;
     if (!result.ok) {
       deps.log(`caddis hub: install of ${latest} failed (${result.detail}); keeping ${deps.currentVersion}, next try in 1 h`);
       return;

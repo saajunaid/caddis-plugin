@@ -5,12 +5,14 @@ and parking-lot items in this session's own-files list, one per line, for `caddi
 `carry --to <worktree> <path>...` (Step 4 on the default branch) copies those files, with their uncommitted edits,
 into the docs-PR worktree; it never changes this checkout. `release --branch <docs-pr branch> <path>...` then restores
 each one here, only when the pushed branch holds its moved copy, so no edit is lost and no move stays staged here.
+`verify-resume --name <ws> [--session-id <id>] [--root <dir>]` checks that a resumed session loaded every open row of
+`.caddis/relay/<ws>.tasks.md` into its task store (`RESUME CHECK: ...`, exit 1 on a miss).
 
 PREPARE (`checkpoint --session-id <id> [--name <ws>] [--plan <path> --phase <id>]`) reads the relay hash
 BEFORE the model composes the new relay, and prints the exact FINISH command. FINISH (`--relay-file` given)
 checks `--kt` and `caddis_fleet.py capture-check` on the draft first, writes the relay with
 `put --require-status --expected-hash`, so a peer's change made in between is never overwritten, prints
-`capture: <summary>`, runs the cheap checklist rows, and prints the resume block as its last output.
+`capture: <summary>`, runs the cheap checklist rows, prints the resume block, and ends with the saved/open task count line.
 
 Every repo path (relay, session state, plan, sub-tool `--root`) is under the git top level of the cwd, resolved once
 (`git rev-parse --show-toplevel`; outside a git repo, the cwd), so a checkpoint run from a subfolder writes the relay
@@ -40,13 +42,31 @@ import subprocess
 import sys
 import tempfile
 
+try:
+    import caddis_run  # stable_command: text a later session reads never names a versioned plugin path
+except ModuleNotFoundError as exc:
+    if exc.name != "caddis_run":
+        raise
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import caddis_run
+
 BUDGET = 4000
 HEADLESS_VALUES = {"1", "true", "yes", "on"}
 ROWS = ("knowledge-transfer", "plan-tracker", "relay", "tasks-file", "kb-index", "violations-report",
         "usage-record", "tidy-apply", "state-prune", "prune-list", "handover-check", "own-cleanup")
 CHECKPOINT_TIER_ROWS = ("violations-report", "tidy-apply", "state-prune", "prune-list", "own-cleanup")
 SHARED_SKIP = "skipped: shared checkout (card state is in the relay)"
+SESSION_ENV_VARS = ("CADDIS_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
 _HERE = Path(__file__).resolve().parent
+
+
+def _session_id_from_env() -> str:
+    """First non-blank value of `CADDIS_SESSION_ID`, `CLAUDE_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, or ""."""
+    for name in SESSION_ENV_VARS:
+        value = os.environ.get(name, "").strip()
+        if value:
+            return value
+    return ""
 
 
 def _sibling(name: str) -> Path | None:
@@ -182,7 +202,36 @@ CAPTURE_HELP = ("the relay's `## Learnings captured` section holds ONE capture l
                 "Every `- ` line in that section must be a routed line")
 
 
-def _tasks_file(root: Path, session_id: str, name: str, warned: list | None = None) -> tuple[str, str]:
+def _parse_tasks_count(text: str) -> dict | None:
+    """Parse the last `[TASKS-COUNT] key=value ...` line in `text`, or None when absent or invalid."""
+    line = ""
+    for raw in text.splitlines():
+        if raw.startswith("[TASKS-COUNT] "):
+            line = raw[len("[TASKS-COUNT] "):].strip()
+    if not line:
+        return None
+    kv: dict[str, str] = {}
+    for token in line.split():
+        key, sep, val = token.partition("=")
+        if sep and key:
+            kv[key] = val
+    try:
+        saved = int(kv["saved"])
+        carried = int(kv.get("carried", "0"))
+        raw_open = kv["store_open"]
+        store_open = None if raw_open == "-" else int(raw_open)
+    except (KeyError, ValueError):
+        return None
+    return {
+        "saved": saved,
+        "store_open": store_open,
+        "carried": carried,
+        "source": kv.get("source", ""),
+    }
+
+
+def _tasks_file(root: Path, session_id: str, name: str, warned: list | None = None,
+                counts: dict | None = None) -> tuple[str, str]:
     """Run `session_state.py tasks-file`; return (row status, tasks line text). Its `CHECKPOINT WARNING` lines
     (open rows kept because this session's task list lacks them, an empty task store) are printed here, so the
     checkpoint never hides a shrinking task list."""
@@ -210,11 +259,17 @@ def _tasks_file(root: Path, session_id: str, name: str, warned: list | None = No
             print(line)
         if warned is not None:
             warned.extend(warnings)
+        if counts is not None and not skipped:
+            parsed = _parse_tasks_count(res.stdout or "")
+            if parsed is not None:
+                counts.update(parsed)
         if warnings and status == "done":
             status = "done (open rows carried or task store empty: see CHECKPOINT WARNING)"
     rel = f".caddis/relay/{name}.tasks.md"  # printed repo-relative, checked under the root
     if (root / rel).is_file():
-        return status, f"{rel} (put this line in the resume prompt: Load every row of {rel} with TaskCreate.)"
+        cmd = f'{caddis_run.stable_command("caddis_handoff.py")} verify-resume --name {name}'
+        sentence = f"Load every open row of {rel} with TaskCreate (subject unchanged), then run: {cmd}"
+        return status, f"{rel} (put this line in the resume prompt: {sentence})"
     return status, "none"
 
 
@@ -411,15 +466,18 @@ def _kb_index_row(root: Path, shared: str) -> str:
     return "done"
 
 
-def _task_summary(warnings: list[str]) -> None:
-    """One line at the very end when the tasks export carried rows or found the store empty."""
-    if not warnings:
-        return
-    carried = sum(1 for ln in warnings if ln.startswith("CHECKPOINT WARNING:   #"))
-    if carried:
-        print(f"CHECKPOINT WARNING: {carried} task row(s) carried, not in the task store - check before /clear")
-    else:
-        print("CHECKPOINT WARNING: the task store is empty or has gaps - check the tasks file before /clear")
+def _tasks_count_line(counts: dict | None) -> str:
+    """The final checkpoint line showing saved vs store-open task counts."""
+    if not counts or "saved" not in counts:
+        return "tasks: unknown (session_state.py printed no count)"
+    saved = counts["saved"]
+    store_open = counts.get("store_open")
+    carried = counts.get("carried", 0)
+    if store_open is None:
+        return f"tasks: {saved} saved (no task store on this harness)"
+    if saved != store_open or carried:
+        return f"CHECKPOINT WARNING: tasks: {saved}/{store_open} ({carried} carried) - check before /clear"
+    return f"tasks: {saved}/{store_open}"
 
 
 def _after_put(args: argparse.Namespace, name: str, rows: dict[str, str], state: dict, shared: str) -> int:
@@ -430,7 +488,8 @@ def _after_put(args: argparse.Namespace, name: str, rows: dict[str, str], state:
         rows["relay"] = "done (render-index failed: " + _output(index)[:160] + ")"
 
     task_warnings: list[str] = []
-    rows["tasks-file"], _tasks = _tasks_file(root, args.session_id, name, task_warnings)
+    task_counts: dict = {}
+    rows["tasks-file"], _tasks = _tasks_file(root, args.session_id, name, task_warnings, task_counts)
 
     gate = _run(root, "caddis_gate.py", "handover-check", "--doc", str(root / ".caddis" / "relay" / f"{name}.md"),
                 "--repo-root", str(root), "--max-chars", str(BUDGET))
@@ -461,7 +520,7 @@ def _after_put(args: argparse.Namespace, name: str, rows: dict[str, str], state:
         print("plan file modified, not committed")
     _checklist(rows)
     failed = _resume_block(root, name, args.session_id, state, getattr(args, "new_name", False))
-    _task_summary(task_warnings)  # last, so the long output above cannot hide it
+    print(_tasks_count_line(task_counts))  # last, so the long output above cannot hide it
     if failed is not None:
         _late_error(failed)
         return 1
@@ -677,6 +736,27 @@ def release(root: Path, branch: str, paths: list[str]) -> int:
     return 1 if kept else 0
 
 
+def verify_resume(root: Path, name: str, session_id: str | None = None) -> int:
+    """Check that this session loaded every open row of `<name>.tasks.md` via `session_state.py resume-check`."""
+    if _sibling("session_state.py") is None:
+        print("RESUME CHECK: skipped: session_state.py not installed")
+        return 0
+    sid = (session_id or "").strip() or _session_id_from_env()
+    if not sid:
+        print("RESUME CHECK: skipped: no session id (pass --session-id)")
+        return 0
+    root = Path(root).resolve()
+    res = _run(root, "session_state.py", "resume-check", "--session-id", sid, "--relay", name, "--root", str(root))
+    if res is None:
+        print("RESUME CHECK: skipped: session_state.py not installed")
+        return 0
+    if res.stdout:
+        sys.stdout.write(res.stdout)
+    if res.stderr:
+        sys.stderr.write(res.stderr)
+    return res.returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -712,6 +792,10 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--branch", required=True, help="the docs-PR branch that caddis_docs_pr.py finish pushed")
     r.add_argument("--root", type=Path, help="this checkout (default: the git top level of the cwd)")
     r.add_argument("paths", nargs="+", help="the paths given to carry")
+    v = sub.add_parser("verify-resume", help="check that this session loaded every open row of <name>.tasks.md")
+    v.add_argument("--name", required=True, help="the workstream relay name")
+    v.add_argument("--session-id", help="default: CADDIS_SESSION_ID, CLAUDE_SESSION_ID or CLAUDE_CODE_SESSION_ID")
+    v.add_argument("--root", type=Path, help="this checkout (default: the git top level of the cwd)")
     args = parser.parse_args(argv)
     if args.cmd == "tidy-targets":
         return tidy_targets(args.root or _repo_root(), args.own_files, movable=args.movable)
@@ -719,6 +803,8 @@ def main(argv: list[str] | None = None) -> int:
         return carry(args.root or _repo_root(), args.to, args.paths)
     if args.cmd == "release":
         return release(args.root or _repo_root(), args.branch, args.paths)
+    if args.cmd == "verify-resume":
+        return verify_resume(args.root or _repo_root(), args.name, args.session_id)
     try:
         args.root = _repo_root()  # once: every path and every sibling call uses it
         return finish(args) if args.relay_file else prepare(args)

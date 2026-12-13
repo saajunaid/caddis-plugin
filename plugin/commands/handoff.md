@@ -149,8 +149,8 @@ Rows 6, 8, 9, 10 and 12 print `skipped: checkpoint tier`. Row 5, `kb-index`, pri
 `check_doc_coverage.py --reindex` when `git status` shows a changed `.caddis/kb/` file. Else it prints
 `skipped: no KB note changed`. In a shared checkout it prints
 `skipped: shared checkout (reindex in the docs-PR worktree)`. After `relay written:` finish prints
-`capture: <summary>`. Then it prints the RESUME block (Step 9) as its last output. Print that block as it is, with both labelled copy blocks and their labels unchanged and nothing
-after it, then ask the owner for `/clear`. Add `--new-name` to the finish only when the owner asks for a new
+`capture: <summary>`. Then it prints the RESUME block (Step 9), followed by one last line:
+`tasks: <saved>/<open in store>` (or `CHECKPOINT WARNING: tasks: <saved>/<open in store> (<k> carried) - check before /clear` on a mismatch, or `tasks: <saved> saved (no task store on this harness)` when there is no store). Print the RESUME block as it is, with both labelled copy blocks and their labels unchanged, and that `tasks:` line, then ask the owner for `/clear`. Add `--new-name` to the finish only when the owner asks for a new
 session name.
 
 **When finish fails** (exit 1):
@@ -362,9 +362,9 @@ capture: <n> routed | none -> <reason of 3 or more words>
 ## Resume prompt
 \`\`\`
 Read .caddis/relay/<name>.md, then the plan it points to. Continue from <phase/step>. Next action: <exact>.
-Load every row of .caddis/relay/<name>.tasks.md with TaskCreate.
+Load every open row of .caddis/relay/<name>.tasks.md with TaskCreate (subject unchanged), then run: python "<home>/.caddis/bin/caddis_run.py" caddis_handoff.py verify-resume --name <name>
 \`\`\`
-(Keep the `Load every row` sentence only when Step 3c wrote `.caddis/relay/<name>.tasks.md`.)
+(Keep the `Load every open row` sentence only when Step 3c wrote `.caddis/relay/<name>.tasks.md`.)
 (A script command in the prompt is written `python "<home>/.caddis/bin/caddis_run.py" <script> ...`, never the expanded plugin path: see Rules.)
 
 STATUS: <CONTINUE | OWNER-GATE <P>-OG<n> | BLOCKED <owner> | FAILED <reason>>
@@ -385,51 +385,66 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/session_state.py" tasks-file --session-id 
 It reads Claude Code's task store, `<config>/tasks/<session-id>/*.json` (`<config>` is `CLAUDE_CONFIG_DIR`,
 else `~/.claude`), which holds every task of the session however long or resumed. It keeps every task that is
 not `completed` or `deleted`, ordered by id, and prints `[TASKS] <n> open task(s) -> <path>` or
-`[TASKS] none open` (with no open task it deletes an old `.caddis/relay/<name>.tasks.md`). Only when the
-store is missing does it fall back to the `## Tasks` table of `.caddis/session-state/<session-id>.md`,
-rebuilt from the transcript tail. The tail loses tasks created early in a long session (9 Dec 2026: 9 open
-tasks became 2 rows), so the store always wins. The state file is in the folder the session started in; if
-that is not the work repo, add `--state-root <start folder>` (the tasks file still goes under `--root`). A
-missing state file prints the path it tried.
+`[TASKS] none open` (with no open task it deletes an old `.caddis/relay/<name>.tasks.md`), followed by
+`[TASKS-COUNT] saved=<n> store_open=<m|-> carried=<k> source=<store|list|transcript|items>` for the checkpoint
+tail. Only when the store is missing does it fall back to the `## Tasks` table of
+`.caddis/session-state/<session-id>.md`, rebuilt from the transcript tail. The tail loses tasks created early in
+a long session (9 Dec 2026: 9 open tasks became 2 rows), so the store always wins. The state file is in the
+folder the session started in; if that is not the work repo, add `--state-root <start folder>` (the tasks file
+still goes under `--root`). A missing state file prints the path it tried.
 
 **It never shrinks the open list silently.** An open row of the old tasks file whose subject is not in this
 session's task list (open or closed) is kept, marked `(carried; not in task store)`, and listed in
 `CHECKPOINT WARNING` lines. A row this session closed is dropped. If a carried row is still open, load it with
-TaskCreate; if it is done, delete its row by hand. An empty task store (a compact or fork can start a new
-session id) prints a `CHECKPOINT WARNING` and does not empty the old file. When it wrote a file, the
+`TaskCreate` (subject unchanged). If it is done, close it with a reason:
+```
+python "${CLAUDE_PLUGIN_ROOT}/scripts/session_state.py" tasks-close --relay <name> --row <old #> --reason "<why>"
+```
+When a carried row is `completed` in a recent session's task store, the warning prints a hint line with that
+`tasks-close` command; it never drops the row by itself. An empty task store (a compact or fork can start a new
+session id) prints a `CHECKPOINT WARNING` and does not empty the old file. When a tasks file exists, the
 relay's resume prompt must hold the sentence
-`Load every row of .caddis/relay/<name>.tasks.md with TaskCreate.`: Step 5 blocks a relay whose
-tasks file exists and is not named. If you wrote the relay before running this, rewrite it with
-Step 3, point 5.
+`Load every open row of .caddis/relay/<name>.tasks.md with TaskCreate (subject unchanged), then run: python "<home>/.caddis/bin/caddis_run.py" caddis_handoff.py verify-resume --name <name>`:
+Step 5 blocks a relay whose tasks file exists and is not named. The Stop hook also checks a resumed session's
+task store against the file and prints a miss on the next prompt. If you wrote the relay before running this,
+rewrite it with Step 3, point 5.
 
-**A harness with no session-state file** (agy, Codex) has nothing for `tasks-file` to read. Write the
-session's open items to a JSON file in your scratch folder and pass it with `--items`. Each item is
-`{"subject": "...", "status": "pending|in_progress|blocked|done", "executor": "session|bot:wave|<worker>"}`;
-the executor is chosen per item, and `done` items are dropped:
+**On agy and Codex, keep the `caddis_task_*` list live from the start of the session.** On agy, call the
+`caddis_task_*` MCP tools (`caddis_task_create`, `caddis_task_update`, `caddis_task_list`) and pass
+`workstream: <name>` on every call: with none, rows go to `default.tasks.md`, which no resume prompt names. On
+Codex, call the `scripts/caddis_tasks.py` CLI of the installed plugin (use its plugin script path; whether
+`caddis_run.py` reaches that folder is unverified; source checkout: `scripts/caddis_tasks.py`):
 ```
-python "${CLAUDE_PLUGIN_ROOT}/scripts/session_state.py" tasks-file --relay <name> --root . --items <json file>
+python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_tasks.py" --repo . --workstream <name> create --subject "<text>"
 ```
-It writes the same `.caddis/relay/<name>.tasks.md` table. The executor rides in the Subject as
-`[executor: <who>]`, so every reader of the file (`/caddis:catchup`, `/caddis:fleet-open`) sees it. The
-resume prompt keeps the sentence above word for word (a gate reads it).
-
-**On agy, keep the task list in `caddis_task_*` from the start of the session.** Each `caddis_task_create` and
-`caddis_task_update` writes `.caddis/relay/<name>.tasks.md` at once (a 9-column table), so that file is already
-the list at handoff, and a session that ends without a handoff loses nothing. Pass `workstream: <name>` (the
-relay name, resolved first) to every `caddis_task_*` call: with none the rows go to `default.tasks.md`, which no
-resume prompt names. You need not run `tasks-file` for that relay.
+Each call writes `.caddis/relay/<name>.tasks.md` at once (a 9-column table), so the file is complete at handoff,
+and a session that ends without a handoff loses nothing. `tasks-file` counts the live list as saved
+(`[TASKS] caddis_task_* list <path>: <n> open, kept live; nothing to merge`, `[TASKS-COUNT] ... source=list`).
+Add an open item for another worker with `[executor: bot:wave]` at the start of its subject. (agy's Stop hook
+cannot rebuild the list from its transcript, and Codex has no Stop hook.)
 
 **A Claude Code session that resumed such a list** runs `tasks-file` as usual. It sees the `caddis_task_*` list and
 updates it (`[TASKS] caddis_task_* list <path>: <n> updated, <n> added`): rows match by subject, a new open task is
 added, and a row this session never loaded is kept. If it prints `[TASKS] skipped`, the checklist row says
 `skipped` and the tasks were not saved: say so in the relay.
-Add an extra open item, such as one you hand to `bot:wave`, with `caddis_task_create` and `[executor: bot:wave]`
-at the start of its subject. Use `--items` only on a harness with no `caddis_task_*` tool. (agy's Stop hook cannot
-rebuild the list: its transcript holds tool output as free text, with no tool name and no task step.)
 
-**On resume**, a reader without `TaskCreate` runs `caddis_task_list` (or `caddis_tasks.py --repo . --workstream
-<name> list`) first and creates only the rows that are missing, with `caddis_task_create` (or `caddis_tasks.py
---repo . --workstream <name> create`). A repeat create adds a duplicate.
+**On a resume in agy or Codex**, convert a 3-column tasks file to the live `caddis_task_*` list in place, then
+run `verify-resume`:
+```
+python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_tasks.py" --repo . --workstream <name> adopt
+```
+`adopt` keeps open rows with their old ids, drops closed rows, and is a no-op when the file is already a
+`caddis_task_*` list. Then run `verify-resume --name <name>`. Before creating new tasks, run `caddis_task_list`
+(or `caddis_tasks.py --repo . --workstream <name> list`) so you do not create duplicates.
+
+**Fallback (`--items`) — only when neither `TaskCreate` nor `caddis_task_*` / `caddis_tasks.py` can run.** Write
+the open items to a JSON file in your scratch folder (`{"subject": "...", "status": "pending|in_progress|blocked|done", "executor": "session|bot:wave|<worker>"}`; the executor is chosen per item, and `done` items are dropped):
+```
+python "${CLAUDE_PLUGIN_ROOT}/scripts/session_state.py" tasks-file --relay <name> --root . --items <json file>
+```
+It writes the 3-column `.caddis/relay/<name>.tasks.md` table (`[TASKS-COUNT] ... source=items`). The executor
+rides in the Subject as `[executor: <who>]`, so every reader (`/caddis:catchup`, `/caddis:fleet-open`) sees it.
+Keep the resume sentence above word for word.
 
 ## Step 4 — tidy finished artifacts
 Flip a prompt's or parking-lot item's frontmatter `status:` to `done` (or `superseded` / `dropped`) only if

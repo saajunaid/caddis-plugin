@@ -1085,6 +1085,12 @@ def run_checks(root: Path, checks: list, budget_s: float, jobs: int, *, changed:
                 if uses_py and "No module named" in text:
                     print(f"       fix: install the dev dependencies in the project venv (pip install -e \".[dev]\"), "
                           f"or run caddis_worktree_root.py --bootstrap - {NO_VERIFY}", file=sys.stderr, flush=True)
+                elif "No module named" in text and any("{runner_py}" in a for a in check.argv):
+                    found = re.search(r"No module named '?([A-Za-z0-9_.]+)", text)
+                    module = found.group(1).split(".")[0] if found else "the missing module"
+                    print(f"       fix: the Python that runs this gate ({sys.executable}) has no {module}. "
+                          f"Install it there: \"{sys.executable}\" -m pip install {module} - {NO_VERIFY}",
+                          file=sys.stderr, flush=True)
             running = still
             if not pending and not running:
                 break

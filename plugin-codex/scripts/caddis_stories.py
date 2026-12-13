@@ -443,14 +443,15 @@ def _host(url: str) -> tuple[str, int | None]:
     return (parts.hostname or "").lower(), parts.port
 
 
-def parse_parent(url: str, base_url: str) -> ParentRef:
+def parse_parent(url: str, base_url: str, field_name: str = "confluence_parent") -> ParentRef:
     """The parent page from its URL: `?pageId=<n>`, `/spaces/<KEY>/pages/<n>/...` or `/display/<KEY>/<Title+Words>`.
 
-    Raises ValueError when the URL is not https on the `base_url` host, or no form matches."""
+    Raises ValueError when the URL is not https on the `base_url` host, or no form matches.
+    `field_name` is the key named in the error text."""
     url = url.strip()
     parts = urlsplit(url)
     if parts.scheme != "https" or not parts.hostname or _host(url) != _host(base_url):
-        raise ValueError("confluence_parent is not an https URL on the CONFLUENCE_URL host")
+        raise ValueError(f"{field_name} is not an https URL on the CONFLUENCE_URL host")
     page_id = parse_qs(parts.query).get("pageId", [None])[0]
     if page_id and page_id.isdigit():
         return ParentRef(page_id, None, None)
@@ -460,7 +461,7 @@ def parse_parent(url: str, base_url: str) -> ParentRef:
     m = re.search(r"/display/([^/]+)/([^/]+)/?$", parts.path)
     if m:
         return ParentRef(None, unquote_plus(m.group(1)), unquote_plus(m.group(2)))
-    raise ValueError("confluence_parent has no page id and no /display/<space>/<title> form")
+    raise ValueError(f"{field_name} has no page id and no /display/<space>/<title> form")
 
 
 # ---------------------------------------------------------------- Confluence REST client

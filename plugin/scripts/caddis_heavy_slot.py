@@ -225,3 +225,50 @@ def heavy_slot(
                     acquired_handle.close()
                 except OSError:
                     pass
+
+EXIT_BUSY = 75
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI: `caddis_heavy_slot.py run [--slots N] [--kind K] [--wait-s S] -- <command...>`.
+
+    Runs the command inside a heavy-run slot and returns its exit code. Prints one
+    `caddis_heavy_slot: slot taken` line to stderr first, so a caller can see the slot was used.
+    Exit 75 when every slot stays busy past the wait, 127 when the command is not found, 2 on bad usage.
+    """
+    import argparse
+    import shutil
+    import subprocess
+
+    parser = argparse.ArgumentParser(prog="caddis_heavy_slot.py", description="Run one command inside a heavy-run slot.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    run = sub.add_parser("run", help="run a command in a slot: run [--slots N] [--kind K] -- <command...>")
+    run.add_argument("--slots", type=int, default=None, help="number of slots (default: CADDIS_HEAVY_SLOTS, else 1)")
+    run.add_argument("--kind", default="tests", help="label written into the slot file")
+    run.add_argument("--wait-s", type=float, default=None, help="seconds to wait for a slot (default: CADDIS_HEAVY_WAIT_S, else 1200)")
+    run.add_argument("--root", default=None, help="slot folder (default: caddis-heavy in the temp folder)")
+    run.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args(argv)
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        parser.error("run needs a command after --")
+    exe = shutil.which(command[0]) or command[0]
+    try:
+        with heavy_slot(args.kind, args.wait_s, slots=args.slots, root=args.root):
+            sys.stderr.write(f"caddis_heavy_slot: slot taken ({args.kind})\n")
+            sys.stderr.flush()
+            # no console window flashes on the owner's desktop (test_no_window.py)
+            flags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
+            # explicit stdio: with CREATE_NO_WINDOW a child does not inherit the std handles on its own
+            return subprocess.run([exe, *command[1:]], check=False, stdout=sys.stdout, stderr=sys.stderr,
+                                  creationflags=flags).returncode
+    except HeavySlotBusy as exc:
+        sys.stderr.write(f"caddis_heavy_slot: BUSY {exc.holder or ''}\n")
+        return EXIT_BUSY
+    except FileNotFoundError:
+        sys.stderr.write(f"caddis_heavy_slot: command not found: {command[0]}\n")
+        return 127
+
+
+if __name__ == "__main__":
+    sys.exit(main())

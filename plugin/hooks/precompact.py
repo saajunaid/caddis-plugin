@@ -16,7 +16,7 @@ Three jobs, in this order:
      comes first. The instructions name this session's facts file (scripts/caddis_facts.py), which
      the SessionStart hook (source `compact`) puts back word for word after the compaction.
 
-Headless runs (CADDIS_HEADLESS truthy) do job 3 only: a headless run leaves no state file (session_end.py)
+Headless runs (CADDIS_HEADLESS non-empty) do job 3 only: a headless run leaves no state file (session_end.py)
 and does not change a tracked DOC-MAP. Job 2 runs only when DOC-MAP.md exists; /kb creates it.
 
 Fail-open: nothing here may raise or exit non-zero. A failure goes to the hook error ledger
@@ -37,8 +37,6 @@ REINDEX_DEADLINE_S = 8.0  # hooks.json gives the hook 20 s; state + instructions
 MAX_FOCUS_CHARS = 4000  # the user's /compact focus, cut so the whole output stays under 10,000
 MAX_OUTPUT_CHARS = 9000
 
-_TRUTHY = {"1", "true", "yes", "on"}
-
 
 def _note(feature, exc, root=None):
     """Record that `feature` failed in the hook error ledger. Never raises."""
@@ -51,7 +49,8 @@ def _note(feature, exc, root=None):
 
 
 def _headless() -> bool:
-    return str(os.environ.get("CADDIS_HEADLESS", "")).strip().lower() in _TRUTHY
+    """Same rule as session_end._headless: any non-empty CADDIS_HEADLESS value. `CADDIS_HEADLESS=` is not headless."""
+    return bool(str(os.environ.get("CADDIS_HEADLESS", "")).strip())
 
 
 def _read_input() -> dict:
@@ -103,6 +102,7 @@ def reindex_docmap(root, deadline: float = REINDEX_DEADLINE_S) -> bool:
     if not root or not os.path.isfile(os.path.join(_art_dir(root), "kb", "DOC-MAP.md")):
         return False
     done = threading.Event()
+    failed = []
 
     def _run():
         try:
@@ -112,6 +112,7 @@ def reindex_docmap(root, deadline: float = REINDEX_DEADLINE_S) -> bool:
 
             check_doc_coverage.reindex(Path(root), Path(root).name, write=True, prune=False)
         except Exception as exc:
+            failed.append(exc)
             _note("DOC-MAP reindex", exc, root)
         finally:
             done.set()
@@ -121,7 +122,7 @@ def reindex_docmap(root, deadline: float = REINDEX_DEADLINE_S) -> bool:
     if not done.wait(deadline):
         _note("DOC-MAP reindex", TimeoutError(f"not done after {deadline:g} s"), root)
         return False
-    return True
+    return not failed
 
 
 def facts_file(root, session_id: str):
@@ -190,7 +191,7 @@ def main() -> None:
         reconfig = getattr(sys.stdout, "reconfigure", None)
         if reconfig:
             try:
-                reconfig(encoding="utf-8")
+                reconfig(encoding="utf-8", errors="replace")
             except Exception:
                 pass
         print(text)

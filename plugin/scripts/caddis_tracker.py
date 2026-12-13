@@ -396,7 +396,7 @@ def roadmap_page(
         st = item_status(ms.status, [b.type for b in blockers])
         if st is None:
             continue
-        non_og = [(b.type, b.reason) for b in blockers if b.type != "owner-gate"]
+        non_og = [(b.type, label(b.reason)) for b in blockers if b.type != "owner-gate"]
         ms_label = label(ms.name)
         items_by_id[ms.id] = Item(
             key=ms.id,
@@ -404,9 +404,9 @@ def roadmap_page(
             status=st,
             target=ms.target,
             steps=step_map.get(ms.id),
-            blocked=non_og,
+            blocked=[] if st == "DONE" else non_og,
         )
-        og_reasons = [b.reason for b in blockers if b.type == "owner-gate"]
+        og_reasons = [label(b.reason) for b in blockers if b.type == "owner-gate"]
         if st != "DONE" and og_reasons:
             override = side.decisions.get(ms.id, {})
             dec_text = override.get("decision") or "; ".join(og_reasons)
@@ -620,7 +620,7 @@ def render_inner(page: Page, today: date) -> str:
 
 def anchor(name: str) -> str:
     return (
-        f'<p><ac:structured-macro ac:name="anchor"><ac:parameter ac:name="">{name}</ac:parameter>'
+        f'<p><ac:structured-macro ac:name="anchor"><ac:parameter ac:name="">{_esc(name)}</ac:parameter>'
         f"</ac:structured-macro></p>"
     )
 
@@ -861,7 +861,7 @@ def sync_source(
     if source.page_url:
         page = caddis_stories.resolve_parent(
             client,
-            caddis_stories.parse_parent(source.page_url, base_url),
+            caddis_stories.parse_parent(source.page_url, base_url, "confluence_tracker"),
         )
         action, version = caddis_stories.update_section(
             client,
@@ -878,7 +878,7 @@ def sync_source(
 
     parent = caddis_stories.resolve_parent(
         client,
-        caddis_stories.parse_parent(source.parent_url, base_url),
+        caddis_stories.parse_parent(source.parent_url, base_url, "confluence_tracker_parent"),
     )
     parent_id = str(parent["id"])
     space = parent["space"]["key"]
@@ -938,8 +938,10 @@ def _norm_root(path: str) -> str:
     return os.path.normcase(os.path.normpath(path))
 
 
-def is_stale(root: Path, ref: str, source: Source, home: Path) -> bool:
-    """True when local sync state is missing, from another checkout, or behind `source.paths` at `ref`."""
+def is_stale(root: Path, ref: str, source: Source, home: Path, current_sha: str | None = None) -> bool:
+    """True when local sync state is missing, from another checkout, or behind `source.paths` at `ref`.
+
+    `current_sha` is the caller's `source_sha` for the same source and ref; when None it is computed here."""
     state = read_state(home, source.slug)
     if state is None:
         return True
@@ -950,7 +952,8 @@ def is_stale(root: Path, ref: str, source: Source, home: Path) -> bool:
     if _norm_root(saved_root) != _norm_root(common_dir(root_path)):
         return True
     saved_sha = state.get("sha")
-    current_sha = source_sha(root_path, ref, source.paths)
+    if current_sha is None:
+        current_sha = source_sha(root_path, ref, source.paths)
     if not isinstance(saved_sha, str) or not saved_sha or not current_sha:
         return True
     return saved_sha != current_sha
@@ -1017,7 +1020,11 @@ def prepare(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[Source, s
         return caddis_exit.NOT_RUN
 
     try:
-        caddis_stories.parse_parent(source.page_url or source.parent_url or "", config.base_url)
+        caddis_stories.parse_parent(
+            source.page_url or source.parent_url or "",
+            config.base_url,
+            "confluence_tracker" if source.page_url else "confluence_tracker_parent",
+        )
     except ValueError as exc:
         print(f"bad input: {exc}", file=sys.stderr)
         return caddis_exit.ERROR
@@ -1059,12 +1066,12 @@ def cmd_check(args: argparse.Namespace, env: Mapping[str, str], client_factory=c
     try:
         print(f"USER: {client.current_user()}")
         if source.page_url:
-            page_ref = caddis_stories.parse_parent(source.page_url, config.base_url)
+            page_ref = caddis_stories.parse_parent(source.page_url, config.base_url, "confluence_tracker")
             page = caddis_stories.resolve_parent(client, page_ref)
             ver = _page_version(page)
             print(f"PAGE: {title} ({page.get('id', '?')}) v{ver if ver is not None else '?'}")
         else:
-            parent_ref = caddis_stories.parse_parent(source.parent_url or "", config.base_url)
+            parent_ref = caddis_stories.parse_parent(source.parent_url or "", config.base_url, "confluence_tracker_parent")
             parent = caddis_stories.resolve_parent(client, parent_ref)
             space = (parent.get("space") or {}).get("key", parent_ref.space or "?")
             print(f"PARENT: {parent.get('title', '?')} ({parent.get('id', '?')}) in space {space}")
@@ -1210,7 +1217,7 @@ def cmd_sync_all(
 
         try:
             sha = source_sha(root, ref, source.paths)
-            stale = is_stale(root, ref, source, state_home)
+            stale = is_stale(root, ref, source, state_home, sha)
         except TrackerGitError as exc:
             print(f"TRACKER {source.slug}: FAILED exit {caddis_exit.NOT_RUN} - {_first_line(exc)}")
             worst = max(worst, caddis_exit.NOT_RUN)
@@ -1244,7 +1251,11 @@ def cmd_sync_all(
             continue
 
         try:
-            caddis_stories.parse_parent(source.page_url or source.parent_url or "", config.base_url)
+            caddis_stories.parse_parent(
+                source.page_url or source.parent_url or "",
+                config.base_url,
+                "confluence_tracker" if source.page_url else "confluence_tracker_parent",
+            )
         except ValueError as exc:
             print(f"TRACKER {source.slug}: FAILED exit {caddis_exit.ERROR} - {_first_line(exc)}")
             worst = max(worst, caddis_exit.ERROR)

@@ -1492,6 +1492,7 @@ _CI_GH_SHORT_TIMEOUT_S = 60
 _CI_POLL_S = 30
 _CI_SETTLE_RETRIES = 6
 _RUN_ID_IN_URL = re.compile(r"/actions/runs/(\d+)")
+_JOB_ID_IN_URL = re.compile(r"/actions/runs/\d+/job/(\d+)")
 
 
 def _print_ci_watch(result: str, checks: str, merge_state: str, failing: str, watcher: str,
@@ -1609,7 +1610,11 @@ def _ci_failure_summary(
 
 
 def _ci_summary_from_log(gh_path, run_id, repo_args, repo, run_gh, remaining, agy_path, run_agy) -> str | None:
-    """Fetch the failed log, then ask agy for one line. None (with a stderr note) on any problem."""
+    """Fetch the failed log, then ask agy for one line. None (with a stderr note) on any problem.
+
+    run_id is a run id, or ["--job", id] for one failed job: with --fail-fast the run can still be in progress,
+    and gh gives no run-level log until the whole run ends, but a finished job's log is there at once.
+    """
     if run_id is None:
         print("[caddis-lanes] ci-watch: no run id for the failed check; no summary", file=sys.stderr)
         return None
@@ -1618,7 +1623,7 @@ def _ci_summary_from_log(gh_path, run_id, repo_args, repo, run_gh, remaining, ag
         print("[caddis-lanes] ci-watch: time budget used up; no summary", file=sys.stderr)
         return None
     log = _ci_gh_run(
-        run_gh, [gh_path, "run", "view", run_id, "--log-failed", *repo_args],
+        run_gh, [gh_path, "run", "view", *([run_id] if isinstance(run_id, str) else run_id), "--log-failed", *repo_args],
         repo, min(_CI_GH_SHORT_TIMEOUT_S, left),
     )
     text = (log.stdout or "") if log is not None and log.returncode == 0 else ""
@@ -1707,7 +1712,10 @@ def ci_watch(
                     head_before = str(json.loads(before.stdout or "").get("headRefOid") or "") or None
                 except (ValueError, AttributeError):
                     head_before = None
-            command = [gh_path, "pr", "checks", str(target_id), "--watch", "--interval", str(_CI_POLL_S), *repo_args]
+            # --fail-fast: gh stops at the first failing check, so a red round is reported in minutes, not after the
+            # slowest job. CI still runs in full, and a pass still needs every check of the head green (below).
+            command = [gh_path, "pr", "checks", str(target_id), "--watch", "--fail-fast", "--interval", str(_CI_POLL_S),
+                       *repo_args]
         else:
             command = [gh_path, "run", "watch", str(target_id), "--exit-status", "--interval", str(_CI_POLL_S),
                        *repo_args]
@@ -1737,7 +1745,7 @@ def ci_watch(
 
         checks, merge_state = "n/a", "n/a"
         failing = "see gh output" if code == EXIT_FAIL else "none"
-        run_id: str | None = str(target_id) if target_kind == "run" else None
+        run_id: str | list[str] | None = str(target_id) if target_kind == "run" else None
         if target_kind == "pr" and code != EXIT_CONFIG:
             rows = _parse_pr_checks(completed.stdout or "")
             if rows:
@@ -1750,9 +1758,10 @@ def ci_watch(
                 if code == EXIT_FAIL and bad:
                     failing = ", ".join(name for name, _ in bad)
                 for _, url in bad:
+                    job = _JOB_ID_IN_URL.search(url)
                     found = _RUN_ID_IN_URL.search(url)
-                    if found:
-                        run_id = found.group(1)
+                    if job or found:
+                        run_id = ["--job", job.group(1)] if job else found.group(1)
                         break
         head = "n/a"
         if target_kind == "pr" and code != EXIT_CONFIG:

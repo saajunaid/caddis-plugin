@@ -235,6 +235,47 @@ describe('createUpdater', () => {
     expect(r.calls).toEqual(['fetch', 'fetch', 'install:1.0.1', 'restart:1.0.1']);
   });
 
+  it('npm root -g that fails logs one line saying so, not "does not run from the global install"', async () => {
+    const r = rig({ globalRoot: async () => null });
+    const u = createUpdater(r.deps);
+    await u.tick();
+    await u.tick();
+    const text = r.logs.join('\n');
+    expect(text).toMatch(/could not read the global npm folder; will try again/);
+    expect(text).not.toMatch(/does not run from the global npm install/);
+    expect(r.logs.filter((l) => /global npm folder/.test(l))).toHaveLength(1);
+  });
+
+  it('stop during the registry read: no install, no log', async () => {
+    const r = rig();
+    const u = createUpdater({ ...r.deps, fetchLatest: async () => { u.stop(); return '1.0.1'; } });
+    await u.tick();
+    expect(r.calls).toEqual([]);
+    expect(r.logs).toEqual([]);
+  });
+
+  it('stop during npm root -g: no install', async () => {
+    const r = rig();
+    const u = createUpdater({ ...r.deps, globalRoot: async () => { u.stop(); return ROOT; } });
+    await u.tick();
+    expect(r.calls).toEqual(['fetch']);
+  });
+
+  it('stop during the install: no restart', async () => {
+    const r = rig();
+    const u = createUpdater({
+      ...r.deps,
+      install: async (v) => {
+        r.calls.push(`install:${v}`);
+        r.state.disk = '1.0.1';
+        u.stop();
+        return { ok: true, detail: '' };
+      },
+    });
+    await u.tick();
+    expect(r.calls).toEqual(['fetch', 'npm-root', 'install:1.0.1']);
+  });
+
   it('stop cancels the next check', async () => {
     let cancelled = 0;
     const r = rig({

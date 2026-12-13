@@ -43,6 +43,7 @@ except ModuleNotFoundError as exc:
 ACK_FIELDS = ("name", "role", "machine", "folder", "relay", "tasks", "mode", "owns-watchers", "worktrees")
 NO_ACK = "no ack"
 NO_NEW_SESSION = ("keeps-running", "nothing", NO_ACK)
+# Preferred inline-table form (`fleet-close.md` names it); `_split_prompt` reads any Status/Subject table.
 TASKS_HEADER = "| Old # | Status | Subject |"
 
 _STAMP = re.compile(r"-\d{4}-\d{2}$")
@@ -50,6 +51,8 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 _ACK_LINE = re.compile(r"^\s*FLEET-ACK\s+(.*)$", re.MULTILINE)
 _PAIR = re.compile(r"([a-z][a-z-]*)=(.*?)(?=\s+[a-z][a-z-]*=|\s*$)")
 _SHARED_MARKER = re.compile(r"^Shared checkout:\s*yes\b", re.IGNORECASE | re.MULTILINE)
+_UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
+_CLOSED_TASK_STATUSES = ("completed", "done", "deleted")
 
 
 class AckError(ValueError):
@@ -106,15 +109,42 @@ def newest(role: str, names: list[str]) -> str | None:
 
 # ---- acks -------------------------------------------------------------------------------------
 
+def _table_cells(line: str) -> list[str] | None:
+    row = line.strip()
+    if not (row.startswith("|") and row.endswith("|") and len(row) >= 2):
+        return None
+    return [c.strip() for c in _UNESCAPED_PIPE.split(row[1:-1])]
+
+
 def _split_prompt(body: str) -> tuple[str, str]:
     """Pull an inline tasks table (remote sessions) out of the resume prompt."""
     lines = body.splitlines()
     for i, line in enumerate(lines):
-        if line.strip() == TASKS_HEADER:
+        if i > 0 and lines[i - 1].strip().startswith("|"):
+            continue
+        cells = _table_cells(line)
+        if cells is None or all(set(c) <= {"-", ":", " "} for c in cells):
+            continue
+        lower = [c.lower() for c in cells]
+        if "status" in lower and "subject" in lower:
+            status_col = lower.index("status")
             end = i + 1
             while end < len(lines) and lines[end].strip().startswith("|"):
                 end += 1
-            table = "\n".join(lines[i:end])
+            kept = [lines[i]]
+            has_open = False
+            for raw in lines[i + 1:end]:
+                stripped = raw.strip()
+                inner = stripped[1:-1] if stripped.endswith("|") else stripped[1:]
+                row_cells = [c.strip() for c in _UNESCAPED_PIPE.split(inner)]
+                if all(set(c) <= {"-", ":", " "} for c in row_cells):
+                    kept.append(raw)
+                    continue
+                status = row_cells[status_col].lower() if status_col < len(row_cells) else ""
+                if status not in _CLOSED_TASK_STATUSES:
+                    kept.append(raw)
+                    has_open = True
+            table = "\n".join(kept) if has_open else ""
             prompt = "\n".join(lines[:i] + lines[end:])
             return prompt.strip(), table
     return body.strip(), ""
@@ -528,7 +558,9 @@ def resume_prompt(relay_text: str) -> str:
 CAPTURE_KINDS = ("decision", "root-cause", "workaround", "owner-rule")
 CAPTURE_STORES = ("memory", "kb", "agents-md", "park")
 _CAPTURE_LINE = re.compile(r"^capture:\s*(?:(\d+)\s+routed|none\s*->\s*(.*))$")
-_ROUTED_LINE = re.compile(r"^- (decision|root-cause|workaround|owner-rule): (\S.*?) -> (memory|kb|agents-md|park): (\S.*)$")
+_ROUTED_LINE = re.compile(
+    r"^- (%s): (\S.*?) -> (%s): (\S.*)$"
+    % ("|".join(map(re.escape, CAPTURE_KINDS)), "|".join(map(re.escape, CAPTURE_STORES))))
 _HEADING_1_2 = re.compile(r"^#{1,2} ")
 
 

@@ -1077,10 +1077,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Migration status: {report.status}")
         for conflict in report.conflicts:
             print(f"  conflict: {conflict}")
-        # An oversized old relay is cut to a pointer; say once where the full text went.
+        # An oversized old relay is cut to a pointer; say once where the full text went. The workstreams backup can
+        # sit first in the list, so pick the relay.md backup by name.
+        relay_backup = next((b for b in report.backups if b.startswith("relay.md")), "relay.md.bak")
         for name in report.trimmed:
             print(f"  note: .caddis/relay/{name}.md was over the {_RELAY_BUDGET_CHARS}-char relay budget, so it holds "
-                  f"a pointer; the full old text is in .caddis/{report.backups[0]}")
+                  f"a pointer; the full old text is in .caddis/{relay_backup}")
         return 0 if report.status in ("clean", "migrated") else 1
     elif args.command == "list":
         try:

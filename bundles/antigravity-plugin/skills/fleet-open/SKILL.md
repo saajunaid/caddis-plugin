@@ -59,7 +59,9 @@ Load the open tasks: every open row of the tasks file (roster Tasks file column,
 `.caddis/relay/<old name>.tasks.md`) becomes one `TaskCreate` with the Subject cell, unchanged, as its subject.
 Read the table by its header names: `| Old # | Status | Subject |`, or agy's 9-column `| ID | Status | ... |
 Subject | ... |`. Skip a row whose Status is `completed`, `done` or `deleted`. A row with Status `in_progress` then gets
-`TaskUpdate` to `in_progress`. A remote role's rows are inline on the sheet under
+`TaskUpdate` to `in_progress`. Then run
+`python "<home>/.caddis/bin/caddis_run.py" caddis_handoff.py verify-resume --name <name>` (`<name>` is `<old name>`,
+the tasks file stem, when that file exists on disk). A remote role's rows are inline on the sheet under
 `Tasks (inline, remote session):` — load those the same way. Tasks file `none` → 0 tasks.
 Count the tasks you created; Step 6 reports it.
 

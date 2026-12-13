@@ -331,7 +331,7 @@ def _err_name(raw: bytes) -> str:
 
 def send_graph(cfg: Config, a, html_body: str) -> int:
     tenant = get_secret(cfg, cfg.tenant_key)
-    tok_url = f"https://login.microsoftonline.com/{urllib.parse.quote(tenant)}/oauth2/v2.0/token"
+    tok_url = f"https://login.microsoftonline.com/{urllib.parse.quote(tenant, safe='')}/oauth2/v2.0/token"
     form = urllib.parse.urlencode({
         "client_id": get_secret(cfg, cfg.client_id_key), "client_secret": get_secret(cfg, cfg.client_secret_key),
         "scope": "https://graph.microsoft.com/.default", "grant_type": "client_credentials",
@@ -343,7 +343,7 @@ def send_graph(cfg: Config, a, html_body: str) -> int:
             return 1
         token = json.loads(raw)["access_token"]
         payload = build_graph_payload(a.subject, html_body, a.to, a.attach)
-        url = f"https://graph.microsoft.com/v1.0/users/{urllib.parse.quote(cfg.sender)}/sendMail"
+        url = f"https://graph.microsoft.com/v1.0/users/{urllib.parse.quote(cfg.sender, safe='')}/sendMail"
         status, raw = post(url, json.dumps(payload).encode(),
                            {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
     except (OSError, ValueError, KeyError) as e:
@@ -406,6 +406,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     a = ap.parse_args(argv)
     if not a.check and not (a.to and a.subject and a.body_file):
         ap.error("--to, --subject and --body-file are required (unless --check)")
+    for addr in a.to or []:
+        if "," in addr or ";" in addr:
+            ap.error("--to takes one address per flag; repeat --to instead of using ',' or ';'")
     return a
 
 
@@ -425,6 +428,14 @@ def check(cfg: Config) -> int:
 
 def main(argv=None) -> int:
     a = parse_args(argv)
+    try:
+        return _run(a)
+    except OSError as e:  # an unreadable body file, an unwritable preview: one line, no traceback
+        print(f"error: {type(e).__name__}{f', {e.filename}' if e.filename else ''}", file=sys.stderr)
+        return 1
+
+
+def _run(a: argparse.Namespace) -> int:
     if a.dry_run and not a.check:
         body = md_to_html(Path(a.body_file).read_text(encoding="utf-8"))
         out = Path(a.body_file).with_suffix(".preview.html")

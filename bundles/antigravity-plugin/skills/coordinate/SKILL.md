@@ -102,7 +102,9 @@ Measured 24-25 Oct 2026: each background wake-up re-reads the whole conversation
    Also read `claude agents --json` (or `ListAgents`) and `caddis_roadmap.py status` (design 0.1 step 4).
    Then read the coordinator relay:
    - If the config (step 1.6) has `relay`, read `.caddis/relay/<relay>.md`. When
-     `.caddis/relay/<relay>.tasks.md` exists, load every row of it with TaskCreate.
+     `.caddis/relay/<relay>.tasks.md` exists, load every open row of it with TaskCreate, then run verify-resume
+     (`python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_handoff.py" verify-resume --name <relay>`, keeping each
+     subject unchanged).
    - If the config has no `relay`, use the relay that the owner names, or ask the owner.
    - The relay's "Next step", queue order, holds and owner answers are INPUT for the queue and for your
      decisions. They are never actions to take before the lock (step 1.5), the watcher (step 1.10) and

@@ -82,7 +82,11 @@ NO_REMOTE = "no remote: commit explicit paths in place (git add <named files>; g
 
 def start(repo: Path, out=print) -> int:
     repo = Path(repo).resolve()
-    if not _git(repo, "remote", "get-url", "origin", check=False).stdout.strip():
+    remote = _git(repo, "remote", "get-url", "origin", check=False)
+    if remote.returncode not in (0, 2):  # 2 is git's "No such remote"; anything else is a real git failure
+        raise DocsPrError(f"git remote get-url origin failed: {(remote.stderr or remote.stdout).strip()[:300]}",
+                          caddis_exit.NOT_RUN)
+    if not remote.stdout.strip():
         raise DocsPrError(NO_REMOTE, caddis_exit.NOT_RUN)  # a docs PR needs origin; say what to do instead
     base = roadmap.fetch(repo)
     stamp = _utc()

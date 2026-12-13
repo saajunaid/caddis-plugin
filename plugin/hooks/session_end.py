@@ -7,6 +7,8 @@ was just closed or cleared (`/clear` starts a NEW session id) a live peer.
 `Stop` fires at the end of EVERY assistant turn in EVERY session, so whatever runs here is a
 per-turn tax. Since Phase 13 (2026-09-27) it has one job: render
 `.caddis/session-state/<session-id>.md` from the tail of the transcript (see session_state.py).
+Since handoff-resume-check Phase 2 it also writes `<session-id>.resume`: the resume check of a session whose
+first prompt names `.caddis/relay/<ws>.tasks.md`. After that marker says ok or skip, the check is one file read.
 
 Moved to `/handoff`, which runs once per session instead of once per turn:
   - the token/skill usage record (`session_state.py usage`) — it used to parse the whole
@@ -45,7 +47,8 @@ except Exception:  # pragma: no cover — defensive
 # the sessions it saves.
 try:
     from session_state import (  # noqa: E402
-        extract_state, read_carry, record_worktrees, render, repo_root_or_none, with_task_store, write_state,
+        extract_state, read_carry, read_task_store, record_worktrees, render, repo_root_or_none,
+        resume_check_on_stop, with_task_store, write_state,
     )
 except Exception:  # pragma: no cover — defensive
     extract_state = None
@@ -113,10 +116,14 @@ def write_session_state(data: dict):
         carry = None
     transcript = str(data.get("transcript_path", "") or "")
     state = extract_state(transcript, carry=carry)
-    if os.path.isfile(transcript):
+    have_transcript = os.path.isfile(transcript)
+    store = None
+    if have_transcript:
         # The task store holds every task; the transcript tail loses the early ones (9 Dec 2026). With no
         # transcript nothing is rewritten: a tasks-only file would replace a fuller previous one.
-        state = with_task_store(state, sid)
+        # ONE store read per Stop: the resume check below uses the same list.
+        store = read_task_store(sid)
+        state = with_task_store(state, sid, store=store)
     record_worktrees(state, sid)  # new `git worktree add` calls go to the created list; render reads it by the same id
     text = render(state, {
         "updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -125,6 +132,13 @@ def write_session_state(data: dict):
         "root": root,
     })
     write_state(target, text)
+    if have_transcript and slug:
+        try:
+            # A resumed session loaded every open row of its tasks file? The marker it writes is read by the
+            # next UserPromptSubmit (context_size.py), which shows a miss once. After ok or skip it is one read.
+            resume_check_on_stop(art_dir, sid, transcript, store)
+        except Exception:
+            pass  # the check is an aid: it never stops the state write or the turn
     return target
 
 

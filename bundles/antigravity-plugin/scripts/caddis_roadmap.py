@@ -2132,6 +2132,7 @@ def write_change(root: Path, slug: str, mid: str, change: str, edit, dry_run: bo
     """
     if approval and merge:
         raise RoadmapError(CHAT_NEVER_MERGES)
+    change = _one_line(change)  # free text (for example --value) must not reach the PR title, commit or body raw
     root = Path(root)
     path = roadmap_path(slug)
     if approval:

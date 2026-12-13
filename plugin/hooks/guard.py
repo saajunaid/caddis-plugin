@@ -16,6 +16,11 @@ Tiers:
           `~/.caddis/keys.env`; tools and shell); secrets folders and key files stay denied. Always denied, switch or
           not: `git add`/`git stage`/`git commit`/`git mv`/`git update-index` naming an env file (templates such as
           `.env.example` are fine) and `git push --no-verify`: env files never go into git.
+          Guard self-unlock: an agent write that adds, changes or removes a guard switch (CADDIS_GUARD_ALLOW_ENV,
+          CADDIS_GUARD_DISABLED, CADDIS_GUARD_MODE, CADDIS_ALLOW_PUBLISH, disableAllHooks) in a Claude Code settings
+          file or a shell profile, or sets one in the user environment (setx), is denied. The owner sets them by hand,
+          or (Claude Code only) an agent right after the owner picks a Yes answer that names the switch, to a question
+          naming it (owner_switch_approval). An agent write to a session transcript (<config>/projects/**/*.jsonl) is denied.
   ask   — consequential-but-legit: lockfile / CI-workflow writes; rm -rf <path>, find -delete,
           git force-push / reset --hard / clean -f / history rewrite, DB drop, package publish,
           piping a download into a shell, a git tree move (switch, rebase, pull, ...) in a checkout whose
@@ -230,6 +235,564 @@ def guard_config_reason(path: str) -> str:
     return ""
 
 
+# ── guard switches (guard self-unlock, parking lot) ──────────────────────────
+# The guard reads its switches only from its own process environment. Claude Code builds that from the `env` block
+# of its settings files, a shell profile feeds a session started from that shell, and a user env var (setx) reaches
+# every new process, agy and Codex too. An agent that adds, changes or removes a switch there sets the guard for the
+# next session, so that agent write denies, by tool and through the shell. The owner edits these by hand. Reads,
+# other keys, env files and keys.env stay free. guard_agy.py carries a copy; test_guard_agy.py checks it.
+# The shell rules are simple text rules that lean to deny (review round 2): a false deny is fine, a bypass is not.
+_GUARD_SWITCHES = (f"{_ENV_PREFIX}_GUARD_ALLOW_ENV", f"{_ENV_PREFIX}_GUARD_DISABLED", f"{_ENV_PREFIX}_GUARD_MODE",
+                   f"{_ENV_PREFIX}_ALLOW_PUBLISH", "disableAllHooks")
+_SWITCH_CANON = {name.upper(): name for name in _GUARD_SWITCHES}
+_SWITCH_NAME = re.compile("|".join(_GUARD_SWITCHES), re.I)
+# The env switch names, found again after the pieces a shell joins are put together (`'CADDIS_GUARD_' + 'MODE'`).
+_SWITCH_ENV_NAME = re.compile("|".join(n for n in _GUARD_SWITCHES if n.startswith(_ENV_PREFIX)), re.I)
+_SWITCH_JOIN = str.maketrans("", "", " \t\r\n\"'`\\^+")
+_SWITCH_DROP = str.maketrans("", "", "\"'`\\^")  # quotes and the bash, PowerShell and cmd escape characters
+# A switch and its value as JSON (`"K": "1"`), a shell (`K=1`, `$env:K = '1'`) or TOML spells it.
+_SWITCH_PAIR = re.compile("(" + "|".join(_GUARD_SWITCHES) + ")"
+                          r"[\"']?\s*[:=]?\s*(\"[^\"]*\"|'[^']*'|[^\s,;}\]\"')]*)", re.I)
+_JSON_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")  # `"CADDIS_GUARD_\u0044ISABLED"` is the same key to a JSON reader
+_HEX_ESCAPE = re.compile(r"\\x([0-9a-fA-F]{2})")  # `printf 'CADDIS_GUARD_\x44ISABLED'` writes the same name
+_PROFILE_NAMES = frozenset({".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zshenv", ".zprofile",
+                            ".zlogin"})
+_SETTINGS_NAMES = ("settings.json", "settings.local.json")
+_SWITCH_FILE_TEXT = re.compile(r"\.claude[\\/]+settings(?:\.local)?\.json|managed-settings\.json", re.I)
+_SWITCH_INLINE = re.compile(r"\b(?:python\d?|py|node|ruby|perl|deno|bun)\b\s+(?:-c|-e)\b"
+                            r"|\[(?:system\.)?io\.file\]\s*::", re.I)
+# A write call in code. Anchored, so a message that says "rename" or prints with sys.stdout.write is not one.
+_SWITCH_WRITE_HINT = re.compile(r"open\s*\([^)]*['\"][rbt]*[wax+][rwxabt+]*['\"]|(?<!stdout)(?<!stderr)\.write\s*\("
+                                r"|write_?(?:all)?(?:text|lines|bytes)|writefile|append(?:all)?text|\bdump\s*\("
+                                r"|set-content|add-content|out-file|\bsponge\b"
+                                r"|\bos\.rename\b|\.rename\s*\(|\brename-item\b|\bmove-item\b|\bmv\b"
+                                r"|os\.replace|copyfile|shutil\.(?:copy|move)", re.I)
+# An env setter anywhere in the text: setx, SetEnvironmentVariable, reg add/import, Set-ItemProperty (alias sp),
+# New-ItemProperty, launchctl setenv, systemctl set-environment, Registry SetValue / winreg SetValueEx, wmic.
+_ENV_SETTER = re.compile(r"\bsetx\b|setenvironmentvariable|\breg(?:\.exe)?\s+(?:add|import)\b"
+                         r"|\b(?:set|new)-itemproperty\b|\bsp\b|\blaunchctl\s+setenv\b|\bset-environment\b"
+                         r"|\bsetvalue(?:ex)?\b|\bwmic\b", re.I)
+_REG_IMPORT = re.compile(r"\breg(?:\.exe)?\s+import\b", re.I)
+# The only shell commands an owner chat approval lifts: one `setx <SWITCH> <value>`, or one
+# `[Environment]::SetEnvironmentVariable('<SWITCH>', '<value>', 'User')`, with a literal value and nothing else.
+_APPROVABLE_SETTER = re.compile(
+    r"setx\s+(?P<setx>" + "|".join(_GUARD_SWITCHES) + r")\s+(?:'[\w.:-]*'|\"[\w.:-]*\"|[\w.:][\w.:-]*)"
+    r"|\[(?:system\.)?environment\]::setenvironmentvariable\(\s*'(?P<dotnet>" + "|".join(_GUARD_SWITCHES) + r")'"
+    r"\s*,\s*'[\w.:-]*'\s*,\s*'user'\s*\)", re.I)
+# One git or gh statement that carries a message: none of these anywhere (a separator, a pipe, a subshell or
+# PowerShell sub-expression, a backtick, a redirection, a new line), so its text is a message, never a command.
+_MESSAGE_BREAK = re.compile(r"[;&|<>()`\r\n]")
+_MESSAGE_SUBCOMMANDS = {"git": ("commit", "tag", "notes", "merge"), "gh": ("pr", "issue", "release", "api")}
+# PowerShell `$PROFILE` (and `$PROFILE.CurrentUserAllHosts`, ...). The tokenizer splits on `$`, so it becomes the
+# marker first.
+_PROFILE_VAR = re.compile(r"\$\{?profile\b[\w.]*\}?", re.I)
+_PROFILE_MARK = "caddis-profile-var"
+# Any other shell variable (`$CFG`, `${CFG}`, `$env:CFG`) becomes `%CFG%`: the tokenizer keeps it, and _UNEXPANDED sees it.
+_SHELL_VAR = re.compile(r"\$\{?(?:env:)?([A-Za-z_]\w*)\}?", re.I)
+# Programs that delete, move away or rewrite a file named as a plain argument (`jq ... | sponge settings.json`).
+_SWITCH_REMOVERS = frozenset({"rm", "del", "erase", "unlink", "shred", "truncate", "remove-item", "ri", "sponge",
+                              "clear-content", "clc", "mv", "move", "move-item", "mi", "rename-item", "rni", "ren"})
+_SWITCH_REMOVER_WORD = re.compile(r"\b(?:" + "|".join(sorted(_SWITCH_REMOVERS)) + r")\b", re.I)
+# A cheap first test on a path with quotes and escapes dropped: a word of every switch file name, a glob or a variable.
+_SWITCH_FILE_HINT = re.compile(r"settings|profile|bash|zsh|login|[*?\[$%]")
+_HINT_DROP = str.maketrans("", "", "\"'\\`")
+_UNEXPANDED = re.compile(r"\$|%[^%/\\\s]+%")  # a shell variable the guard cannot expand (the home ones are expanded)
+_ONLY_WILDCARDS = re.compile(r"[*?]+")
+# Review round 3: a glob file name names managed-settings.json or a profile only in that file's own folder.
+_MANAGED_DIRS = ("C:/ProgramData/ClaudeCode", "/etc/claude-code", "/Library/Application Support/ClaudeCode")
+_PS_PROFILE_DIRS = ("documents/powershell", "documents/windowspowershell")
+# Quotes and escapes dropped with `\` read as a space, so a folder never glues onto a command (`System32\reg.exe`).
+_SWITCH_SPACE = str.maketrans({"\\": " ", '"': None, "'": None, "`": None, "^": None})
+_LINE_JOIN = re.compile(r"[\\`]\r?\n")  # a bash `\` or PowerShell backtick line continuation
+# A `cd` the tokenizer follows, and the ones it cannot (a stack: popd, Push-Location, Pop-Location).
+_CD_HINT = re.compile(r"\b(?:cd|chdir|pushd|popd|set-location|push-location|pop-location|sl)\b", re.I)
+_CD_UNREAD = re.compile(r"\b(?:popd|push-location|pop-location)\b", re.I)
+_WHY_SWITCH = ("only the owner sets guard switches: by hand, or in Claude Code by an agent right after the owner "
+               "picks a Yes answer that names the switch (\"Yes, set <SWITCH>\") to a question that names it")
+_WHY_SETTINGS_SHELL = ("a shell write cannot be checked for guard switches, so an agent edits a settings file with the "
+                       "Edit tool")
+
+
+def _unescape_switch(text: str) -> str:
+    """'text' with `\\uXXXX` (JSON) and `\\xHH` (printf, echo -e, sed) escapes decoded: a spelled-out switch
+    name is seen."""
+    if "\\" not in text:  # cheap test first: most commands hold no escape
+        return text
+    text = _JSON_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    return _HEX_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+
+
+def _switch_found(text) -> set:
+    """The guard switches (canonical names) 'text' names, however a shell spells them: `\\u` and `\\x` escapes decoded,
+    quotes and escape characters dropped, and an env switch name joined across `+`, spaces and quotes."""
+    if not isinstance(text, str):
+        return set()
+    text = _unescape_switch(text)
+    joined = text.translate(_SWITCH_JOIN)
+    low = joined.lower()
+    if "caddis" not in low and "disableallhooks" not in low:  # cheap test first: most text names no switch
+        return set()
+    found = _SWITCH_NAME.findall(text) + _SWITCH_NAME.findall(text.translate(_SWITCH_DROP))
+    found += _SWITCH_ENV_NAME.findall(joined)
+    return {_SWITCH_CANON[m.upper()] for m in found}
+
+
+def _message_only(command: str) -> bool:
+    """'command' is ONE git or gh statement that carries a message (`git commit -m`, `gh pr create --body`): no
+    separator, pipe, subshell, backtick, redirection or new line anywhere. The setter and reg import rules skip it."""
+    c = command.strip()
+    if _MESSAGE_BREAK.search(c):
+        return False
+    words = c.split(None, 2)
+    return len(words) > 1 and words[1].lower() in _MESSAGE_SUBCOMMANDS.get(_ga_name(words[0]), ())
+
+
+def _claude_dirs() -> set:
+    """The real Claude Code config folders, normcased: ~/.claude and CLAUDE_CONFIG_DIR (a junction, another name)."""
+    return {os.path.normcase(os.path.realpath(p))
+            for p in (os.path.join(os.path.expanduser("~"), ".claude"), _claude_config_dir())}
+
+
+def _switch_spellings(path: str, shell: bool) -> list:
+    """The paths 'path' can open, spelled as _hub_clean spells them: quotes (and in a shell, escapes) removed, a home
+    spelling made `~`, an NTFS stream (`::$DATA`) and trailing dots and spaces cut."""
+    raw = path.strip().strip("'\"")
+    return list(dict.fromkeys(_hub_clean(_HOME_VAR.sub("~", s)) for s in _hub_spellings(raw, shell)))
+
+
+def _switch_abs(clean: str, root: str | None) -> str:
+    """The absolute path of a _switch_spellings path: home expanded, Git Bash `/c/x` read as `C:/x`, relative to
+    'root'."""
+    p = _home_path(clean)
+    if os.name == "nt" and re.match(r"^/[A-Za-z]/", p):  # Git Bash spells C:/x as /c/x
+        p = p[1] + ":" + p[2:]
+    return os.path.normpath(p if os.path.isabs(p) else os.path.join(root or os.getcwd(), p))
+
+
+def _switch_bases(clean: str, root: str | None, cwds) -> list:
+    """The folders a relative path resolves against: 'cwds' (the folders a shell command runs in, None for one the
+    guard cannot tell), else 'root'. An absolute path needs no folder."""
+    if not cwds or os.path.isabs(_home_path(clean)):
+        return [root or os.getcwd()]
+    return list(cwds)
+
+
+def _switch_kind(path, shell: bool = False, root: str | None = None) -> str:
+    """'settings' for a Claude Code settings file (`.claude/settings.json`, `.claude/settings.local.json`, those
+    names in the real ~/.claude or CLAUDE_CONFIG_DIR, `managed-settings.json`), 'profile' for a shell profile, else ''.
+    `.` and `..` segments apply. 'shell' is True for a path a shell reads: quotes, escapes and globs apply, and a
+    settings name behind a variable the guard cannot expand counts."""
+    return _switch_match(path, shell, root)[0]
+
+
+def _switch_in_config(clean: str, parts: list, shell: bool, root: str | None, cwds) -> bool:
+    """The folder of _switch_spellings path 'clean' is a `.claude` folder or a Claude Code config folder (~/.claude,
+    CLAUDE_CONFIG_DIR), or in a shell one the guard cannot tell: a variable, a relative path after a `cd` it cannot
+    follow, or a glob that matches a config folder."""
+    if len(parts) >= 2 and _hub_seg_is(parts[-2], ".claude", shell):
+        return True
+    if shell and _UNEXPANDED.search(clean):
+        return True  # `$X/settings.json`: the folder cannot be told
+    if clean.startswith("//"):
+        return False  # never resolve a UNC path (a network call)
+    for base in _switch_bases(clean, root, cwds):
+        if base is None:
+            return True
+        folder = os.path.dirname(_switch_abs(clean, base))
+        if _hub_seg_is(os.path.basename(folder).lower(), ".claude", shell):
+            return True  # `cd .claude && rm settings.json`
+        if shell and _HUB_GLOB.search(folder):
+            pattern = os.path.normcase(folder)
+            plain = {os.path.normcase(os.path.abspath(p))
+                     for p in (os.path.join(os.path.expanduser("~"), ".claude"), _claude_config_dir())}
+            if any(fnmatch.fnmatchcase(d, pattern) for d in _claude_dirs() | plain):
+                return True
+        elif os.path.normcase(os.path.realpath(folder)) in _claude_dirs():
+            return True
+    return False
+
+
+def _switch_match(path, shell: bool = False, root: str | None = None, cwds=None) -> tuple[str, str]:
+    """(_switch_kind, the file name as the matching spelling opens it), or ('', ''). In a shell the file name is a
+    case-insensitive glob: `settings.*`, `settings.jso?`, `set*s.json` name a settings file. A name of wildcards only
+    (`*`, `?`) counts only in a config folder, so `build/settings/*` stays free. 'cwds' (a shell command's folders)
+    resolve a relative path."""
+    if not isinstance(path, str) or not _SWITCH_FILE_HINT.search(path.lower().translate(_HINT_DROP)):
+        return "", ""  # cheap test first: most write targets name no switch file
+    for clean in _switch_spellings(path, shell):
+        parts = _hub_parts(clean)
+        if not parts:
+            continue
+        base = parts[-1]
+        glob = shell and bool(_HUB_GLOB.search(base))
+        if glob and _ONLY_WILDCARDS.fullmatch(base):
+            if _switch_in_config(clean, parts, shell, root, cwds):
+                return "settings", base
+            continue
+
+        def names(name: str) -> bool:
+            return base == name or (glob and fnmatch.fnmatchcase(name, base))
+
+        def placed(kind: str) -> bool:  # a glob name counts only in the file's own folder (`rm build/*.json` is free)
+            return not glob or _switch_glob_placed(clean, root, cwds, kind)
+        if names("managed-settings.json") and placed("managed"):
+            return "settings", base
+        if any(names(name) for name in _PROFILE_NAMES) and placed("home"):
+            return "profile", base
+        if ((base.endswith("profile.ps1") or names("microsoft.powershell_profile.ps1") or names("profile.ps1"))
+                and placed("ps")):
+            return "profile", base
+        if any(names(name) for name in _SETTINGS_NAMES) and _switch_in_config(clean, parts, shell, root, cwds):
+            return "settings", base
+    return "", ""
+
+
+def _switch_glob_placed(clean: str, root: str | None, cwds, kind: str) -> bool:
+    """The folder of glob path 'clean' (_switch_spellings) can be the folder of the switch file 'kind' names:
+    'managed' a managed-settings folder, 'home' the home folder (bash and zsh profiles), 'ps' a PowerShell profile
+    folder (Documents/PowerShell, Documents/WindowsPowerShell, the folder of $PROFILE). A folder the guard cannot tell
+    (a variable, a `cd` it cannot follow) or a glob folder that can match one counts."""
+    if _UNEXPANDED.search(clean):
+        return True  # `$X/*.json`: the folder cannot be told
+    if clean.startswith("//"):
+        return False  # never resolve a UNC path (a network call)
+    dirs = {"managed": _MANAGED_DIRS, "home": (os.path.expanduser("~"),),
+            "ps": (os.path.dirname(os.environ.get("PROFILE") or ""),)}[kind]
+    known = {os.path.normcase(f(d)).lower() for d in dirs if d for f in (os.path.abspath, os.path.realpath)}
+    tails = {os.path.normcase(t) for t in _PS_PROFILE_DIRS} if kind == "ps" else set()
+    for base in _switch_bases(clean, root, cwds):
+        if base is None:
+            return True
+        folder = os.path.normcase(os.path.abspath(os.path.dirname(_switch_abs(clean, base)))).lower()
+        tail = os.path.join(os.path.basename(os.path.dirname(folder)), os.path.basename(folder))
+        if _HUB_GLOB.search(folder):
+            if "**" in folder:  # a recursive glob matches zero or more folders: any known folder under its prefix
+                segs = re.split(r"[\\/]", folder)
+                cut = next(i for i, s in enumerate(segs) if _HUB_GLOB.search(s))
+                prefix = os.sep.join(segs[:cut])  # the deepest folder before the first glob segment
+                if not prefix.strip(os.sep) or prefix.endswith(":"):
+                    return True  # a glob at the root or drive: the folder cannot be told
+                home = os.path.normcase(os.path.expanduser("~")).lower()
+                under = [d for d in known] + [os.path.join(home, os.path.normcase(t)) for t in tails]
+                for pre in {prefix, os.path.normcase(os.path.realpath(prefix)).lower()}:  # a link to the folder
+                    if any(d == pre or d.startswith(pre.rstrip(os.sep) + os.sep) for d in under):
+                        return True
+                    if any(pre == nt or pre.endswith(os.sep + nt) for nt in (os.path.normcase(t) for t in tails)):
+                        return True  # a profile folder under another parent (OneDrive, another user)
+            if any(fnmatch.fnmatchcase(d, folder) for d in known) or any(fnmatch.fnmatchcase(t, tail) for t in tails):
+                return True
+        elif folder in known or tail in tails or os.path.normcase(os.path.realpath(folder)).lower() in known:
+            return True
+    return False
+
+
+def is_switch_file(path, shell: bool = False, root: str | None = None) -> bool:
+    """True for a file that can set a guard switch for the next session: a Claude Code settings file or a shell
+    profile (_switch_kind)."""
+    return bool(_switch_kind(path, shell, root))
+
+
+def _switch_file_text(path: str, root: str | None, shell: bool = False, cwds=None) -> str | None:
+    """The text of switch file ``path`` ('' when it does not exist), or None when it exists but cannot be read, or
+    when a shell path holds a glob, a variable the guard cannot expand, or a relative path after a `cd` it cannot
+    follow. Every spelling the path can open is read, in every folder in 'cwds'."""
+    texts = []
+    for clean in _switch_spellings(path, shell):
+        if shell and (_UNEXPANDED.search(clean) or _HUB_GLOB.search(clean)):
+            return None
+        for base in _switch_bases(clean, root, cwds):
+            if base is None:
+                return None
+            try:
+                with open(_switch_abs(clean, base), encoding="utf-8", errors="replace") as fh:
+                    texts.append(fh.read(2_000_000))
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except OSError:
+                return None
+    return "\n".join(texts)
+
+
+def _switch_pairs(text) -> list:
+    """Every guard switch in ``text`` with its value, in order: [(NAME, value), ...]. Case does not count."""
+    if not isinstance(text, str):
+        return []
+    text = _JSON_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    return [(m.group(1).upper(), m.group(2).strip("\"'").strip().lower()) for m in _SWITCH_PAIR.finditer(text)]
+
+
+def _profile_changes(before: str, after: str, pieces=()) -> set:
+    """The switches (canonical names) a change of a shell profile touches. No comment parsing: an edit piece whose
+    old or new text names a switch is a change, and so is a line naming a switch that differs between 'before' and
+    'after' (a whole-file write). A `\\` or backtick line continuation joins lines first, and the switches the
+    whole texts name are compared too (review round 3)."""
+    names: set = set()
+    for old, new in pieces:  # a `\\` or backtick continuation inside an edit piece joins first too
+        names |= _switch_found(_LINE_JOIN.sub("", str(old))) | _switch_found(_LINE_JOIN.sub("", str(new)))
+    before, after = _LINE_JOIN.sub("", str(before)), _LINE_JOIN.sub("", str(after))
+    old_lines = [line.strip() for line in before.splitlines() if _switch_found(line)]
+    new_lines = [line.strip() for line in after.splitlines() if _switch_found(line)]
+    if old_lines != new_lines:
+        for line in old_lines + new_lines:
+            names |= _switch_found(line)
+    return names | (_switch_found(before) ^ _switch_found(after))  # a name split across lines (`+`, quotes)
+
+
+def _switch_names(*texts) -> str:
+    names = set().union(*[_switch_found(t) for t in texts]) if texts else set()
+    return ", ".join(sorted(names)) or "a guard switch"
+
+
+def switch_change_reason(path: str, before: str, after: str, pieces=()) -> str:
+    """The deny reason when the guard switches in ``after`` differ from ``before`` (added, changed, moved,
+    removed), or when one (old, new) piece of an edit changes them. In a shell profile, any edit piece that names a
+    switch, or any changed line that names one, is a change (_profile_changes)."""
+    if _switch_kind(path) == "profile":
+        changed = _profile_changes(before, after, pieces)
+        if not changed:
+            return ""
+        names = ", ".join(sorted(changed))
+    else:
+        old, new = _switch_pairs(before), _switch_pairs(after)
+        if old == new and all(_switch_pairs(o) == _switch_pairs(n) for o, n in pieces):
+            return ""
+        names = _switch_names(before, after, *[s for piece in pieces for s in piece])
+    base = path.replace("\\", "/").rstrip("/").split("/")[-1]
+    return f"changes a guard switch ({names}) in {base}; {_WHY_SWITCH}"
+
+
+class _EveryProgram(frozenset):
+    """A program set that holds every name, so _tool_calls yields every statement (with the folder it runs in)."""
+
+    def __contains__(self, _name) -> bool:
+        return True
+
+    def __or__(self, _other):
+        return self
+
+
+def _switch_cwds(command: str, root: str | None) -> list:
+    """The folders a shell command's relative paths can resolve against: the start folder and each folder a `cd` moves
+    to (wrapped shells too). None stands for a folder the guard cannot tell (`cd $X`, `cd` alone, popd)."""
+    start = root or os.getcwd()
+    if not _CD_HINT.search(command):
+        return [start]
+    if _CD_UNREAD.search(command):
+        return [start, None]
+    marked = _SHELL_VAR.sub(lambda m: f"%{m.group(1)}%", _HOME_VAR.sub("~", command))  # `cd ~/$X`: a folder unknown
+    calls = _tool_calls(marked, start, _EveryProgram())
+    cwds = [start] + [cwd for _name, cwd, _sub, _args in calls]
+    return list(dict.fromkeys(None if cwd is None or _UNEXPANDED.search(cwd) else cwd for cwd in cwds))
+
+
+def _switch_targets(command: str, targets: list) -> list:
+    """'targets' (the command's write targets), plus the targets read again with `$PROFILE` (as _PROFILE_MARK) and
+    other variables kept (as `%NAME%`) and PowerShell backtick escapes dropped, and the files the command deletes,
+    moves away or rewrites in place (rm, Remove-Item, mv, Rename-Item, sponge, truncate, ...)."""
+    out = list(targets)
+    marked = command
+    if "$" in command or "`" in command:
+        marked = _PROFILE_VAR.sub(_PROFILE_MARK, command)
+        marked = _SHELL_VAR.sub(lambda m: f"%{m.group(1)}%", _HOME_VAR.sub("~", marked))
+        marked = re.sub(r"`(?=\S)", "", marked)
+        out += _shell_write_targets(marked)
+    low = marked.lower().translate(_HINT_DROP)
+    if _SWITCH_FILE_HINT.search(low) and (_SWITCH_REMOVER_WORD.search(low)
+                                          or _SWITCH_REMOVER_WORD.search(marked.translate(_SWITCH_SPACE))):
+        for _name, _cwd, _sub, args in _tool_calls(_HOME_VAR.sub("~", marked), None, _SWITCH_REMOVERS):
+            out += [a for a in args if not a.startswith(("-", ">", "<"))]
+    return out
+
+
+def switch_shell_reason(command: str, targets: list, root: str | None = None) -> str:
+    """The deny reason when a shell command sets a guard switch, else ''. ``command`` is the whole text (a heredoc
+    body can carry the switch); ``targets`` are its write targets (_shell_write_targets of the heredoc-free text).
+    Denies: a command that names a switch and holds an env setter anywhere (one git or gh message statement aside,
+    _message_only); any write, delete or move of a Claude Code settings file (a shell write cannot be checked by
+    value: the Edit tool can); a write to a shell profile when the command names a switch, the profile holds one, or
+    the path cannot be read (a glob, a variable); a write to `$PROFILE`; a Claude Code settings file named with a write
+    call in an interpreter one-liner or beside a switch name."""
+    text = _unescape_switch(command)
+    named = _switch_found(command)
+    variants = (text, text.translate(_SWITCH_DROP), text.translate(_SWITCH_SPACE))
+    if named and any(_ENV_SETTER.search(v) for v in variants) and not _message_only(command):
+        return (f"shell command sets a guard switch ({', '.join(sorted(named))}) in the user environment; "
+                f"{_WHY_SWITCH}")
+    cwds = None
+    for target in _switch_targets(command, targets):
+        if _PROFILE_MARK in target.lower():
+            return f"shell command writes the PowerShell profile ($PROFILE), a guard switch file; {_WHY_SWITCH}"
+        if not _SWITCH_FILE_HINT.search(target.lower().translate(_HINT_DROP)):
+            continue  # cheap test first: the folder list is read only for a target that can name a switch file
+        if cwds is None:
+            cwds = _switch_cwds(command, root)
+        kind, base = _switch_match(target, True, root, cwds)
+        if kind == "settings":
+            return f"shell command writes {base}, a Claude Code settings file; {_WHY_SETTINGS_SHELL} ({_WHY_SWITCH})"
+        if kind == "profile":
+            held = _switch_file_text(target, root, True, cwds)
+            if named or held is None or _switch_found(held):
+                return (f"shell command writes {base}, which holds or would hold a guard switch; {_WHY_SWITCH} "
+                        "(an agent edits other keys there with the Edit tool)")
+    if (_SWITCH_FILE_TEXT.search(command) and _SWITCH_WRITE_HINT.search(command)
+            and (named or _SWITCH_INLINE.search(command))):
+        return f"shell command writes a Claude Code settings file; {_WHY_SETTINGS_SHELL} ({_WHY_SWITCH})"
+    return ""
+
+
+def _switch_shell_safe(command: str, targets: list, root: str | None) -> str:
+    """switch_shell_reason; on an internal error it denies only a command that names a switch (fail closed for
+    the switch keys, open for the rest: one rule must never switch off the others)."""
+    try:
+        return switch_shell_reason(command, targets, root)
+    except Exception:  # noqa: BLE001
+        if _SWITCH_NAME.search(_unescape_switch(command)):
+            return f"guard error while checking a guard switch; {_WHY_SWITCH}"
+        return ""
+
+
+def _reg_import_safe(command: str) -> str:
+    """The deny reason for `reg import` anywhere in the text (iex, cmd /c, a pipe into cmd, powershell -Command): a
+    .reg file can set a guard switch in HKCU\\Environment with no name in the command. One git or gh message statement
+    is free (_message_only). Always on (an owner chat approval never lifts it); an error is "no match"."""
+    try:
+        text = _unescape_switch(command)
+        bare = text.translate(_SWITCH_DROP)
+        if "import" not in bare.lower():  # cheap test first
+            return ""
+        spaced = text.translate(_SWITCH_SPACE)
+        if any(_REG_IMPORT.search(v) for v in (text, bare, spaced)) and not _message_only(command):
+            return ("shell command imports a registry file (reg import), which can set a guard switch with no "
+                    "name in the command; only the owner imports registry files")
+    except Exception:  # noqa: BLE001 - fail open for this rule only; the other rules still run
+        return ""
+    return ""
+
+
+# True only while hook_decision checks a call again after an owner chat approval (owner_switch_approval).
+_switch_rules_off = False
+
+
+def switch_tool_reason(tool_name: str, path: str, tool_input: dict, root: str | None = None) -> str:
+    """The deny reason when a Write, Edit or MultiEdit of switch file ``path`` changes a guard switch, else ''.
+    The edit is applied to the file as it is on disk, so an edit of the value alone (`"0"` to `"1"`) is seen too,
+    and each (old, new) piece is compared on its own as well. A file that exists but cannot be read denies (as the
+    shell rule does): the edit cannot be checked against it."""
+    texts = _switch_tool_texts(tool_name, path, tool_input, root)
+    if texts is None:
+        base = path.replace("\\", "/").rstrip("/").split("/")[-1]
+        return f"cannot read {base} to check its guard switches; {_WHY_SWITCH}"
+    return switch_change_reason(path, *texts)
+
+
+def _switch_tool_texts(tool_name: str, path: str, tool_input: dict, root: str | None) -> tuple[str, str, list] | None:
+    """(before, after, pieces) of a Write, Edit or MultiEdit of 'path': the file on disk, the file with the edit
+    applied, and each (old, new) piece of the edit. None when the file exists but cannot be read."""
+    before = _switch_file_text(path, root)
+    if before is None:
+        return None
+    if tool_name == "Write":
+        return before, str(tool_input.get("content") or ""), []
+    edits = tool_input.get("edits") if tool_name == "MultiEdit" else [tool_input]
+    after, pieces = before, []
+    for edit in edits if isinstance(edits, list) else []:
+        if not isinstance(edit, dict):
+            continue
+        old, new = str(edit.get("old_string") or ""), str(edit.get("new_string") or "")
+        pieces.append((old, new))
+        if old and old in after:
+            after = after.replace(old, new) if edit.get("replace_all") else after.replace(old, new, 1)
+    return before, after, pieces
+
+
+def _patch_switch_reason(patch: str, root: str | None = None) -> str:
+    """The deny reason when an apply_patch body changes a guard switch in a switch file, else ''. Its `-` and `+`
+    lines are compared; a delete or a move of a switch file that holds a switch denies."""
+    for head, path, move, plus, minus in _patch_sections(patch):
+        if not (is_switch_file(path, root=root) or is_switch_file(move, root=root)):
+            continue
+        if head == "Delete" or move:
+            texts = [_switch_file_text(p, root) for p in (path, move) if p]
+            if any(t is None or _switch_found(t) for t in texts):
+                base = path.replace("\\", "/").rstrip("/").split("/")[-1]
+                return f"deletes or moves {base}, which holds a guard switch; {_WHY_SWITCH}"
+        why = switch_change_reason(move or path, "\n".join(minus), "\n".join(plus))
+        if why:
+            return why
+    return ""
+
+
+def _patch_sections(patch: str) -> list:
+    """The file sections of an apply_patch body: [[head, path, move_to, plus_lines, minus_lines], ...]."""
+    sections, cur = [], None
+    for line in patch.splitlines():
+        head = next((k for k in ("Add", "Update", "Delete") if line.startswith(f"*** {k} File:")), "")
+        if head:
+            cur = [head, line[len(f"*** {head} File:"):].strip(), "", [], []]
+            sections.append(cur)
+        elif cur is None:
+            continue
+        elif line.startswith("*** Move to:"):
+            cur[2] = line[len("*** Move to:"):].strip()
+        elif line.startswith("+"):
+            cur[3].append(line[1:])
+        elif line.startswith("-"):
+            cur[4].append(line[1:])
+    return sections
+
+
+def _changed_switches(before: str, after: str, pieces=(), profile: bool = False) -> set:
+    """The switches (canonical names) whose values differ between 'before' and 'after', or in one (old, new) piece.
+    'profile': a shell profile, judged by line (_profile_changes)."""
+    if profile:
+        return _profile_changes(before, after, pieces)
+
+    def by_name(text) -> dict:
+        out: dict = {}
+        for name, value in _switch_pairs(text):
+            out.setdefault(name, []).append(value)
+        return out
+    names: set = set()
+    for old, new in ((before, after), *pieces):
+        o, n = by_name(old), by_name(new)
+        names |= {k for k in o.keys() | n.keys() if o.get(k) != n.get(k)}
+    return {_SWITCH_CANON[k] for k in names}
+
+
+def switch_change_names(tool_name: str, tool_input, root: str | None = None) -> set | None:
+    """Every guard switch (canonical name) this call would add, change or remove, for owner_switch_approval; None
+    when the set cannot be told or the call can never be approved. Write, Edit, MultiEdit and apply_patch are checked
+    by value. A shell command is approved only when it is ONE literal setter of one switch (_APPROVABLE_SETTER:
+    `setx <SWITCH> <value>` or `[Environment]::SetEnvironmentVariable('<SWITCH>', '<value>', 'User')`); any other
+    shell command is None."""
+    if not isinstance(tool_input, dict):
+        return None
+    names: set = set()
+    if tool_name in ("Write", "Edit", "MultiEdit"):
+        path = str(tool_input.get("file_path") or tool_input.get("path") or "")
+        texts = _switch_tool_texts(tool_name, path, tool_input, root) if path else ("", "", [])
+        if texts is None:
+            return None
+        names = _changed_switches(*texts, profile=_switch_kind(path) == "profile")
+    elif tool_name == "apply_patch":
+        patch = tool_input.get("command")
+        for head, path, move, plus, minus in _patch_sections(patch if isinstance(patch, str) else ""):
+            if not (is_switch_file(path, root=root) or is_switch_file(move, root=root)):
+                continue
+            if head == "Delete" or move:
+                for text in [_switch_file_text(p, root) for p in (path, move) if p]:
+                    if text is None:
+                        return None
+                    names |= _switch_found(text)
+            names |= _changed_switches("\n".join(minus), "\n".join(plus),
+                                       profile=_switch_kind(move or path) == "profile")
+    elif tool_name in ("Bash", "PowerShell"):
+        match = _APPROVABLE_SETTER.fullmatch(str(tool_input.get("command", "")).strip())
+        if not match:
+            return None  # a shell write to a switch file, a wrapper or a second statement cannot be checked
+        names = {_SWITCH_CANON[(match.group("setx") or match.group("dotnet")).upper()]}
+    return names or None
+
 # ── the hub folder (hub design 7a) ───────────────────────────────────────────
 # `~/.caddis/hub/**` (and `$CADDIS_HOME/.caddis/hub/**` when CADDIS_HOME is set) holds the hub key, the repo registry,
 # the owner requests and the audit log. An agent that writes there could forge an owner request, so a write by tool or
@@ -336,6 +899,98 @@ def _hub_delete_targets(command: str) -> list[str]:
     for _name, _cwd, _sub, args in _tool_calls(command, None, _HUB_DELETERS):
         out += [a for a in args if not a.startswith(("-", ">", "<"))]  # cmd flags (`/s`) never name the hub
     return out
+
+
+# ── the session transcripts (owner chat approval evidence) ─────────────────
+# owner_switch_approval reads the owner's answers from '<config>/projects/<slug>/<session_id>.jsonl' ('<config>' is
+# CLAUDE_CONFIG_DIR or ~/.claude). An agent that wrote a transcript could forge a Yes, so an agent write there (by
+# tool, or a shell redirection, tee, cp/mv, Set-Content, sed -i, rm, truncate, ...) denies; reads stay free. A path
+# with a '.claude' segment and then a 'projects' segment denies whatever its root: the backstop. Known limits (it is
+# not a boundary): an interpreter one-liner, a script that writes the file, a path built at run time. No caddis script
+# writes these files; Claude Code writes them itself, not through a tool call.
+_WHY_TRANSCRIPT = ("writes a Claude Code session transcript (<config>/projects/**/*.jsonl); "
+                   "only Claude Code writes there")
+_TRANSCRIPT_ODD = re.compile(r"[*?\[]|~\d")  # a glob, or an 8.3 short name (`0123AB~1.JSO`)
+_CLAUDE_CONFIG_VAR = re.compile(r"\$\{?env:claude_config_dir\}?|\$\{claude_config_dir\}|\$claude_config_dir\b"
+                                r"|%claude_config_dir%", re.I)
+
+
+def _claude_config_dir() -> str:
+    """Claude Code's config folder: CLAUDE_CONFIG_DIR, or ~/.claude."""
+    raw = (os.environ.get("CLAUDE_CONFIG_DIR") or "").strip()
+    return raw or os.path.join(os.path.expanduser("~"), ".claude")
+
+
+def _transcript_flat(text: str, shell: bool) -> str:
+    """'text' lower-cased, and for a shell with quotes and escapes removed: the text the cheap tests read."""
+    low = text.lower()
+    if not shell:
+        return low
+    low = low.replace('"', "").replace("'", "")
+    return re.sub(r"[\\`](.)", r"\1", low) if "\\" in low or "`" in low else low
+
+
+def _maybe_transcript(flat: str, shell: bool = False) -> bool:
+    """The cheap test: 'flat' (_transcript_flat) names a .jsonl, or names `.claude`, `projects`, CLAUDE_CONFIG_DIR or
+    an 8.3 short name (`PROJE~1`, `0123AB~1.JSO`), or in a shell holds a glob: a glob or a short name can open a
+    transcript without the text `.jsonl` or `projects` (`~/*claude/project?/x/y.json?`), so the path test then runs."""
+    return (".jsonl" in flat or ".claude" in flat or "projects" in flat or "claude_config_dir" in flat
+            or bool(re.search(r"~\d", flat)) or (shell and bool(_HUB_GLOB.search(flat))))
+
+
+def _transcript_name(seg: str, shell: bool) -> bool:
+    """Segment 'seg' can open a .jsonl file: its name, an 8.3 short name, or (in a shell) a glob."""
+    return seg.endswith(".jsonl") or bool(re.search(r"~\d", seg)) or (shell and bool(_HUB_GLOB.search(seg)))
+
+
+def _transcript_seg(seg: str, name: str, shell: bool) -> bool:
+    """Segment 'seg' can open folder 'name': its name, (in a shell) a glob that matches it (also `*claude` for
+    `.claude`: PowerShell globs match a dot name), or any 8.3 short name."""
+    return (_hub_seg_is(seg, name, shell) or bool(re.search(r"~\d", seg))
+            or (shell and bool(_HUB_GLOB.search(seg)) and fnmatch.fnmatchcase(name, seg)))
+
+
+def transcript_write_reason(path: str, shell: bool = False) -> str:
+    """The deny reason when 'path' is a .jsonl file under the Claude Code projects folder, else ''. 'shell' is True
+    for a path that a shell reads (quotes, escapes and globs apply)."""
+    if not isinstance(path, str) or not _maybe_transcript(_transcript_flat(path, shell), shell):  # most writes stop here
+        return ""
+    config = _claude_config_dir().replace("\\", "/")
+    raw = _CLAUDE_CONFIG_VAR.sub(lambda _m: config, path.strip().strip("'\""))
+    projects = os.path.normcase(os.path.realpath(os.path.join(_claude_config_dir(), "projects")))
+    for spelling in _hub_spellings(raw, shell):
+        clean = _hub_clean(_HOME_VAR.sub("~", spelling))
+        parts = _hub_parts(clean)
+        if not parts or not _transcript_name(parts[-1], shell):
+            continue
+        if any(_transcript_seg(parts[i], ".claude", shell) and _transcript_seg(parts[i + 1], "projects", shell)
+               for i in range(len(parts) - 2)):
+            return _WHY_TRANSCRIPT
+        if clean.startswith("//"):  # never resolve a UNC path (a network call)
+            continue
+        full = os.path.normcase(os.path.realpath(os.path.abspath(os.path.normpath(_home_path(clean)))))
+        if full.startswith(projects.rstrip(os.sep) + os.sep):
+            return _WHY_TRANSCRIPT
+    return ""
+
+
+def _transcript_shell_safe(text: str, targets: list) -> str:
+    """The deny reason when a shell command writes or deletes a session transcript, else ''. 'targets' are the
+    command's write targets; delete targets come from the hub rule's tokenizer. An error is "no match"."""
+    try:
+        low = text.lower()
+        if not _maybe_transcript(_transcript_flat(text, True), True):  # cheap test first: the tokenizer runs only then
+            return ""
+        if "claude_config_dir" in low:  # the tokenizer splits on '$', so spell the folder out first
+            config = _claude_config_dir().replace("\\", "/")
+            text = _CLAUDE_CONFIG_VAR.sub(lambda _m: config, text)
+            targets = list(targets) + _shell_write_targets(text)
+        for target in list(targets) + _hub_delete_targets(text):
+            if transcript_write_reason(target, shell=True):
+                return f"shell command {_WHY_TRANSCRIPT}"
+    except Exception:  # noqa: BLE001 - fail open for this rule only; the other rules still run
+        return ""
+    return ""
 
 
 def classify_read(file_path: str) -> tuple[str, str]:
@@ -699,8 +1354,15 @@ _WHY_PUSH_NO_VERIFY = "git push --no-verify skips the env-file push check; push 
 _WHY_HOOKS_PATH = "changing core.hooksPath skips the env-file push check; keep the default hooks path"
 _GCFG_VALUE_OPTS = {"-f", "--file", "--blob", "-t", "--type", "--default", "--comment", "--value"}
 _GCFG_READ_OPTS = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool",
-                   "-l", "--list", "-e", "--edit"}
+                   "-l", "--list"}
 _GCFG_WRITE_KEY_ONLY = {"--unset", "--unset-all"}
+_GCFG_EDIT_OPTS = {"-e", "--edit"}  # opens the config file in an editor: a write
+
+
+def _gcfg_long_prefix(low: str, full: str, min_len: int) -> bool:
+    """git accepts any unique prefix of a long option: `--edi` is `--edit`, `--unset-a` is `--unset-all`, `--fil` is
+    `--file`. An ambiguous prefix (`--uns`) is matched too: git refuses it, so treating it as the option is safe."""
+    return low.startswith("--") and "=" not in low and len(low) >= min_len and full.startswith(low)
 
 
 def _is_env_file_name(path: str) -> bool:
@@ -838,6 +1500,7 @@ def _config_writes_hooks_path(args: list[str]) -> bool:
     positional: list[str] = []
     read_flag = False
     write_key_only = False
+    edit_flag = False
     after_dashdash = False
     i = 0
     while i < len(args):
@@ -853,20 +1516,38 @@ def _config_writes_hooks_path(args: list[str]) -> bool:
         low = arg.lower()
         if low in _GCFG_READ_OPTS:
             read_flag = True
-        elif low in _GCFG_WRITE_KEY_ONLY:
+        elif low in _GCFG_EDIT_OPTS or _gcfg_long_prefix(low, "--edit", 3):
+            edit_flag = True
+        elif low in _GCFG_WRITE_KEY_ONLY or _gcfg_long_prefix(low, "--unset-all", 4):
             write_key_only = True
-        elif low in _GCFG_VALUE_OPTS:
+        elif low in _GCFG_VALUE_OPTS or any(_gcfg_long_prefix(low, opt, 3) for opt in _GCFG_VALUE_OPTS if opt[1] == "-"):
             i += 2
             continue
-        elif arg.startswith(("-f", "-t")) and not arg.startswith("--") and len(arg) > 2:
-            pass
+        elif arg.startswith("-") and not arg.startswith("--") and len(arg) > 2:
+            # Bundled short flags (`-ze`). `-f` and `-t` take the rest of the token as their value, or the next token
+            # when they end the bundle (`-zf <file>`).
+            value_next = False
+            for j, ch in enumerate(arg[1:], 1):
+                if ch in "ft":
+                    value_next = j == len(arg) - 1
+                    break
+                if ch == "e":
+                    edit_flag = True
+                    break
+            if value_next:
+                i += 2
+                continue
         elif not arg.startswith("-"):
             positional.append(arg)
         i += 1
+    if edit_flag:
+        return True
     if read_flag or not positional:
         return False
     first = positional[0].strip().lower()
-    if first in ("get", "list", "edit"):
+    if first == "edit":
+        return True
+    if first in ("get", "list"):
         return False
     if first == "set":
         return len(positional) >= 3 and _is_hooks_path_key(positional[1])
@@ -1651,7 +2332,8 @@ def classify_bash(command: str, root: str | None = None) -> tuple[str, str]:
     # SAME file was denied via Edit and waved through via `echo ... > .env`. Observed live: a phase
     # blocked on Edit, then written by a shell command minutes later. Delegating to classify_write
     # rather than restating its patterns is the point — two copies of a secret list would drift.
-    for _target in _shell_write_targets(data_free):
+    _targets = _shell_write_targets(data_free)
+    for _target in _targets:
         if hub_dir_reason(_target, shell=True):  # the shell reads quotes, escapes and globs; a tool path does not
             return "deny", f"shell command {_WHY_HUB}"
         _tier, _why = classify_write(_target)
@@ -1664,6 +2346,16 @@ def classify_bash(command: str, root: str | None = None) -> tuple[str, str]:
     _hub = _hub_delete_safe(data_free)
     if _hub:
         return "deny", _hub
+    _transcript = _transcript_shell_safe(data_free, _targets)
+    if _transcript:
+        return "deny", _transcript
+    # Whole text: a heredoc body can carry the switch. Off only while an owner chat approval is checked again.
+    _switch = "" if _switch_rules_off else _switch_shell_safe(c, _targets, root)
+    if _switch:
+        return "deny", _switch
+    _reg = _reg_import_safe(c)  # always on: a .reg file can set a switch with no name in the command
+    if _reg:
+        return "deny", _reg
 
     # ── deny: an inline python/node/etc. one-liner that touches a secret env file ──
     if _INLINE_ENV.search(c) and not env_files_allowed():
@@ -1738,6 +2430,12 @@ def decide(tool_name: str, tool_input, allow_patterns: list[str], root: str | No
     if tool_name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
         target = str(tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or "")
         tier, reason = classify_write(target) if target else ("allow", "")
+        if tier != "deny" and transcript_write_reason(target):
+            return "deny", _WHY_TRANSCRIPT
+        if tier != "deny" and is_switch_file(target, root=root) and not _switch_rules_off:
+            why = switch_tool_reason(tool_name, target, tool_input, root)
+            if why:
+                return "deny", why
     elif tool_name == "apply_patch":
         raw_cmd = tool_input.get("command")
         paths: list[str] = []
@@ -1756,6 +2454,11 @@ def decide(tool_name: str, tool_input, allow_patterns: list[str], root: str | No
         deny = next(((t, r) for _p, t, r in tiers if t == "deny"), None)
         if deny:
             return deny
+        if any(transcript_write_reason(p) for p in paths):
+            return "deny", _WHY_TRANSCRIPT
+        why = _patch_switch_reason(raw_cmd, root) if isinstance(raw_cmd, str) and not _switch_rules_off else ""
+        if why:
+            return "deny", why
         return next(((t, r) for p, t, r in tiers if t == "ask" and not _allow_listed(p, allow_patterns)),
                     ("allow", ""))
     elif tool_name in ("Bash", "PowerShell"):
@@ -1975,6 +2678,149 @@ def _note(feature: str, exc: BaseException, root=None) -> None:
         pass  # the ledger must never block the tool call
 
 
+# ── owner chat approval of a guard switch (owner decision, 13 Dec 2026) ─────
+# An agent may change a guard switch only right after the owner picked a Yes answer that names the switch ("Yes, set
+# CADDIS_GUARD_MODE") to an interactive question (AskUserQuestion) that names it too, in that session: interactive Claude Code only, never headless, never a
+# subagent. The answer is read from the transcript the payload names (not from env). Only a switch deny pays for the
+# read. The parser is a minimal copy of scripts/caddis_roadmap.py _owner_chat_candidate (this hook imports nothing
+# from scripts/): non-sidechain lines, tool_use ids mapped to names from assistant lines, a user line with a parseable
+# timestamp, a non-error tool_result for AskUserQuestion and a non-empty dict[str, str] toolUseResult.answers; the
+# newest by timestamp, then order. guard_agy.py has no such path: agy has no AskUserQuestion.
+_CHAT_MAX_AGE_S = 30 * 60
+_CHAT_MAX_FUTURE_S = 2 * 60
+_CHAT_SID = re.compile(r"^[0-9a-fA-F-]{8,64}$")
+_SUBAGENT_KEYS = ("agent_id", "agent_type")  # Claude Code hooks docs: set in a subagent (agent_type also with --agent)
+
+
+def _newest_owner_answer(path: str):
+    """(timestamp, ((question, answer), ...)) of the newest real AskUserQuestion answer in transcript 'path',
+    or None."""
+    import datetime
+    tool_names: dict = {}
+    multi: dict = {}  # tool_use id -> {question: labels} for each multiSelect question it asked
+    best = None
+    order = 0
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            if '"tool_use' not in line and "toolUseResult" not in line:  # cheap test: every line that counts has one
+                continue
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue  # a torn line
+            if not isinstance(obj, dict) or bool(obj.get("isSidechain")):
+                continue
+            msg = obj.get("message")
+            content = msg.get("content") if isinstance(msg, dict) else None
+            if not isinstance(content, list):
+                continue
+            if obj.get("type") == "assistant":
+                for item in content:
+                    if isinstance(item, dict) and item.get("type") == "tool_use":
+                        tid, name = item.get("id"), item.get("name")
+                        if isinstance(tid, str) and tid and isinstance(name, str):
+                            tool_names[tid] = name
+                            if name == "AskUserQuestion":
+                                multi[tid] = _multi_select_labels(item.get("input"))
+                continue
+            if obj.get("type") != "user" or not isinstance(obj.get("timestamp"), str):
+                continue
+            try:
+                ts = datetime.datetime.fromisoformat(obj["timestamp"].replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            ts = ts if ts.tzinfo else ts.replace(tzinfo=datetime.timezone.utc)
+            asked = next((item["tool_use_id"] for item in content if isinstance(item, dict)
+                          and item.get("type") == "tool_result" and isinstance(item.get("tool_use_id"), str)
+                          and tool_names.get(item["tool_use_id"]) == "AskUserQuestion"
+                          and not bool(item.get("is_error"))), None)
+            if asked is None:
+                continue
+            result = obj.get("toolUseResult")
+            answers = result.get("answers") if isinstance(result, dict) else None
+            if (not isinstance(answers, dict) or not answers
+                    or not all(isinstance(k, str) and isinstance(v, str) for k, v in answers.items())):
+                continue
+            order += 1
+            if best is None or (ts, order) >= (best[0], best[1]):
+                labels = multi.get(asked) or {}
+                # An answer that holds two or more labels of a multiSelect question ("Yes, No") is no answer.
+                best = (ts, order, tuple((q, "" if _label_count(a, labels.get(q, ())) > 1 else a)
+                                         for q, a in answers.items()))
+    return None if best is None else (best[0], best[2])
+
+
+def _multi_select_labels(tool_input) -> dict:
+    """{question: (label, ...)} for each multiSelect question in an AskUserQuestion input."""
+    questions = tool_input.get("questions") if isinstance(tool_input, dict) else None
+    out: dict = {}
+    for q in questions if isinstance(questions, list) else []:
+        if isinstance(q, dict) and q.get("multiSelect") is True and isinstance(q.get("question"), str):
+            options = q.get("options") if isinstance(q.get("options"), list) else []
+            out[q["question"]] = tuple(o["label"] for o in options
+                                       if isinstance(o, dict) and isinstance(o.get("label"), str) and o["label"])
+    return out
+
+
+def _label_count(answer: str, labels) -> int:
+    """How many of 'labels' the comma-joined multiSelect 'answer' holds, each as a whole item."""
+    return sum(bool(re.search(r"(?:^|,)\s*" + re.escape(label) + r"\s*(?:,|$)", answer)) for label in labels)
+
+
+def _owner_switch_approval(data: dict, names) -> bool:
+    import datetime
+    if not names or _headless() or f"{_ENV_PREFIX}_HEADLESS" in os.environ:
+        return False
+    if not os.environ.get("CLAUDECODE") or os.environ.get("CLAUDE_CODE_ENTRYPOINT") != "cli":
+        return False
+    if any(data.get(key) not in (None, "") for key in _SUBAGENT_KEYS):
+        return False
+    sid, path = data.get("session_id"), data.get("transcript_path")
+    if not (isinstance(sid, str) and _CHAT_SID.match(sid) and isinstance(path, str) and path):
+        return False
+    full = os.path.realpath(path)
+    projects = os.path.realpath(os.path.join(_claude_config_dir(), "projects"))
+    if (os.path.normcase(os.path.dirname(os.path.dirname(full))) != os.path.normcase(projects)
+            or os.path.basename(full) != f"{sid}.jsonl"):
+        return False  # only '<config>/projects/<slug>/<session_id>.jsonl'
+    newest = _newest_owner_answer(full)
+    if newest is None:
+        return False
+    ts, pairs = newest
+    age = (datetime.datetime.now(datetime.timezone.utc) - ts).total_seconds()
+    if age > _CHAT_MAX_AGE_S or age < -_CHAT_MAX_FUTURE_S:
+        return False
+    return all(any(name.lower() in q.lower() and re.match(r"yes\b", a.strip(), re.I) and name.lower() in a.lower()
+                   for q, a in pairs) for name in names)
+
+
+def owner_switch_approval(data: dict, names) -> bool:
+    """True only when the owner picked a Yes answer, in this interactive main session within the last 30 minutes, and
+    for every switch in 'names' both the question and the chosen answer name it ("Yes, set CADDIS_GUARD_MODE"). Any error is False: the check never opens the guard on error."""
+    try:
+        return _owner_switch_approval(data, names) is True
+    except Exception:  # noqa: BLE001 - the switch deny stands
+        return False
+
+
+def _owner_switch_recheck(data: dict, tool_name: str, tool_input, allow: list, root: str,
+                          tier: str, reason: str) -> tuple[str, str]:
+    """A switch deny, checked again with the switch rules off when the owner approved every switch the call changes.
+    Every other rule still runs in that second pass: a call that also does something else that denies still denies."""
+    global _switch_rules_off
+    try:
+        names = switch_change_names(tool_name, tool_input, root)
+    except Exception:  # noqa: BLE001 - no names, no approval
+        names = None
+    if not names or not owner_switch_approval(data, names):
+        return tier, reason
+    _switch_rules_off = True
+    try:
+        return decide(tool_name, tool_input, allow, root)
+    finally:
+        _switch_rules_off = False
+
+
 def hook_decision(data: dict) -> tuple[str, str]:
     """The tier and reason for one PreToolUse payload. Raises on an internal error; main() decides what then."""
     tool_name = data.get("tool_name", "")
@@ -1982,7 +2828,10 @@ def hook_decision(data: dict) -> tuple[str, str]:
     root = data.get("cwd") or os.getcwd()
     if guard_disabled(root):
         return "allow", ""  # interactive env kill switch: bypass every tier, defer to normal permission handling
-    tier, reason = decide(tool_name, tool_input, _load_allow(root), root)
+    allow = _load_allow(root)
+    tier, reason = decide(tool_name, tool_input, allow, root)
+    if tier == "deny" and _WHY_SWITCH in reason and not reason.startswith("guard error"):
+        tier, reason = _owner_switch_recheck(data, tool_name, tool_input, allow, root, tier, reason)
     if tier != "deny" and tool_name in ("Bash", "PowerShell") and isinstance(tool_input, dict):
         lock_tier, lock = tree_lock_check(str(tool_input.get("command", "")), root)
         if lock_tier == "deny" or (lock_tier == "ask" and tier == "allow"):

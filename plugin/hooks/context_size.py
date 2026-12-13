@@ -13,6 +13,13 @@ At warn and at force, a session that is not headless first gets one sentence tha
 (`caddis_facts.py add --session-id <id> --kind <kind> "<text>"`). An auto or idle compaction can come before
 the checkpoint, and the facts file (.caddis/session-state/<id>.facts) is what the next context reads back.
 The sentence is left out when caddis_facts.py is not installed. A headless session never gets it.
+
+On UserPromptSubmit it also shows a resume-check miss (handoff-resume-check Phase 2). The Stop hook
+(session_end.py) writes `.caddis/session-state/<id>.resume`; when it says `miss`, this hook prints one
+`[caddis] RESUME CHECK: ...` notice with the rows that are not in the task list and the commands that fix it.
+The marker's `notified` field (a sha1 of the missing row numbers) keeps the notice to once per distinct
+missing set. The notice and a context message share ONE output object, joined by a blank line. This path
+does not import session_state (a large module): it walks up to `.git` and reads one small JSON file.
 """
 import json
 import os
@@ -176,98 +183,199 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+_RESUME_MAX_ROWS = 5
+
+
+def _repo_root(start: str) -> str | None:
+    """The nearest folder at or above `start` holding `.git` (a folder, or a worktree's file); None outside a repo."""
+    current = os.path.abspath(start)
+    while True:
+        if os.path.exists(os.path.join(current, ".git")):
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
+def _artifact_dir(root: str) -> str:
+    try:
+        from claudster_config import artifact_root
+        return str(artifact_root(root))
+    except Exception:
+        return os.path.join(root, ".caddis")
+
+
+def _caddis_run_prefix() -> str:
+    try:
+        from caddis_run import stable_prefix
+        return stable_prefix()
+    except Exception:
+        home = os.path.join(os.path.expanduser("~"), ".caddis", "bin", "caddis_run.py").replace("\\", "/")
+        return f'python "{home}"'
+
+
+def _resume_notice(data: dict) -> str:
+    """The resume-check notice for this prompt, or "". UserPromptSubmit only.
+
+    Prints when the marker of the Stop hook says `miss` and its `notified` differs from a sha1 of the sorted
+    missing row numbers; then writes that sha1 to `notified`, so the same set is shown once. Never raises."""
+    try:
+        if str(data.get("hook_event_name") or "").strip() != "UserPromptSubmit":
+            return ""
+        slug = "".join(c for c in str(data.get("session_id") or "") if c.isalnum() or c in "-_")[:64]
+        if not slug:
+            return ""
+        root = _repo_root(str(data.get("cwd") or "").strip() or os.getcwd())
+        if not root:
+            return ""
+        marker = os.path.join(_artifact_dir(root), "session-state", slug + ".resume")
+        try:
+            with open(marker, encoding="utf-8") as fh:
+                state = json.load(fh)
+        except (OSError, ValueError):
+            return ""
+        if not isinstance(state, dict) or state.get("state") != "miss":
+            return ""
+        missing = [m for m in state.get("missing") or [] if isinstance(m, list) and len(m) == 2]
+        relay = str(state.get("relay") or "")
+        if not missing or not relay:
+            return ""
+        import hashlib
+
+        keys = sorted(str(num) or str(subject) for num, subject in missing)
+        digest = hashlib.sha1(json.dumps(keys).encode("utf-8")).hexdigest()
+        if state.get("notified") == digest:
+            return ""
+        expected = int(state.get("expected") or 0)
+        loaded = int(state.get("loaded") or 0)
+        shown = "; ".join("#%s %s" % (num, subject) for num, subject in missing[:_RESUME_MAX_ROWS])
+        if len(missing) > _RESUME_MAX_ROWS:
+            shown += "; +%d more" % (len(missing) - _RESUME_MAX_ROWS)
+        text = (
+            f"[caddis] RESUME CHECK: {expected - loaded} of {expected} open rows of .caddis/relay/{relay}.tasks.md "
+            f"are not in your task list: {shown}. Load each with TaskCreate (subject unchanged). If one is done, "
+            f'close it: {_caddis_run_prefix()} session_state.py tasks-close --relay {relay} --row <#> --reason "<why>".'
+        )
+        state["notified"] = digest
+        tmp = marker + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps(state, ensure_ascii=False) + "\n")
+            os.replace(tmp, marker)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            return ""  # could not record it: stay silent rather than repeat on every prompt
+        return text
+    except Exception:
+        return ""
+
+
+def _context_message(data: dict) -> str | None:
+    """The context-size advisory for this event, or None."""
+    session_id = str(data.get("session_id") or "").strip()
+    transcript_path = str(data.get("transcript_path") or "").strip()
+    hook_event_name = str(data.get("hook_event_name") or "").strip()
+    if not session_id or not transcript_path or not hook_event_name:
+        return None
+    if "/" in session_id or "\\" in session_id or session_id in (".", ".."):
+        return None
+
+    WARN = _env_int("CADDIS_CTX_WARN", 200000)
+    FORCE = _env_int("CADDIS_CTX_FORCE", 280000)
+
+    n = last_context(transcript_path)
+    if n is None:
+        return None
+
+    if n >= FORCE:
+        level = "force"
+    elif n >= WARN:
+        level = "warn"
+    else:
+        level = "ok"
+
+    sessions_dir = os.path.join(os.path.expanduser("~"), ".caddis", "sessions")
+    state_file = os.path.join(sessions_dir, f"{session_id}.ctxlevel")
+
+    stored_level = "ok"
+    try:
+        with open(state_file, encoding="utf-8") as fh:
+            raw = fh.read().strip()
+        if raw in _LEVEL_RANK:
+            stored_level = raw
+    except OSError:
+        pass
+
+    try:
+        os.makedirs(sessions_dir, exist_ok=True)
+        with open(state_file, "w", encoding="utf-8") as fh:
+            fh.write(level)
+    except OSError:
+        pass
+
+    risen = _LEVEL_RANK[level] > _LEVEL_RANK[stored_level]
+    should_emit = (
+        risen
+        or (level == "force" and hook_event_name == "UserPromptSubmit")
+    )
+    if not should_emit:
+        return None
+
+    unattended = _unattended()
+    unattended_max = _env_int("CADDIS_UNATTENDED_MAX_FORCE", 6)
+    unattended_count = 0
+    if unattended and level == "force":
+        count_file = os.path.join(sessions_dir, f"{session_id}.unattended")
+        try:
+            with open(count_file, encoding="utf-8") as fh:
+                unattended_count = int(fh.read().strip())
+        except (OSError, ValueError):
+            unattended_count = 0
+        if risen:
+            unattended_count += 1
+            try:
+                os.makedirs(sessions_dir, exist_ok=True)
+                with open(count_file, "w", encoding="utf-8") as fh:
+                    fh.write(str(unattended_count))
+            except OSError:
+                pass
+
+    msg = _message(
+        level,
+        n,
+        WARN,
+        FORCE,
+        session_id,
+        unattended=unattended,
+        unattended_count=unattended_count,
+        unattended_max=unattended_max,
+        cwd=str(data.get("cwd") or "").strip(),
+    )
+    return msg or None
+
+
 def main() -> None:
     try:
         data = json.load(sys.stdin)
         if not isinstance(data, dict):
             return
-        session_id = str(data.get("session_id") or "").strip()
-        transcript_path = str(data.get("transcript_path") or "").strip()
-        hook_event_name = str(data.get("hook_event_name") or "").strip()
-        if not session_id or not transcript_path or not hook_event_name:
-            return
-        if "/" in session_id or "\\" in session_id or session_id in (".", ".."):
-            return
-
-        WARN = _env_int("CADDIS_CTX_WARN", 200000)
-        FORCE = _env_int("CADDIS_CTX_FORCE", 280000)
-
-        n = last_context(transcript_path)
-        if n is None:
-            return
-
-        if n >= FORCE:
-            level = "force"
-        elif n >= WARN:
-            level = "warn"
-        else:
-            level = "ok"
-
-        sessions_dir = os.path.join(os.path.expanduser("~"), ".caddis", "sessions")
-        state_file = os.path.join(sessions_dir, f"{session_id}.ctxlevel")
-
-        stored_level = "ok"
+        notice = _resume_notice(data)
         try:
-            with open(state_file, encoding="utf-8") as fh:
-                raw = fh.read().strip()
-            if raw in _LEVEL_RANK:
-                stored_level = raw
-        except OSError:
-            pass
-
-        try:
-            os.makedirs(sessions_dir, exist_ok=True)
-            with open(state_file, "w", encoding="utf-8") as fh:
-                fh.write(level)
-        except OSError:
-            pass
-
-        risen = _LEVEL_RANK[level] > _LEVEL_RANK[stored_level]
-        should_emit = (
-            risen
-            or (level == "force" and hook_event_name == "UserPromptSubmit")
-        )
-        if not should_emit:
+            msg = _context_message(data)
+        except Exception:
+            msg = None
+        text = "\n\n".join(part for part in (notice, msg) if part)
+        if not text:
             return
-
-        unattended = _unattended()
-        unattended_max = _env_int("CADDIS_UNATTENDED_MAX_FORCE", 6)
-        unattended_count = 0
-        if unattended and level == "force":
-            count_file = os.path.join(sessions_dir, f"{session_id}.unattended")
-            try:
-                with open(count_file, encoding="utf-8") as fh:
-                    unattended_count = int(fh.read().strip())
-            except (OSError, ValueError):
-                unattended_count = 0
-            if risen:
-                unattended_count += 1
-                try:
-                    os.makedirs(sessions_dir, exist_ok=True)
-                    with open(count_file, "w", encoding="utf-8") as fh:
-                        fh.write(str(unattended_count))
-                except OSError:
-                    pass
-
-        msg = _message(
-            level,
-            n,
-            WARN,
-            FORCE,
-            session_id,
-            unattended=unattended,
-            unattended_count=unattended_count,
-            unattended_max=unattended_max,
-            cwd=str(data.get("cwd") or "").strip(),
-        )
-        if not msg:
-            return
-
         out = {
-            "systemMessage": msg,
+            "systemMessage": text,
             "hookSpecificOutput": {
-                "hookEventName": hook_event_name,
-                "additionalContext": msg,
+                "hookEventName": str(data.get("hook_event_name") or "").strip(),
+                "additionalContext": text,
             },
         }
         print(json.dumps(out), flush=True)

@@ -208,7 +208,7 @@ TRUST_STATUS_VALUES: frozenset[str] = frozenset({
 # fuzzy matching: "in-progress" is not close to "doing" by spelling. `open`/`doing`/`done` are the parking-lot
 # words, `proposed` is the plan word for "written, not yet agreed".
 STATUS_SYNONYMS: dict[str, str] = {
-    "in-progress": "doing", "in_progress": "doing", "inprogress": "doing", "in progress": "doing",
+    "in-progress": "doing", "in_progress": "doing", "inprogress": "doing",
     "active": "doing", "wip": "doing", "started": "doing",
     "final": "done", "complete": "done", "completed": "done", "closed": "done", "finished": "done",
     "resolved": "done",

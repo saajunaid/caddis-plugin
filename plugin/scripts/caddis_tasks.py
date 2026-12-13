@@ -22,6 +22,8 @@ from typing import Iterator
 VALID_STATUSES = ("pending", "in_progress", "completed", "blocked")
 _SAFE_WS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _NUM_ID_RE = re.compile(r"^T?(\d+)$", re.I)
+_UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
+_CLOSED_ADOPT_STATUSES = ("completed", "done", "deleted")
 
 
 @contextlib.contextmanager
@@ -104,7 +106,7 @@ def _parse_tasks_document(text: str) -> tuple[list[str], list[dict], list[str], 
     for idx, raw in enumerate(raw_lines):
         if not _is_table_line(raw):
             continue
-        cells = [c.strip() for c in raw.strip()[1:-1].split("|")]
+        cells = [c.strip().replace("\\|", "|") for c in _UNESCAPED_PIPE.split(raw.strip()[1:-1])]
         if all(set(c) <= {"-", ":", " "} for c in cells):
             continue
         lower = [c.lower() for c in cells]
@@ -118,7 +120,7 @@ def _parse_tasks_document(text: str) -> tuple[list[str], list[dict], list[str], 
     tasks: list[dict] = []
     end_idx = header_idx + 1
     while end_idx < len(raw_lines) and _is_table_line(raw_lines[end_idx]):
-        cells = [c.strip() for c in raw_lines[end_idx].strip()[1:-1].split("|")]
+        cells = [c.strip().replace("\\|", "|") for c in _UNESCAPED_PIPE.split(raw_lines[end_idx].strip()[1:-1])]
         end_idx += 1
         if all(set(c) <= {"-", ":", " "} for c in cells):
             continue
@@ -357,6 +359,28 @@ def clear_tasks(repo: Path | str, *, workstream: str = "default", completed_only
     return removed
 
 
+def adopt_tasks_file(repo: Path | str, workstream: str = "default") -> dict:
+    """Convert a 3-column resumed tasks file in place into a 9-column caddis_task_* list."""
+    path = resolve_tasks_file(repo, workstream)
+    if not path.is_file():
+        return {"adopted": 0, "already": False, "missing": True}
+    with _file_lock(path):
+        if not path.is_file():
+            return {"adopted": 0, "already": False, "missing": True}
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        if any(line.strip().lower().startswith("| id |") for line in raw.splitlines()):
+            return {"adopted": 0, "already": True, "missing": False}
+        open_tasks: list[dict] = []
+        for task in list_tasks(repo, workstream):
+            st = "in_progress" if task["status"] == "**in progress**" else task["status"]
+            if st in _CLOSED_ADOPT_STATUSES:
+                continue
+            task["status"] = st
+            open_tasks.append(task)
+        _write_tasks(repo, workstream, open_tasks)
+    return {"adopted": len(open_tasks), "already": False, "missing": False}
+
+
 # Session task states (`session_state.py` render) -> this list's states. `done` and `deleted` both close a row.
 _SESSION_STATUS = {
     "pending": "pending", "in_progress": "in_progress", "**in progress**": "in_progress", "blocked": "blocked",
@@ -460,6 +484,7 @@ if __name__ == "__main__":
     p_upd.add_argument("--blocked-by", default=None)
     p_clr = sub.add_parser("clear")
     p_clr.add_argument("--all", dest="clear_all", action="store_true", default=False)
+    sub.add_parser("adopt")
     args = parser.parse_args()
     if args.cmd == "list":
         rows = list_tasks(args.repo, args.workstream, status=args.status)
@@ -486,3 +511,12 @@ if __name__ == "__main__":
     elif args.cmd == "clear":
         removed = clear_tasks(args.repo, workstream=args.workstream, completed_only=not args.clear_all)
         print(json.dumps({"removed": removed}, indent=2))
+    elif args.cmd == "adopt":
+        path = resolve_tasks_file(args.repo, args.workstream)
+        res = adopt_tasks_file(args.repo, args.workstream)
+        if res["missing"]:
+            print(f"ADOPT: no tasks file at {path}")
+        elif res["already"]:
+            print(f"ADOPT: {path} is already a caddis_task_* list")
+        else:
+            print(f"ADOPT: {res['adopted']} open row(s) of {path} are now a caddis_task_* list")
