@@ -257,10 +257,15 @@ class RoadmapError(Exception):
 AUTH_ENV: dict[str, str] = {}
 
 
+# Variables that point git at one fixed repository. A caller started inside a git hook has them set; inherited by a
+# child git that works in another repository, they would make it read or write the wrong git dir or index.
+GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY")
+
+
 def _quiet_env() -> dict:
-    """The environment for git, gh and the merge chain: never wait for a credential prompt. A fresh dict each call,
-    with AUTH_ENV on top."""
-    env = dict(os.environ)
+    """The environment for git, gh and the merge chain: never wait for a credential prompt, and never inherit a
+    variable that pins git to one repository (GIT_LOCATION_ENV). A fresh dict each call, with AUTH_ENV on top."""
+    env = {k: v for k, v in os.environ.items() if k.upper() not in GIT_LOCATION_ENV}
     env.update(NO_PROMPT_ENV)
     env.update(AUTH_ENV)
     return env

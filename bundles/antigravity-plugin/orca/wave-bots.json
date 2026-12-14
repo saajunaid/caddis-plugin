@@ -57,6 +57,15 @@
       "effort": "high",
       "permission": "full-access",
       "github": true
+    },
+    {
+      "name": "core",
+      "role": "coordinator",
+      "agent": "claude",
+      "model": "claude-sonnet-5-5",
+      "effort": "low",
+      "permission": "full-access",
+      "github": true
     }
   ]
 }

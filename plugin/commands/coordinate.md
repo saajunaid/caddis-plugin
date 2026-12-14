@@ -396,6 +396,13 @@ and 7.3. While the queue is frozen (section 5 step 1), do steps 3.1 to 3.3 only.
     ```
     Exit 0 with `already recorded` is success (a retry). Then delete the ack file: the item has left
     `merging`.
+    Then move the local checkout of the repo to the merge, before the deploy check:
+    ```
+    python "<home>/.caddis/bin/caddis_run.py" caddis_local_sync.py sync --repo-path <repo root>
+    ```
+    It fast-forwards the local default branch and nothing else, and it exits 0 when it skips. Put each `SKIP`, `DEPS` or `INTERRUPTED` line in the
+    merge reply to the PR's sender (the `merged` message of step 3.19). A `DEPS` line means the repo's owner must sync the venv and restart its service. An `INTERRUPTED` line means the merge was killed at its timeout; re-read `HEAD` and `.git/index.lock` (`DEPS` also prints when `HEAD` moved). The sync never blocks
+    the queue.
 16. Find the push run for the merge SHA, then wait until it ends. Run each wait with the Bash tool and
     `run_in_background: true`, and act on its exit notice.
     - Find it once a minute, for at most 10 min:
@@ -432,7 +439,7 @@ and 7.3. While the queue is frozen (section 5 step 1), do steps 3.1 to 3.3 only.
     ```
     It syncs only the opted-in roadmaps and plans whose files changed since their last sync, so most merges make no Confluence call. Exit 0: put its `TRACKER` lines in the report. Any other exit: put one line `WARN: tracker sync exit <n> - <first output line>` in the report and go on. The tracker sync never blocks the merge queue.
 
-    Tell the PR's session and every live peer: `merged <PR> <merge sha>`, then `deployed <PR> ok`. Tell a
+    Tell the PR's session and every live peer: `merged <PR> <merge sha>` (add the `SKIP`, `DEPS` or `INTERRUPTED` lines from step 3.15, and a line for any other non-zero exit of `caddis_local_sync.py`), then `deployed <PR> ok`. Tell a
     stacked PR's session to retarget to the default branch (design 3). Go back to step 3.4.
 
 Stalls (design 7.4): one nudge for a busy, silent session that holds a queue item, and for a green,

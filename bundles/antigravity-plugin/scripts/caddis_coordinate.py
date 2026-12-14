@@ -32,6 +32,7 @@ except ModuleNotFoundError as exc:
 
 
 _TIMEOUT = 10
+STAKE_GIT_TIMEOUT = _TIMEOUT  # production 10 s; tests monkeypatch higher on busy Windows shards
 _SHA = re.compile(r"[0-9a-fA-F]{40}")  # a full git commit SHA
 SCHEMA = 1
 _READ_SCHEMAS = (SCHEMA - 1, SCHEMA)  # readers accept N and N-1 (spec section 9)
@@ -45,10 +46,11 @@ _URL = re.compile(
 )
 
 
-def _run(args: list[str], cwd: Path | None = None, timeout: float = _TIMEOUT) -> subprocess.CompletedProcess[str]:
+def _run(args: list[str], cwd: Path | None = None, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
     # utf-8 explicitly: the Windows default code page garbles non-ASCII paths and titles.
+    limit = _TIMEOUT if timeout is None else timeout
     return subprocess.run(args, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=timeout, creationflags=_NO_WINDOW)
+                          timeout=limit, creationflags=_NO_WINDOW)
 
 
 def repo_id(remote_name_with_owner: str | None, is_fork_of: str | None, git_root: Path) -> str:
@@ -1917,10 +1919,11 @@ def stake_report(agents: list[dict], roots: list[str]) -> list[tuple[str, str, s
 
 def _repo_roots(repo: Path) -> list[str]:
     """Return the checkout and every worktree of the repo at `repo`. Raise OSError when git cannot tell."""
+    timeout = STAKE_GIT_TIMEOUT
     try:
-        result = _run(["git", "-C", str(repo), "worktree", "list", "--porcelain"])
+        result = _run(["git", "-C", str(repo), "worktree", "list", "--porcelain"], timeout=timeout)
     except subprocess.TimeoutExpired as exc:
-        raise OSError(f"git worktree list timed out after {_TIMEOUT} s") from exc
+        raise OSError(f"git worktree list timed out after {timeout} s") from exc
     if result.returncode != 0:
         detail = " ".join((result.stderr or result.stdout or "").split()) or f"exit {result.returncode}"
         raise OSError(f"git worktree list failed in {repo}: {detail}")

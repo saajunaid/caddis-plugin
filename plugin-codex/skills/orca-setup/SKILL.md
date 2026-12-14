@@ -23,10 +23,10 @@ The script `scripts/caddis_orca_setup.py` does the work. This command only runs 
 ## Step 1 — find the script
 
 Resolve the script path:
-- Plugin install: `${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/scripts/caddis_orca_setup.py`
+- Plugin install: `${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.232/scripts/caddis_orca_setup.py`
 - harness (caddis) checkout: `scripts/caddis_orca_setup.py`
 
-The templates ship beside it: `${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.231/orca/` in the plugin, `claude-harness/orca/` in a checkout.
+The templates ship beside it: `${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.232/orca/` in the plugin, `claude-harness/orca/` in a checkout.
 
 ## Step 2 — dry run first
 
