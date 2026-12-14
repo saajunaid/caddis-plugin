@@ -19,8 +19,10 @@ at CONTINUE. Its lock holds the whole plan (`batch` `<slug>#*`). A plan that ano
 
 Roadmap mode (`--roadmap <slug>`, caddis-next Phase 9) runs `.caddis/roadmaps/<slug>/roadmap.md` as it is on
 `origin/<default>`; the log and STOP file are in `.caddis/roadmaps/<slug>/.local/`; the lock is
-`<git common dir>/caddis-runner/roadmap-<slug>/runner.lock`. It refuses to start (exit 3) on a host that is not the roadmap's
-`Runner host`. Each iteration: `caddis_roadmap.next_batch`; none is `BLOCKED nothing ready` (exit 1, the notification
+`<git common dir>/caddis-runner/roadmap-<slug>/runner.lock`. It refuses to start (exit 3, before the lock) on a host
+that is not the roadmap's `Runner host`, in a repo whose `.caddis/coordinator.md` is in interim mode (an explicit
+opt-out; a repo with no coordinator config is fine), or when orca cannot reach bot:core (`orca bot list --json` lists
+no `core`). Each iteration: `caddis_roadmap.next_batch`; none is `BLOCKED nothing ready` (exit 1, the notification
 carries the `status` line). `next` and the batch claim in the lock happen under one repo-level claim lock, so two
 runners never choose the same batch. Found: print `next: <milestone> <plan>#<phase>`. A phase whose `**Lane:**` line
 is not this engine (a cloud session, the owner, another tool), or that has no Lane line, is not run: the runner adds an
@@ -38,6 +40,22 @@ folder, never the `--repo` checkout); when the roadmap is finished the runner re
 (saying so in the stop line) if not. The caps (hours, sessions, USD per session and in total) are per run, in memory. CONTINUE with the phase already merged on
 origin: `rollup` when every phase of the milestone is merged, then the next batch. A relay `STATUS: OWNER-GATE <r>`
 becomes an `owner-gate` blocker, `STATUS: BLOCKED <r>` an `external` one, and the loop goes on.
+
+Roadmap docs PRs (plan roadmap-runner-waits-bot-core; the 2 Dec 2026 self-merge exception ended): every roadmap write
+(`set`, `block`, `rollup`) runs `caddis_roadmap.py` without `--merge`, so a write that changes the roadmap opens one
+docs PR and stops at "PR open". The runner records the wait (`roadmap-waiting.json`, and the origin text before the
+write in `roadmap-waiting.md`), hands the PR to bot:core with `orca orchestration send --to bot:core --type handoff`
+(body `ready <pr> <sha> reviews: 0 sid: <runner sid8> name: roadmap-runner-<slug>`; the sid8 is made once per
+roadmap and kept in `runner-id.json`), and reads the PR state (`gh api`, never CI) every 60 s for up to 45 min.
+Merged: the record goes, the edit is expected, the run goes on. Else it stops: `BLOCKED waiting for roadmap merge
+<title> <url>` at the wait limit (restartable once merged), `BLOCKED roadmap PR not handed to bot:core <url>` when
+orca fails (the notification holds the paste-ready line; restartable once merged), or `BLOCKED roadmap PR closed
+without a merge: <url>` (the record goes; the owner decides). A write that changed nothing opens no PR and no wait. A
+start with a recorded wait reads that PR first: open stops `BLOCKED still waiting for roadmap merge` (no second PR),
+closed cleans up and stops, merged checks the origin roadmap against the saved text plus the recorded edits, then goes
+on (a difference stops `FAILED roadmap changed` with the `-AcceptRoadmap` hint; `--accept-roadmap` removes the wait
+files). A phase wait and a roadmap wait at once is `FAILED two merge waits recorded`. A rollup that opened more than
+one docs PR stops FAILED, names every URL and hands none of them off.
 
 Context restarts (context-handoff Phase 15): a headless session at the 280k stop line ends `STATUS: BLOCKED context
 <n>` (the context_size hook tells it to). The runner then starts a fresh session for the SAME batch when HEAD moved
@@ -72,7 +90,9 @@ Snapshot guard: one baseline across the whole run. The Milestones and Blockers t
 added, removed or moved), the `Runner host` line and the `**Exit setup:**` line are frozen. Every origin read (each
 `next`, and the reads after the runner's own writes and after each session) is compared with the previous read: the
 only differences allowed are the exact edits the runner made and recorded for that read (a Status it set, a blocker
-row it added, and what a rollup's audit entry says it actually wrote). Anything else stops the run `FAILED roadmap changed` (exit 1). Every
+row it added, and what a rollup's audit entry says it actually wrote), plus merged status-PR changes by someone else
+that pass R3 points 3-5 and do not touch a milestone the runner works on or depends on (`foreign_change_refusals`).
+Anything else stops the run `FAILED roadmap changed` (exit 1). Every
 roadmap change goes through `caddis_roadmap.py` as a child process with `CADDIS_HEADLESS=1`; the runner never passes
 `--by-owner`.
 
@@ -90,9 +110,9 @@ when the start time cannot be read, live). Another host's lock is stale when `st
 own `max_hours` plus 1 h. A stale lock is removed with a toast and the run goes on; a live lock is exit 3. The runner
 that holds the lock records `running` as its last stop at once, with its launch options, and its real last stop at the
 end; an unexpected exception records `FAILED crash: <type>`, notifies once and re-raises. `roadmap-recheck.ps1`
-restarts the runner only after `BLOCKED nothing ready`, a merged `BLOCKED waiting for merge`, or no recorded stop
-(`--last-stop`), with the recorded options clamped to the built-in caps (`--restart-args`). Every lock write is a temp
-file in the same folder, then a hard link (create) or os.replace.
+restarts the runner only after `BLOCKED nothing ready`, a merged `BLOCKED waiting for merge`, a roadmap docs PR wait
+whose PR merged, or no recorded stop (`--last-stop`), with the recorded options clamped to the built-in caps
+(`--restart-args`). Every lock write is a temp file in the same folder, then a hard link (create) or os.replace.
 
 On every stop: one Windows toast, and the push-notification fallback when the last session did not report `PUSH-SENT`
 (not for a STOP file, a lock or a usage limit). One JSON line per session and one per stop go to `<local>/runner.jsonl`.
@@ -102,10 +122,13 @@ The runner never passes an owner gate, never raises a cap and never deletes a ST
 
 Exit codes: 0 stopped at a status the session wrote (plan mode: OWNER-GATE, BLOCKED), or at a STOP file after a
 session; 1 a FAILED stop, a cap, an agy spend log error, a usage limit, `BLOCKED stuck`, `BLOCKED nothing ready`,
-`BLOCKED waiting for merge`, `BLOCKED review`, `BLOCKED review not run`, `BLOCKED rollup not run` (a rollup exit 3,
-for example an exit check that cannot run in the merged checkout; not restartable by the recheck task), or the
-snapshot guard; 3 never started (lock, STOP file, no governor, another host, a plan a roadmap runner holds); 4 bad input (no plan or roadmap, both, a bad slug, no prompt template,
-bad engine).
+`BLOCKED waiting for merge`, `BLOCKED waiting for roadmap merge` and `BLOCKED roadmap PR not handed to bot:core`
+(both restartable once the docs PR merged), `BLOCKED roadmap PR closed without a merge` (the owner decides), `BLOCKED
+review`, `BLOCKED review not run`, `BLOCKED rollup not run` (a rollup exit 3, for example an exit check that cannot
+run in the merged checkout; not restartable by the recheck task), or the snapshot guard; 3 never started (lock, STOP
+file, no governor, another host, a plan a roadmap runner holds, bot:core cannot merge here or orca cannot reach it); 4
+bad input (no plan or
+roadmap, both, a bad slug, no prompt template, bad engine).
 
 Engines: `claude` is built and live-tested. `agy` and `codex` are command-line adapters with unit tests only (not
 live-tested; design 8.2).
@@ -120,6 +143,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -183,6 +207,8 @@ RUNNING = "running"  # the last-stop record while a runner holds the lock; a kil
 GH_STOP_PREFIX = "BLOCKED gh cannot see"  # a gh error at a restart: waiting.json stays, a later tick may resume
 RESTARTABLE_STOP = "BLOCKED nothing ready"  # restartable once a blocker cleared
 WAITING_PREFIX = "BLOCKED waiting for merge"  # restartable once its PR merged
+ROADMAP_WAIT_PREFIX = "BLOCKED waiting for roadmap merge"  # bot:core has not merged the docs PR; restartable once merged
+HANDOFF_FAILED_PREFIX = "BLOCKED roadmap PR not handed to bot:core"  # orca failed; restartable once the PR merged
 # The blocker rollup writes: its stable prefix, then (since caddis-robustness Phase 7) `: ` and the output tail. The
 # lookahead caps the WHOLE reason at caddis_roadmap.REASON_CELL_CHARS, the same cap blocker_reason applies, so the
 # tail may hold REASON_CELL_CHARS - len(prefix) - len(": ") characters at most.
@@ -465,15 +491,9 @@ def _milestone_cells(ms: "caddis_roadmap.Milestone") -> list:
     return [ms.id, ms.name, list(ms.phases), list(ms.depends), ms.exit_check, ms.status, ms.owner, ms.target]
 
 
-def roadmap_guard(before: "caddis_roadmap.Roadmap", after: "caddis_roadmap.Roadmap",
-                  edits: Sequence[tuple] = ()) -> list[str]:
-    """Every difference between two origin reads that the runner's own recorded `edits` do not explain.
-
-    The Milestones and Blockers tables, the `Runner host` line and the `**Exit setup:**` line are frozen: every cell
-    of every milestone row, the row order, and the multiset of blocker rows. `edits` are what the runner itself wrote since `before`:
-    `("status", mid, value)`, `("blocker", mid, type, reason)` (a row with no Check; nothing when the same
-    milestone, type and reason exist, as `caddis_roadmap.add_blocker` does), and `("blocker-like", mid, type,
-    regex)` (one added row whose reason matches, for the blocker a rollup writes)."""
+def _guard_items(before: "caddis_roadmap.Roadmap", after: "caddis_roadmap.Roadmap",
+                 edits: Sequence[tuple] = ()) -> list[tuple[str | None, str]]:
+    """`(milestone_id_or_None, change_text)` for every difference between two origin reads that `edits` do not explain."""
     cols = caddis_roadmap.MILESTONE_COLS
     rows = {ms.id: _milestone_cells(ms) for ms in before.milestones}
     blockers = Counter(b.key for b in before.blockers)
@@ -487,25 +507,25 @@ def roadmap_guard(before: "caddis_roadmap.Roadmap", after: "caddis_roadmap.Roadm
                 blockers[(mid, btype, reason, "")] += 1
         elif edit[0] == "blocker-like":
             patterns.append(tuple(edit[1:]))
-    changes: list[str] = []
+    items: list[tuple[str | None, str]] = []
     if after.runner_host != before.runner_host:
-        changes.append("Runner host changed")
+        items.append((None, "Runner host changed"))
     if after.exit_setup != before.exit_setup:  # a command rollup runs unattended, like an Exit check
-        changes.append("Exit setup changed")
+        items.append((None, "Exit setup changed"))
     now = {ms.id: _milestone_cells(ms) for ms in after.milestones}
-    changes += [f"{mid} milestone removed" for mid in rows if mid not in now]
-    changes += [f"{mid} milestone added" for mid in now if mid not in rows]
+    items += [(mid, f"{mid} milestone removed") for mid in rows if mid not in now]
+    items += [(mid, f"{mid} milestone added") for mid in now if mid not in rows]
     for mid in (m for m in rows if m in now):
         changed = [col for col, old, new in zip(cols, rows[mid], now[mid]) if old != new]
         if changed:
-            changes.append(f"{mid} {', '.join(changed)} changed")
+            items.append((mid, f"{mid} {', '.join(changed)} changed"))
     kept_before = [ms.id for ms in before.milestones if ms.id in now]
     kept_after = [ms.id for ms in after.milestones if ms.id in rows]
     if kept_before != kept_after:
-        changes.append("milestone rows reordered")
+        items.append((None, "milestone rows reordered"))
     found = Counter(b.key for b in after.blockers)
     for key, n in sorted((blockers - found).items()):
-        changes.append(f"{key[0]} {key[1]} blocker removed ({key[2]})" + (f" x{n}" if n > 1 else ""))
+        items.append((key[0], f"{key[0]} {key[1]} blocker removed ({key[2]})" + (f" x{n}" if n > 1 else "")))
     for key, n in sorted((found - blockers).items()):
         for _ in range(n):
             match = next((p for p in patterns if p[0] == key[0] and p[1] == key[1] and not key[3]
@@ -513,8 +533,49 @@ def roadmap_guard(before: "caddis_roadmap.Roadmap", after: "caddis_roadmap.Roadm
             if match is not None:
                 patterns.remove(match)
             else:
-                changes.append(f"{key[0]} {key[1]} blocker added ({key[2]})")
-    return changes
+                items.append((key[0], f"{key[0]} {key[1]} blocker added ({key[2]})"))
+    return items
+
+
+def roadmap_guard(before: "caddis_roadmap.Roadmap", after: "caddis_roadmap.Roadmap",
+                  edits: Sequence[tuple] = ()) -> list[str]:
+    """Every difference between two origin reads that the runner's own recorded `edits` do not explain.
+
+    The Milestones and Blockers tables, the `Runner host` line and the `**Exit setup:**` line are frozen: every cell
+    of every milestone row, the row order, and the multiset of blocker rows. `edits` are what the runner itself wrote since `before`:
+    `("status", mid, value)`, `("blocker", mid, type, reason)` (a row with no Check; nothing when the same
+    milestone, type and reason exist, as `caddis_roadmap.add_blocker` does), and `("blocker-like", mid, type,
+    regex)` (one added row whose reason matches, for the blocker a rollup writes)."""
+    return [text for _, text in _guard_items(before, after, edits)]
+
+
+def foreign_change_refusals(before_text: str, after_text: str, before: "caddis_roadmap.Roadmap",
+                            after: "caddis_roadmap.Roadmap", edits: Sequence[tuple] = (),
+                            guarded: set[str] | frozenset[str] = frozenset()) -> list[str]:
+    """Refusals (`[]` = accept) for unexplained differences between two origin reads (`_guard_items` non-empty).
+
+    D7 (item 3): accept only when (a) no line outside the Milestones and Blockers rows changed, (b) R3 points 4 and 5
+    pass on the before/after roadmaps (and no runner-added owner-gate row was removed), and (c) no unexplained change
+    touches a guarded milestone (`guarded`) or has no milestone id (`None`)."""
+    items = _guard_items(before, after, edits)
+    if not items:
+        return []
+    if before.errors or after.errors:
+        return [f"roadmap parse error: {(before.errors or after.errors)[0]}"]
+    refusals: list[str] = []
+    if caddis_roadmap._non_row_lines(before_text, before) != caddis_roadmap._non_row_lines(after_text, after):
+        refusals.append("a line outside the tables changed")
+    bad4, bad5, _done = caddis_roadmap._points_4_and_5(before, after)
+    refusals.extend(bad4)
+    refusals.extend(bad5)
+    for mid, text in items:
+        if mid is None:
+            refusals.append(text)
+        elif mid in guarded:
+            refusals.append(f"{text} (the runner works on {mid})")
+        elif " owner-gate blocker removed (" in text:
+            refusals.append(text)
+    return refusals
 
 
 def _done_phases(snap: "caddis_roadmap.Snapshot", plan: str) -> int:
@@ -784,13 +845,137 @@ def default_pr_closed(repo: Path, url: str) -> bool:
     return bool(doc) and doc.get("state") == "closed" and doc.get("merged") is not True
 
 
+ORCA_TIMEOUT_S = 60
+ROADMAP_MERGE_WAIT_S = 45 * 60
+ROADMAP_MERGE_POLL_S = 60
+
+
+class HandoffError(caddis_roadmap.RoadmapError):
+    """`orca orchestration send` could not run (missing, `.cmd`/`.bat`, timeout, non-zero exit)."""
+
+
+def runner_name(slug: str) -> str:
+    return f"roadmap-runner-{slug}"
+
+
+def runner_sid8(repo: Path, slug: str) -> str:
+    """8 hex characters for this roadmap's runner, made once and kept in `<runner folder>/runner-id.json`."""
+    path = _state_file(Path(repo), slug, "runner-id")
+    sid = _read_record(path).get("sid8")
+    if isinstance(sid, str) and re.fullmatch(r"[0-9a-f]{8}", sid):
+        return sid
+    sid = uuid.uuid4().hex[:8]
+    _write_record(path, {"sid8": sid})
+    return sid
+
+
+def default_handoff(repo: Path, gh_repo: str, pr: int, head: str, title: str, sid: str, name: str) -> None:
+    """Send `ready <pr> <sha> reviews: 0 sid: <sid> name: <name>` to `bot:core` on stdin (`--body-file -`).
+    Refuses `.cmd`/`.bat` shims so `cmd.exe` never parses the subject."""
+    orca = shutil.which("orca")
+    if not orca:
+        raise HandoffError("orca not on PATH", caddis_exit.BLOCKED)
+    if orca.lower().endswith((".cmd", ".bat")):
+        raise HandoffError(f"orca resolved to a batch shim ({orca}); need the executable", caddis_exit.BLOCKED)
+    subject, body = caddis_roadmap.handoff_message(gh_repo, pr, head, title, sid=sid, name=name)
+    argv = [orca, "orchestration", "send", "--to", "bot:core", "--type", "handoff",
+            "--subject", subject, "--body-file", "-", "--json"]
+    try:
+        proc = subprocess.run(argv, input=body, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=ORCA_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise HandoffError(f"orca timed out after {ORCA_TIMEOUT_S} s", caddis_exit.BLOCKED) from None
+    except OSError as exc:
+        raise HandoffError(f"orca could not start: {exc}", caddis_exit.BLOCKED) from None
+    if proc.returncode != 0:
+        lines = [ln.strip() for ln in f"{proc.stdout or ''}\n{proc.stderr or ''}".splitlines() if ln.strip()]
+        tail = (lines[-1] if lines else f"orca exited {proc.returncode}")[:160]
+        raise HandoffError(tail, caddis_exit.BLOCKED)
+
+
+def default_docs_pr_state(repo: Path, url: str) -> str:
+    """`"merged"`, `"closed"` or `"open"` from `_pr_state(url)`; `GhError` when `url` is not a PR URL or gh fails."""
+    doc = _pr_state(url)
+    if doc is None:
+        raise GhError(f"not a GitHub PR url: {url}", caddis_exit.BLOCKED)
+    if doc.get("merged") is True:
+        return "merged"
+    if doc.get("state") == "closed":
+        return "closed"
+    return "open"
+
+
+COORDINATE_TIMEOUT_S = 60
+
+
+def default_merge_mode(repo: Path) -> str:
+    """The repo's coordinator merge mode. `"none"` when it has no `.caddis/coordinator.md` (bot:core merges for every
+    repo, owner rule 24 Nov 2026; nothing runs). Else `mode` from `caddis_coordinate.py config mode --json`
+    (`"target"` or `"interim"`), or `"unknown"` on any error. Only `"interim"` refuses a start (owner, 12 Dec 2026)."""
+    if not (Path(repo) / ".caddis" / "coordinator.md").is_file():
+        return "none"
+    argv = [sys.executable, str(_HERE / "caddis_coordinate.py"), "config", "mode", "--path", str(repo), "--json"]
+    try:
+        proc = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=COORDINATE_TIMEOUT_S)
+        mode = json.loads(proc.stdout).get("mode") if proc.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError, AttributeError):
+        return "unknown"
+    return mode if isinstance(mode, str) and mode else "unknown"
+
+
+def default_bot_core_reach() -> str | None:
+    """None when orca can reach bot:core: `orca bot list --json` answers and lists the bot `core` (the
+    `--to bot:core` target). Else why not. Read only: it sends nothing. A `.cmd`/`.bat` shim is refused, as
+    `default_handoff` refuses it."""
+    orca = shutil.which("orca")
+    if not orca:
+        return "orca not on PATH"
+    if orca.lower().endswith((".cmd", ".bat")):
+        return f"orca resolved to a batch shim ({orca}); need the executable"
+    try:
+        proc = subprocess.run([orca, "bot", "list", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=ORCA_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return f"orca bot list timed out after {ORCA_TIMEOUT_S} s"
+    except OSError as exc:
+        return f"orca could not start: {exc}"
+    if proc.returncode != 0:
+        lines = [ln.strip() for ln in f"{proc.stdout or ''}\n{proc.stderr or ''}".splitlines() if ln.strip()]
+        return f"orca bot list exited {proc.returncode}: " + (lines[-1] if lines else "no output")[:160]
+    try:
+        names = {str(bot.get("name", "")).casefold() for bot in json.loads(proc.stdout)["result"]["bots"]}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return "orca bot list gave no bot list"
+    return None if names & {"core", "bot:core"} else "orca lists no bot core"
+
+
+def await_docs_merge(url: str, *, state: Callable[[str], str], deadline_s: float, clock: Callable[[], float],
+                     sleep: Callable[[float], None], stop_file: Callable[[], bool],
+                     poll_s: float = ROADMAP_MERGE_POLL_S) -> str:
+    """Poll `state(url)` until `"merged"`, `"closed"`, `stop_file()`, or `deadline_s` (`"open"`). Does not catch `GhError`."""
+    while True:
+        if stop_file():
+            return "stop-file"
+        s = state(url)
+        if s in ("merged", "closed"):
+            return s
+        now = clock()
+        if now >= deadline_s:
+            return "open"
+        sleep(min(poll_s, max(0.0, deadline_s - now)))
+
+
 def last_stop_restartable(repo: Path, roadmap: str,
                           pr_merged: Callable[[Path, str], bool] | None = None,
-                          pr_closed: Callable[[Path, str], bool] | None = None) -> tuple[bool, str]:
+                          pr_closed: Callable[[Path, str], bool] | None = None,
+                          docs_pr_state: Callable[[Path, str], str] | None = None) -> tuple[bool, str]:
     """(may the recheck task restart the runner, why). Yes after no recorded stop or `BLOCKED nothing ready` (then
-    only when recheck cleared a blocker), and after `BLOCKED waiting for merge` once GitHub says that PR merged (the
-    why starts with `merged:`; no cleared blocker is needed). Read only: no fetch, no ref or file changes (the runner
-    checks the Tracker on origin after it holds the lock). Everything else, `running` included, needs the owner."""
+    only when recheck cleared a blocker), after `BLOCKED waiting for merge` once GitHub says that PR merged, and
+    after a roadmap docs PR wait (`BLOCKED waiting for roadmap merge`, `BLOCKED roadmap PR not handed to bot:core`, or
+    a gh error with `roadmap-waiting.json` recorded) once GitHub says that docs PR merged (the why starts with
+    `merged:`; no cleared blocker is needed). Read only: no fetch, no ref or file changes (the runner checks the
+    Tracker on origin after it holds the lock). Everything else, `running` included, needs the owner."""
     path = last_stop_file(repo, "roadmap", roadmap)
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
@@ -814,6 +999,19 @@ def last_stop_restartable(repo: Path, roadmap: str,
         if ready:  # a milestone waits only for its rollup (its blocker went): restart, no cleared blocker needed
             return True, "rollup-ready: " + ", ".join(ready)
         return True, f"last stop: {reason}"
+    roadmap_waiting = _read_record(roadmap_wait_files(Path(repo), roadmap)[0])
+    if roadmap_waiting and reason.startswith((ROADMAP_WAIT_PREFIX, HANDOFF_FAILED_PREFIX, GH_STOP_PREFIX)):
+        url = str(roadmap_waiting.get("url", ""))
+        try:
+            state = (docs_pr_state or default_docs_pr_state)(Path(repo), url)  # gh only: no fetch, no ref changes
+        except Exception as exc:  # gh missing, 401, 404: an error, never "not merged"
+            detail = str(exc).splitlines()[0] if str(exc) else type(exc).__name__
+            return False, f"gh error: {detail}"
+        if state == "merged":
+            return True, f"merged: roadmap PR {url}"
+        if state == "closed":  # read only: the runner's start cleans it up
+            return False, f"last stop needs the owner: the roadmap PR closed without a merge: {url}"
+        return False, f"waiting for roadmap merge: {url}"
     waiting = _read_record(_state_file(Path(repo), roadmap, "waiting"))
     if waiting and (reason.startswith(WAITING_PREFIX) or reason.startswith(GH_STOP_PREFIX)):
         ref, url = str(waiting.get("ref", "")), str(waiting.get("pr", ""))
@@ -1220,7 +1418,10 @@ def run(*, repo: Path, plan: str | None = None, roadmap: str | None = None, caps
         worktree_root: Path | None = None, delete_remote_branch: Callable[[Path, str], None] | None = None,
         pr_closed: Callable[[Path, str], bool] | None = None, gh_account: str | None = None,
         gh_login: Callable[[str | None], str | None] | None = None,
-        review_cmd: Sequence[str] | None = None) -> int:
+        review_cmd: Sequence[str] | None = None, handoff: Callable[..., None] | None = None,
+        docs_pr_state: Callable[[Path, str], str] | None = None, sleep: Callable[[float], None] = time.sleep,
+        merge_wait_s: float = ROADMAP_MERGE_WAIT_S, merge_mode: Callable[[Path], str] | None = None,
+        bot_core_reach: Callable[[], str | None] | None = None) -> int:
     repo = Path(repo).resolve()
     if (plan is None) == (roadmap is None):
         print("caddis_roadmap_run: give exactly one of --plan and --roadmap", file=sys.stderr)
@@ -1279,7 +1480,9 @@ def run(*, repo: Path, plan: str | None = None, roadmap: str | None = None, caps
         return _run_roadmap(ctx, template, dry_run, after_session, rm_cmd,
                             hostname or socket.gethostname(), publish or default_publish,
                             pr_merged or default_pr_merged, worktree_root,
-                            delete_remote_branch or default_delete_remote_branch, pr_closed or default_pr_closed)
+                            delete_remote_branch or default_delete_remote_branch, pr_closed or default_pr_closed,
+                            handoff or default_handoff, docs_pr_state or default_docs_pr_state, sleep, merge_wait_s,
+                            merge_mode or default_merge_mode, bot_core_reach or default_bot_core_reach)
     return _run_plan(ctx, template, dry_run, after_session)
 
 
@@ -1425,11 +1628,13 @@ def _stale_notice(ctx: _Ctx, message: str) -> None:
 
 
 def _roadmap_write(ctx: _Ctx, roadmap_cmd: Sequence[str], args: list[str]) -> int:
-    """Run one `caddis_roadmap.py` write as a child process with CADDIS_HEADLESS=1; return its exit code."""
+    """Run one `caddis_roadmap.py` write as a child process with CADDIS_HEADLESS=1; return its exit code. It never
+    passes `--merge` (the 2 Dec 2026 exception ended, owner 12 Dec 2026): a write that changes the roadmap stops at
+    "PR open" and its audit entry (`merge_exit` "open") names the docs PR the caller hands to bot:core."""
     if "--by-owner" in args or any(a == "--owner-approved-in-chat" or a.startswith("--owner-approved-in-chat=")
                                    for a in args):
         raise ValueError("the runner never makes an owner-only roadmap change")
-    argv = [*roadmap_cmd, *args, "--roadmap", ctx.target.slug, "--root", str(ctx.repo), "--merge"]
+    argv = [*roadmap_cmd, *args, "--roadmap", ctx.target.slug, "--root", str(ctx.repo)]
     try:
         proc = subprocess.run(argv, cwd=ctx.repo, env=runner_env(), stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, encoding="utf-8", errors="replace", timeout=ROADMAP_WRITE_TIMEOUT_S)
@@ -1449,32 +1654,66 @@ def _roadmap_write(ctx: _Ctx, roadmap_cmd: Sequence[str], args: list[str]) -> in
 class _Baseline:
     """The snapshot guard's baseline, kept across iterations. Every origin read is compared with the previous read
     first: the Milestones and Blockers tables, the Runner host line and the Exit setup line are frozen, except for
-    the exact edits the runner itself made and recorded (`expect`) since that read. Then the new read becomes the
-    baseline."""
+    the exact edits the runner itself made and recorded (`expect`) since that read, and merged status-PR changes on
+    milestones outside `guarded` (D7). Then the new read becomes the baseline."""
 
-    def __init__(self, roadmap: "caddis_roadmap.Roadmap"):
+    def __init__(self, roadmap: "caddis_roadmap.Roadmap", text: str):
         self.roadmap = roadmap
+        self.text = text  # the origin text of the last read: what a docs PR wait saves as its baseline
         self.edits: list[tuple] = []
+        self.guarded: set[str] = set()
+        self.accepted: list[str] = []
 
     def expect(self, *edit) -> None:
         self.edits.append(edit)
 
+    def guard(self, snap: "caddis_roadmap.Snapshot | caddis_roadmap.Roadmap", *mids: str) -> None:
+        rm = snap.roadmap if hasattr(snap, "roadmap") else snap
+        for mid in mids:
+            if not mid:
+                continue
+            self.guarded.add(mid)
+            ms = rm.get(mid)
+            if ms is not None:
+                self.guarded.update(ms.depends)
+
     def observe(self, snap: "caddis_roadmap.Snapshot") -> "caddis_roadmap.Snapshot":
         changes = roadmap_guard(self.roadmap, snap.roadmap, self.edits)
+        edits = self.edits
         self.edits = []
         if changes:
-            raise _Stop("FAILED roadmap changed: " + "; ".join(changes), caddis_exit.BLOCKED)
+            refusals = foreign_change_refusals(
+                self.text, snap.text, self.roadmap, snap.roadmap, edits, self.guarded)
+            if refusals:
+                raise _Stop("FAILED roadmap changed: " + "; ".join(changes), caddis_exit.BLOCKED)
+            self.accepted.extend(changes)
         self.roadmap = snap.roadmap
+        self.text = snap.text
         return snap
 
 
-def _load_observed(repo: Path, slug: str, baseline: _Baseline) -> "caddis_roadmap.Snapshot":
+def _flush_accepted(ctx: "_Ctx | None", baseline: _Baseline) -> None:
+    if not baseline.accepted:
+        return
+    changes = list(baseline.accepted)
+    baseline.accepted.clear()
+    if ctx is None:
+        return
+    redacted = [caddis_redact.redact(c, ctx.masks) for c in changes]
+    print(f"foreign roadmap change accepted: {'; '.join(redacted)}")
+    ctx.log({"kind": "foreign-roadmap-change", "changes": redacted, "time": _iso(datetime.now(timezone.utc))})
+
+
+def _load_observed(repo: Path, slug: str, baseline: _Baseline,
+                   ctx: "_Ctx | None" = None) -> "caddis_roadmap.Snapshot":
     try:
         snap = caddis_roadmap.load(repo, slug)
     except caddis_roadmap.RoadmapError as exc:
         raise _Stop(f"FAILED roadmap changed: the origin copy no longer loads: {str(exc).splitlines()[0]}",
                     caddis_exit.BLOCKED) from None
-    return baseline.observe(snap)
+    out = baseline.observe(snap)
+    _flush_accepted(ctx, baseline)
+    return out
 
 
 def _audit_lines(repo: Path, slug: str) -> list[str]:
@@ -1482,6 +1721,245 @@ def _audit_lines(repo: Path, slug: str) -> list[str]:
         return (caddis_roadmap.local_dir(repo, slug) / "changes.jsonl").read_text(encoding="utf-8").splitlines()
     except OSError:
         return []
+
+
+# -- roadmap docs PRs: hand each one to bot:core and wait for the merge (plan roadmap-runner-waits-bot-core) ----------
+
+
+def _opened_docs_prs(repo: Path, slug: str, seen: int, mid: str) -> list[dict]:
+    """The docs PRs a write opened: the audit entries after line `seen` for `mid` that stopped at "PR open"
+    (`merge_exit` "open") and name a URL. A write that changed nothing has no entry."""
+    out: list[dict] = []
+    for line in _audit_lines(repo, slug)[seen:]:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(entry, dict) and entry.get("id") == mid and entry.get("merge_exit") == "open"
+                and entry.get("url")):
+            out.append(entry)
+    return out
+
+
+def _rollup_edit(mid: str, change: str) -> tuple | None:
+    """The guard edit for one rollup audit entry: `Status X` or `block external`; None for anything else."""
+    if change.startswith("Status "):
+        return ("status", mid, change[len("Status "):])
+    if change == "block external":
+        return ("blocker-like", mid, "external", ROLLUP_BLOCK_RE)
+    return None
+
+
+def _edits_to_json(edits: Sequence[tuple]) -> list[list[str]]:
+    """Guard edits for `roadmap-waiting.json`. A `blocker-like` edit keeps the word ROLLUP, never a regex, so a
+    record can only ever mean ROLLUP_BLOCK_RE."""
+    return [[*map(str, e[:3]), "ROLLUP"] if e[0] == "blocker-like" else [str(x) for x in e] for e in edits]
+
+
+def _edits_from_json(items: object) -> list[tuple]:
+    """The guard edits of a recorded wait; ValueError for anything that is not one of the three edit shapes."""
+    if not isinstance(items, list):
+        raise ValueError("edits is not a list")
+    out: list[tuple] = []
+    for item in items:
+        if not isinstance(item, list) or not item or not all(isinstance(x, str) for x in item):
+            raise ValueError(f"bad edit {item!r}")
+        if item[0] == "status" and len(item) == 3 or item[0] == "blocker" and len(item) == 4:
+            out.append(tuple(item))
+        elif item[0] == "blocker-like" and len(item) == 4 and item[3] == "ROLLUP":
+            out.append((*item[:3], ROLLUP_BLOCK_RE))
+        else:
+            raise ValueError(f"bad edit {item!r}")
+    return out
+
+
+def roadmap_wait_files(repo: Path, slug: str) -> tuple[Path, Path]:
+    """`roadmap-waiting.json` (the docs PR wait) and `roadmap-waiting.md` (the origin text before that write)."""
+    record = _state_file(repo, slug, "roadmap-waiting")
+    return record, record.with_suffix(".md")
+
+
+def _drop_roadmap_wait(repo: Path, slug: str) -> None:
+    for path in roadmap_wait_files(repo, slug):
+        path.unlink(missing_ok=True)
+
+
+def _handoff_line(gh_repo: str, pr: object, head: str, title: str, sid: str, name: str) -> str:
+    """The paste-ready `orca orchestration send` line for a person, with the runner's own sid and name (the
+    `caddis_roadmap.handoff_hint` line has the `<sid8>` placeholder, which bot:core refuses)."""
+    subject, body = caddis_roadmap.handoff_message(gh_repo, pr, head, title, sid=sid, name=name)
+    return f'orca orchestration send --to bot:core --type handoff --subject "{subject}" --body "{body}"'
+
+
+def _hand_off_and_wait(ctx: "_Ctx", entry: dict, edits: list[tuple], mid: str, before_text: str, *,
+                       handoff: Callable[..., None], docs_pr_state: Callable[[Path, str], str],
+                       sleep: Callable[[float], None], merge_wait_s: float, run_start: float) -> None:
+    """Record the wait, hand the docs PR of `entry` to bot:core, and wait for GitHub to say merged. Returns only on
+    merged (the record goes; the caller then expects its edit). Every other end raises _Stop: closed (the record
+    goes; the owner decides), the wait limit (`BLOCKED waiting for roadmap merge`), the hours cap, a STOP file, a gh
+    error, or a failed handoff (`BLOCKED roadmap PR not handed to bot:core`, with the paste-ready line). The record
+    stays in each of those, so the next start resumes from it. `edits` are every guard edit since `before_text`."""
+    repo, slug = ctx.repo, ctx.target.slug
+    url, title, head = str(entry.get("url") or ""), str(entry.get("title") or ""), str(entry.get("head") or "")
+    pr = entry.get("pr")
+    match = re.search(r"github\.com/([^/]+/[^/]+)/pull/", url)
+    gh_repo = match.group(1) if match else ""
+    record_file, saved = roadmap_wait_files(repo, slug)
+    record = {"url": url, "pr": pr, "head": head, "title": title, "milestone": mid, "edits": _edits_to_json(edits),
+              "roadmap_sha": _roadmap_sha(before_text), "handed": False, "utc": _iso(datetime.now(timezone.utc))}
+    try:  # the text first, then the record that names its hash
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        tmp = saved.with_name(f"{saved.name}.{os.getpid()}.tmp")
+        tmp.write_bytes(before_text.encode("utf-8"))  # bytes: the exact text the hash was taken of
+        os.replace(tmp, saved)
+    except OSError as exc:  # a restart then finds no saved text and fails closed
+        print(f"caddis_roadmap_run: roadmap before the docs PR not saved: {exc}", file=sys.stderr)
+    _write_record(record_file, record)
+    sid, name = runner_sid8(repo, slug), runner_name(slug)
+    try:
+        if not gh_repo or not isinstance(pr, int) or isinstance(pr, bool) or not re.fullmatch(r"[0-9a-f]{40,64}",
+                                                                                               head):
+            raise HandoffError("the audit entry has no GitHub PR URL, PR number or head SHA", caddis_exit.BLOCKED)
+        handoff(repo, gh_repo, pr, head, title, sid, name)
+    except HandoffError as exc:
+        raise _Stop(f"{HANDOFF_FAILED_PREFIX} {url}: {exc}", caddis_exit.BLOCKED,
+                    detail="hand it over: " + _handoff_line(gh_repo, pr, head, title, sid, name)) from None
+    record["handed"] = True
+    _write_record(record_file, record)
+    ctx.log({"kind": "roadmap-handoff", "pr": url, "title": title, "time": _iso(datetime.now(timezone.utc))})
+    print(caddis_redact.redact(f"roadmap docs PR {url} handed to bot:core; waiting up to {merge_wait_s / 60:g} min "
+                               "for the merge", ctx.masks))
+    wait_deadline = ctx.clock() + merge_wait_s
+    cap_deadline = run_start + ctx.caps.max_hours * 3600
+    try:
+        result = await_docs_merge(url, state=lambda u: docs_pr_state(repo, u), deadline_s=min(wait_deadline,
+                                                                                                cap_deadline),
+                                  clock=ctx.clock, sleep=sleep, stop_file=ctx.stop_file)
+    except GhError as exc:
+        raise _Stop(f"{GH_STOP_PREFIX} {url} with account {_gh_who()}: {type(exc).__name__}",
+                    caddis_exit.BLOCKED) from None
+    if result == "merged":
+        _drop_roadmap_wait(repo, slug)
+        print(caddis_redact.redact(f"roadmap docs PR {url} merged", ctx.masks))
+        return
+    if result == "closed":
+        _drop_roadmap_wait(repo, slug)
+        raise _Stop(f"BLOCKED roadmap PR closed without a merge: {url}", caddis_exit.BLOCKED)
+    if result == "stop-file":
+        raise _Stop("STOP file", caddis_exit.CLEAN, push=False)
+    if wait_deadline <= cap_deadline:
+        raise _Stop(f"{ROADMAP_WAIT_PREFIX} {title} {url}", caddis_exit.BLOCKED)
+    elapsed = ctx.clock() - run_start
+    raise _Stop(f"cap: hours {elapsed / 3600:.2f} of {ctx.caps.max_hours:g}", caddis_exit.BLOCKED)
+
+
+def recheck_handoff(
+    repo: Path,
+    roadmap: str,
+    *,
+    roadmap_cmd: Sequence[str] | None = None,
+    handoff: Callable[..., None] | None = None,
+    docs_pr_state: Callable[[Path, str], str] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    wait_s: float = ROADMAP_MERGE_WAIT_S,
+) -> int:
+    """Run `caddis_roadmap.py recheck` (never `--merge`) under the runner lock, hand any opened docs PR to bot:core,
+    and wait for the merge (one recheck PR at a time). Exit 0 only when the PR merged; 1 when nothing cleared, the PR
+    is still open/closed or handoff failed; 3 when a live runner holds the lock."""
+    repo = Path(repo)
+    handoff_fn = default_handoff if handoff is None else handoff
+    state_fn = default_docs_pr_state if docs_pr_state is None else docs_pr_state
+    lock = _RunnerLock(runner_lock_file(repo, "roadmap", roadmap), Caps().max_hours, batch="recheck",
+                       claim_path=caddis_roadmap.claim_lock_path(repo))
+    try:
+        lock.acquire(lambda msg: print(f"caddis_roadmap_run: {msg}", file=sys.stderr))
+    except _Stop as exc:
+        print(exc.reason)
+        return caddis_exit.NOT_RUN
+    try:
+        record_path = _state_file(repo, roadmap, "recheck-pr")
+        if record_path.exists():
+            record = _read_record(record_path)
+            url = str(record.get("url") or "")
+            if not url:
+                print(f"waiting for merge: unreadable recheck PR record {record_path}")
+                return caddis_exit.BLOCKED
+            try:
+                state = state_fn(repo, url)
+            except GhError as exc:
+                print(f"waiting for merge: gh error on recheck PR {url}: {exc}")
+                return caddis_exit.BLOCKED
+            if state == "merged":
+                record_path.unlink(missing_ok=True)
+                print(f"merged: recheck PR {url}")
+                return caddis_exit.CLEAN
+            if state == "closed":
+                record_path.unlink(missing_ok=True)
+                print(f"closed: recheck PR {url} without a merge")
+                return caddis_exit.BLOCKED
+            print(f"waiting for merge: recheck PR {url}")
+            return caddis_exit.BLOCKED
+
+        cmd = list(roadmap_cmd) if roadmap_cmd is not None else default_roadmap_cmd()
+        seen = len(_audit_lines(repo, roadmap))
+        argv = [*cmd, "recheck", "--roadmap", roadmap, "--root", str(repo)]
+        try:
+            proc = subprocess.run(argv, cwd=repo, env=runner_env(), stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, encoding="utf-8", errors="replace", timeout=ROADMAP_WRITE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            print("no blocker cleared: recheck timed out")
+            return caddis_exit.BLOCKED
+        except OSError as exc:
+            print(f"no blocker cleared: recheck not started: {exc}")
+            return caddis_exit.BLOCKED
+        if proc.returncode != 0:
+            print(f"no blocker cleared (recheck exit {proc.returncode})")
+            return caddis_exit.BLOCKED
+        opened = _opened_docs_prs(repo, roadmap, seen, "all")
+        if not opened:
+            print("no blocker cleared: recheck exited 0 without an open docs PR audit entry")
+            return caddis_exit.BLOCKED
+        entry = opened[-1]
+        url, title, head = str(entry.get("url") or ""), str(entry.get("title") or ""), str(entry.get("head") or "")
+        pr = entry.get("pr")
+        match = re.search(r"github\.com/([^/]+/[^/]+)/pull/", url)
+        gh_repo = match.group(1) if match else ""
+        rec = {"url": url, "pr": pr, "head": head, "title": title, "handed": False,
+               "utc": _iso(datetime.now(timezone.utc))}
+        _write_record(record_path, rec)
+        sid, name = runner_sid8(repo, roadmap), runner_name(roadmap)
+        try:
+            if not gh_repo or not isinstance(pr, int) or isinstance(pr, bool) or not re.fullmatch(r"[0-9a-f]{40,64}",
+                                                                                                   head):
+                raise HandoffError("the audit entry has no GitHub PR URL, PR number or head SHA", caddis_exit.BLOCKED)
+            handoff_fn(repo, gh_repo, pr, head, title, sid, name)
+        except HandoffError as exc:
+            hint = _handoff_line(gh_repo, pr, head, title, sid, name)
+            print(f"not handed: {url}: {exc}; hand it over: {hint}")
+            return caddis_exit.BLOCKED
+        rec["handed"] = True
+        _write_record(record_path, rec)
+        local_dir = caddis_roadmap.local_dir(repo, roadmap)
+        stop_check = lambda: (Path.home() / ".caddis" / "STOP").exists() or (local_dir / "STOP").exists()  # noqa: E731
+        try:
+            result = await_docs_merge(url, state=lambda u: state_fn(repo, u), deadline_s=clock() + wait_s,
+                                      clock=clock, sleep=sleep, stop_file=stop_check)
+        except GhError as exc:
+            print(f"waiting for merge: gh error on recheck PR {url}: {exc}")
+            return caddis_exit.BLOCKED
+        if result == "merged":
+            record_path.unlink(missing_ok=True)
+            print(f"merged: recheck PR {url}")
+            return caddis_exit.CLEAN
+        if result == "closed":
+            record_path.unlink(missing_ok=True)
+            print(f"closed: recheck PR {url} without a merge")
+            return caddis_exit.BLOCKED
+        print(f"waiting for merge: recheck PR {url}")
+        return caddis_exit.BLOCKED
+    finally:
+        lock.release()
 
 
 def _git_out(repo: Path, *args: str) -> str | None:
@@ -1800,23 +2278,40 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
                  pr_merged: Callable[[Path, str], bool] = lambda repo, url: False,
                  worktree_root: Path | None = None,
                  delete_remote_branch: Callable[[Path, str], None] = lambda repo, branch: None,
-                 pr_closed: Callable[[Path, str], bool] = lambda repo, url: False) -> int:
+                 pr_closed: Callable[[Path, str], bool] = lambda repo, url: False,
+                 handoff: Callable[..., None] = default_handoff,
+                 docs_pr_state: Callable[[Path, str], str] = default_docs_pr_state,
+                 sleep: Callable[[float], None] = time.sleep, merge_wait_s: float = ROADMAP_MERGE_WAIT_S,
+                 merge_mode: Callable[[Path], str] = lambda repo: "none",
+                 bot_core_reach: Callable[[], str | None] = lambda: None) -> int:
     repo, slug, masks, caps = ctx.repo, ctx.target.slug, ctx.masks, ctx.caps
     lock = _RunnerLock(runner_lock_file(repo, "roadmap", slug), caps.max_hours,
                        claim_path=caddis_roadmap.claim_lock_path(repo))
     baseline: _Baseline | None = None
 
+    def hand_off(entry: dict, edit: tuple, mid: str, before: str) -> None:
+        """Hand one docs PR to bot:core and wait for its merge (`start` is set before any write runs)."""
+        _hand_off_and_wait(ctx, entry, [*baseline.edits, edit], mid, before, handoff=handoff,
+                           docs_pr_state=docs_pr_state, sleep=sleep, merge_wait_s=merge_wait_s, run_start=start)
+
     def write(args: list[str], edit: tuple) -> None:
+        """One roadmap write (`args[2]` is the `--id` value). A docs PR it opened goes to bot:core, and the runner
+        waits for the merge before it expects the edit; a write that changed nothing opened no PR."""
+        seen, before = len(_audit_lines(repo, slug)), baseline.text
         rc = _roadmap_write(ctx, roadmap_cmd, args)
         if rc != caddis_exit.CLEAN:
             raise _Stop(f"FAILED roadmap {' '.join(args[:3])} exit {rc}", caddis_exit.BLOCKED)
+        opened = _opened_docs_prs(repo, slug, seen, args[2])
+        if opened:
+            hand_off(opened[-1], edit, args[2], before)
         baseline.expect(*edit)
 
     def rollup(mid: str) -> int:
-        """Roll the milestone up; the guard excuses only what the audit log says this rollup WROTE (merged). Returns
-        how many changes it wrote."""
+        """Roll the milestone up; each docs PR it opened goes to bot:core, and the guard excuses only what the audit
+        log says this rollup wrote, once that PR merged. Returns how many changes it wrote."""
+        baseline.guard(baseline.roadmap, mid)
         written = 0
-        seen = len(_audit_lines(repo, slug))
+        seen, before = len(_audit_lines(repo, slug)), baseline.text
         rc = _roadmap_write(ctx, roadmap_cmd, ["rollup", "--id", mid])
         if rc == caddis_exit.NOT_RUN:  # a retry would fail the same way: the owner decides
             opened = []
@@ -1828,11 +2323,11 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
                 if isinstance(entry, dict) and entry.get("id") == mid and entry.get("pr") is not None:
                     opened.append(f"#{entry['pr']}")
             if len(opened) > 1:
-                written = (f"its docs PRs {', '.join(opened)} were opened and may still be open (the merge chain did "
-                           "not finish): check them")
+                written = (f"its docs PRs {', '.join(opened)} were opened and may still be open (they were not "
+                           "handed to bot:core): check them")
             elif opened:
-                written = (f"its docs PR {opened[0]} was opened and may still be open (the merge chain did not "
-                           "finish): check it")
+                written = (f"its docs PR {opened[0]} was opened and may still be open (it was not handed to "
+                           "bot:core): check it")
             else:
                 written = "nothing written"
             raise _Stop(f"{ROLLUP_NOT_RUN}: {mid} (its exit check or Exit setup could not run, or a git, lock or "
@@ -1840,20 +2335,21 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
                         caddis_exit.BLOCKED)
         if rc not in (caddis_exit.CLEAN, caddis_exit.BLOCKED):
             raise _Stop(f"FAILED roadmap rollup {mid} exit {rc}", caddis_exit.BLOCKED)
-        for line in _audit_lines(repo, slug)[seen:]:
-            try:
-                entry = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(entry, dict) or entry.get("id") != mid or entry.get("merge_exit") != caddis_exit.CLEAN:
-                continue
+        opened = _opened_docs_prs(repo, slug, seen, mid)
+        if len(opened) > 1:  # `caddis_roadmap.py rollup` opens at most one docs PR per call; one wait record holds
+            # one PR. Fail closed: hand none of them blindly, name them all; the owner decides.
+            urls = ", ".join(str(e.get("url")) for e in opened)
+            raise _Stop(f"FAILED rollup {mid} opened {len(opened)} docs PRs ({urls}); none was handed to bot:core: "
+                        "the owner decides", caddis_exit.BLOCKED)
+        for entry in opened:
             change = str(entry.get("change", ""))
-            if change.startswith("Status "):
-                baseline.expect("status", mid, change[len("Status "):])
-                written += 1
-            elif change == "block external":
-                baseline.expect("blocker-like", mid, "external", ROLLUP_BLOCK_RE)
-                written += 1
+            edit = _rollup_edit(mid, change)
+            if edit is None:
+                raise _Stop(f"FAILED rollup {mid} opened a docs PR ({entry.get('url')}) with unknown change "
+                            f"{change!r}; it was not handed to bot:core: the owner decides", caddis_exit.BLOCKED)
+            hand_off(entry, edit, mid, before)
+            baseline.expect(*edit)
+            written += 1
         return written
 
     if dry_run:  # no host check, no lock, no write: read origin and print what one iteration would do
@@ -1864,6 +2360,10 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
                 batch, snap = caddis_roadmap.next_with_snapshot(repo, slug)
             except caddis_roadmap.RoadmapError as exc:
                 raise _Stop(f"FAILED roadmap not read: {exc}", exc.code, push=False) from None
+            roadmap_waiting = _read_record(roadmap_wait_files(repo, slug)[0])
+            if roadmap_waiting:  # no gh call in a dry run
+                print(f"recorded roadmap docs PR wait: {roadmap_waiting.get('url')} (a real start checks it first: "
+                      "open stops, closed needs the owner, merged goes on)")
             waiting = _read_record(_state_file(repo, slug, "waiting"))
             if waiting:  # a real start begins with the recorded wait
                 ref, url = str(waiting.get("ref", "")), str(waiting.get("pr", ""))
@@ -1902,7 +2402,8 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
             print(f"would block {mid}: owner-gate phase {phase} lane: {lane}")
             return caddis_exit.CLEAN
         if snap.roadmap.get(mid).status == "todo":
-            print(f"would set {mid} Status in-progress (docs PR)")
+            print(f"would set {mid} Status in-progress (docs PR, handed to bot:core; waits up to "
+                  f"{merge_wait_s / 60:g} min for the merge)")
         wt = worktree_path(repo, slug, worktree_root)
         if wt.resolve() in _registered_worktrees(repo):
             print(f"would reuse the roadmap worktree {wt}")
@@ -1921,6 +2422,16 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
     if host is not None and host.casefold() != hostname.casefold():
         return _finish(_Stop(f"BLOCKED this host {hostname} is not the roadmap's Runner host {host}",
                              caddis_exit.NOT_RUN, push=False), ctx, False, 0, 0.0, None)
+    # bot:core merges every docs PR the runner opens. Refuse before the lock (change nothing) only when the repo opts
+    # out (a .caddis/coordinator.md in interim mode), or when orca cannot reach bot:core (owner, 12 Dec 2026).
+    if merge_mode(repo) == "interim":
+        return _finish(_Stop("BLOCKED bot:core does not merge in this repo (.caddis/coordinator.md start_mode is "
+                             "interim): the runner's roadmap docs PRs would wait for ever", caddis_exit.NOT_RUN,
+                             push=False), ctx, False, 0, 0.0, None)
+    unreachable = bot_core_reach()
+    if unreachable:
+        return _finish(_Stop(f"BLOCKED orca cannot reach bot:core: {unreachable}", caddis_exit.NOT_RUN, push=False),
+                       ctx, False, 0, 0.0, None)
     try:
         lock.acquire(lambda message: _stale_notice(ctx, message))
     except _Stop as stop:
@@ -1943,6 +2454,44 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
                              f"{first.roadmap.runner_host}", caddis_exit.NOT_RUN, push=False), ctx, False, 0, 0.0, None)
     waiting_file = _state_file(repo, slug, "waiting")
     waiting = _read_record(waiting_file)  # the waiting-for-merge data lives here, never in the last stop
+    roadmap_wait_file = roadmap_wait_files(repo, slug)[0]
+    roadmap_waiting = _read_record(roadmap_wait_file)  # a roadmap docs PR the runner handed to bot:core
+
+    def early_stop(stop: _Stop, record: bool = True) -> int:
+        """A stop before the run starts: recorded as the last stop unless `record` is False; the lock is released."""
+        if record:
+            ctx.last_stop = last_stop_file(repo, "roadmap", slug)
+        try:
+            return _finish(stop, ctx, False, 0, 0.0, None)
+        finally:
+            lock.release()
+
+    if roadmap_wait_file.exists() and not roadmap_waiting.get("url"):  # fail closed: never start without its baseline
+        return early_stop(_Stop("FAILED roadmap-waiting.json is not readable; the owner decides (to accept the "
+                                f"origin roadmap: roadmap-run.ps1 -Roadmap {slug} -AcceptRoadmap, then start again)",
+                                caddis_exit.BLOCKED))
+    if waiting and roadmap_waiting:  # one wait at a time: which baseline holds is not known (fail closed)
+        return early_stop(_Stop("FAILED two merge waits recorded (waiting.json and roadmap-waiting.json); the owner "
+                                "decides", caddis_exit.BLOCKED))
+    if roadmap_waiting:
+        rw_url = str(roadmap_waiting.get("url"))
+        try:
+            rw_state = docs_pr_state(repo, rw_url)
+        except Exception as exc:  # gh missing, 401, 404: recorded; roadmap-waiting.json stays, a later tick resumes
+            return early_stop(_Stop(f"{GH_STOP_PREFIX} {rw_url} with account {_gh_who()}: {type(exc).__name__}",
+                                    caddis_exit.BLOCKED))
+        if rw_state == "closed":  # closed without a merge: clean up under the lock; the owner decides
+            _drop_roadmap_wait(repo, slug)
+            return early_stop(_Stop(f"BLOCKED roadmap PR closed without a merge: {rw_url}", caddis_exit.BLOCKED))
+        if rw_state != "merged":  # still open: stop now and open no second PR; the last stop stays as it is
+            hint = None
+            if roadmap_waiting.get("handed") is not True:  # orca failed before: say again how to hand it over
+                gh_repo = re.search(r"github\.com/([^/]+/[^/]+)/pull/", rw_url)
+                hint = "hand it over: " + _handoff_line(
+                    gh_repo.group(1) if gh_repo else "", roadmap_waiting.get("pr"), str(roadmap_waiting.get("head")),
+                    str(roadmap_waiting.get("title")), runner_sid8(repo, slug), runner_name(slug))
+            return early_stop(_Stop(f"BLOCKED still waiting for roadmap merge: {rw_url}", caddis_exit.BLOCKED,
+                                    push=False, detail=hint), record=False)
     merged_by_gh = tracker_done = False
     if waiting:
         ref, url = str(waiting.get("ref", "")), str(waiting.get("pr", ""))
@@ -1998,10 +2547,43 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
     start = ctx.clock()
 
     try:
-        baseline = _Baseline(first.roadmap)
+        baseline = _Baseline(first.roadmap, first.text)
+        if roadmap_waiting:
+            # A restart after a roadmap docs PR wait, now merged: the origin roadmap must be the saved one plus the
+            # runner's own recorded edits. Never take a fresh baseline without this check.
+            # The recovery: the owner accepts the origin roadmap (--accept-roadmap removes the wait files).
+            rw_hint = (f" (if the owner made this change: roadmap-run.ps1 -Roadmap {slug} -AcceptRoadmap, then start "
+                       "again)")
+            saved = _read_text(roadmap_wait_files(repo, slug)[1])
+            if saved is None or _roadmap_sha(saved) != roadmap_waiting.get("roadmap_sha"):
+                raise _Stop("FAILED roadmap changed: the saved roadmap of the wait is missing or changed" + rw_hint,
+                            caddis_exit.BLOCKED)
+            try:
+                recorded = _edits_from_json(roadmap_waiting.get("edits"))
+            except ValueError as exc:
+                raise _Stop(f"FAILED roadmap changed: the recorded edits of the wait are not readable ({exc})"
+                            + rw_hint, caddis_exit.BLOCKED) from None
+            saved_rm = caddis_roadmap.parse_roadmap(saved)
+            baseline = _Baseline(saved_rm, saved)
+            rw_mid = roadmap_waiting.get("milestone")
+            if isinstance(rw_mid, str) and rw_mid:
+                baseline.guard(saved_rm, rw_mid)
+                baseline.guard(first, rw_mid)
+            for edit in recorded:
+                baseline.expect(*edit)
+            try:
+                baseline.observe(first)
+            except _Stop as stop:
+                raise _Stop(stop.reason + rw_hint, stop.code) from None
+            _flush_accepted(ctx, baseline)
+            _drop_roadmap_wait(repo, slug)
+            print(caddis_redact.redact(f"roadmap docs PR {roadmap_waiting.get('url')} merged; going on", masks))
         if waiting:
             # A restart after `BLOCKED waiting for merge`: the merged origin roadmap must still be the one the runner
             # published against. Never take a fresh baseline without this check.
+            w_mid = waiting.get("milestone")
+            if isinstance(w_mid, str) and w_mid:
+                baseline.guard(first, w_mid)
             saved = _read_text(_state_file(repo, slug, "published-roadmap").with_suffix(".md"))
             hint = (f" (if the owner made this change: roadmap-run.ps1 -Roadmap {slug} -AcceptRoadmap, then start "
                     "again)")
@@ -2009,10 +2591,16 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
                 if saved is None or _roadmap_sha(saved) != waiting.get("roadmap_sha"):
                     raise _Stop("FAILED roadmap changed: the origin roadmap differs from the one published against"
                                 + hint, caddis_exit.BLOCKED)
+                saved_rm = caddis_roadmap.parse_roadmap(saved)
+                wb = _Baseline(saved_rm, saved)
+                if isinstance(w_mid, str) and w_mid:
+                    wb.guard(saved_rm, w_mid)
+                    wb.guard(first, w_mid)
                 try:
-                    _Baseline(caddis_roadmap.parse_roadmap(saved)).observe(first)
+                    wb.observe(first)
                 except _Stop as stop:
                     raise _Stop(stop.reason + hint, stop.code) from None
+                _flush_accepted(ctx, wb)
             ref = str(waiting.get("ref", ""))
             claim = claim_file(repo, ref) if ref else None
             if claim is not None and (not waiting.get("claim_sha") or not claim.is_file()
@@ -2037,7 +2625,8 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
             if pending:
                 mid = pending.get("milestone")
                 if isinstance(mid, str):
-                    snap = _load_observed(repo, slug, baseline)
+                    baseline.guard(baseline.roadmap, mid)
+                    snap = _load_observed(repo, slug, baseline, ctx)
                     ms = snap.roadmap.get(mid)
                     if ms is not None and ms.status in caddis_roadmap.OPEN and ms.phases and \
                             all(snap.phases.state(r) == "done" for r in ms.phases):
@@ -2047,7 +2636,7 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
                 pending_file.unlink(missing_ok=True)
             if not swept:  # once per run: roll up every milestone that waits only for its rollup
                 swept = True
-                snap = _load_observed(repo, slug, baseline)
+                snap = _load_observed(repo, slug, baseline, ctx)
                 failed_file = _state_file(repo, slug, "rollup-failed")
                 for mid in rollup_ready(snap, _read_record(failed_file)):
                     if rollup(mid) == 0:  # nothing written: a recorded stop, and recheck must not retry it
@@ -2061,7 +2650,10 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
                         raise _Stop(f"FAILED roadmap changed: the origin copy no longer loads: "
                                     f"{str(exc).splitlines()[0]}", caddis_exit.BLOCKED) from None
                     baseline.observe(snap)
+                    _flush_accepted(ctx, baseline)
                     if batch is not None:
+                        baseline.guarded = set()
+                        baseline.guard(snap, batch["milestone"])
                         lock.set_batch(f"{batch['plan']}#{batch['phase']}")
                 if batch is None:
                     detail = _status_line(repo, slug)
@@ -2093,7 +2685,7 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
                 if snap.roadmap.get(mid).status == "todo":
                     write(["set", "--id", mid, "--col", "Status", "--value", "in-progress"],
                           ("status", mid, "in-progress"))
-                    snap = _load_observed(repo, slug, baseline)  # the write window is guarded too
+                    snap = _load_observed(repo, slug, baseline, ctx)  # the write window is guarded too
                 # Every session runs in the roadmap's own worktree, on a fresh branch made from origin/<default>.
                 wt = wt or ensure_worktree(repo, slug, snap.branch, worktree_root)
                 branch = session_branch(slug, plan, phase)
@@ -2133,7 +2725,7 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
             try:
                 stop = _decide(ctx.engine, s.outcome, s.result, s.relay_text, s.hash_before, s.hash_after)
                 s.record["status"] = "CONTINUE" if stop is None else stop.reason
-                after = _load_observed(repo, slug, baseline)  # one read after the session (no merge wait)
+                after = _load_observed(repo, slug, baseline, ctx)  # one read after the session (no merge wait)
                 stuck = 0 if _done_phases(after, plan) > done_before else stuck + 1
                 restart = _context_restart(stop, wt, session_head, restarts, branch)
                 if isinstance(restart, int):  # the same batch again: same branch, same worktree, no blocker row
@@ -2163,7 +2755,7 @@ def _run_roadmap(ctx: _Ctx, template: Path, dry_run: bool, after_session: Callab
                         finally:
                             sessions, spent, pushed = tally.sessions, tally.spent, tally.pushed
                         if reviewed:
-                            _load_observed(repo, slug, baseline)  # the review and fix window is guarded too
+                            _load_observed(repo, slug, baseline, ctx)  # the review and fix window is guarded too
                             now_on = _git_out(wt, "rev-parse", "--abbrev-ref", "HEAD")
                             if now_on != branch:
                                 raise _Stop(f"FAILED {ref}: the review fix round left the runner's branch {branch} "
@@ -2588,9 +3180,10 @@ def restart_args(repo: Path, roadmap: str) -> list[str]:
 def accept_roadmap(repo: Path, roadmap: str, yes: bool = False, dry_run: bool = False,
                    confirm: Callable[[str], str] = input) -> int:
     """Owner only (refused headless): accept the origin roadmap as it is now as the baseline of the current merge
-    wait (the roadmap hash and the saved text in waiting.json), after an owner edit during the wait. It takes the runner
-    lock (refuses a live runner), prints the unified diff from the published baseline, and asks for `accept` at the
-    console unless `yes`. `dry_run` prints the diff and writes nothing (no lock either)."""
+    wait (the roadmap hash and the saved text in waiting.json), after an owner edit during the wait. For a roadmap
+    docs PR wait it removes `roadmap-waiting.json` and `.md`, so the next start takes the origin roadmap as its
+    baseline. It takes the runner lock (refuses a live runner), prints the unified diff from each saved baseline, and
+    asks for `accept` at the console unless `yes`. `dry_run` prints the diff and writes nothing (no lock either)."""
     if not dry_run and caddis_roadmap.is_headless():  # the dry run only reads, so it may run anywhere
         print("caddis_roadmap_run: --accept-roadmap is owner-only and this session is headless "
               f"({', '.join(caddis_roadmap.HEADLESS_VARS)} in the environment, or stdin is not a console)",
@@ -2609,7 +3202,9 @@ def accept_roadmap(repo: Path, roadmap: str, yes: bool = False, dry_run: bool = 
     try:
         waiting_file = _state_file(repo, roadmap, "waiting")
         waiting = _read_record(waiting_file)
-        if not waiting:
+        rw_files = roadmap_wait_files(repo, roadmap)
+        roadmap_wait = [p for p in rw_files if p.exists()]  # a roadmap docs PR wait (also a broken one)
+        if not waiting and not roadmap_wait:
             print("nothing to accept: no merge wait recorded")
             return caddis_exit.CLEAN
         try:
@@ -2618,23 +3213,37 @@ def accept_roadmap(repo: Path, roadmap: str, yes: bool = False, dry_run: bool = 
             print(f"caddis_roadmap_run: {exc}", file=sys.stderr)
             return exc.code
         saved = _state_file(repo, roadmap, "published-roadmap").with_suffix(".md")
-        before = _read_text(saved) or ""
-        diff = "".join(difflib.unified_diff(before.splitlines(keepends=True), snap.text.splitlines(keepends=True),
-                                            "published (baseline of the wait)", f"origin/{snap.branch} (now)"))
-        print(diff or "no difference")
+        if waiting:
+            before = _read_text(saved) or ""
+            diff = "".join(difflib.unified_diff(before.splitlines(keepends=True), snap.text.splitlines(keepends=True),
+                                                "published (baseline of the wait)", f"origin/{snap.branch} (now)"))
+            print(diff or "no difference")
+        if roadmap_wait:
+            url = _read_record(rw_files[0]).get("url") or "(record not readable)"
+            before = _read_text(rw_files[1]) or ""
+            diff = "".join(difflib.unified_diff(before.splitlines(keepends=True), snap.text.splitlines(keepends=True),
+                                                "saved before the roadmap docs PR", f"origin/{snap.branch} (now)"))
+            print(f"roadmap docs PR wait: {url}; accepting removes {', '.join(p.name for p in roadmap_wait)}, "
+                  "and the next start takes the origin roadmap as its baseline")
+            print(diff or "no difference")
         if dry_run:
             print("dry run: nothing written")
             return caddis_exit.CLEAN
         if not yes and confirm("type accept to accept this roadmap as the baseline of the wait: ").strip() != "accept":
             print("not accepted; nothing written")
             return caddis_exit.BLOCKED
-        saved.parent.mkdir(parents=True, exist_ok=True)
-        tmp = saved.with_name(f"{saved.name}.{os.getpid()}.tmp")
-        tmp.write_bytes(snap.text.encode("utf-8"))
-        os.replace(tmp, saved)
-        _write_record(waiting_file, {**waiting, "roadmap_sha": _roadmap_sha(snap.text),
-                                     "accepted_by_owner_utc": _iso(datetime.now(timezone.utc))})
-        print(f"roadmap {roadmap}: the origin roadmap is accepted as the baseline of the wait for {waiting.get('ref')}")
+        if waiting:
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            tmp = saved.with_name(f"{saved.name}.{os.getpid()}.tmp")
+            tmp.write_bytes(snap.text.encode("utf-8"))
+            os.replace(tmp, saved)
+            _write_record(waiting_file, {**waiting, "roadmap_sha": _roadmap_sha(snap.text),
+                                         "accepted_by_owner_utc": _iso(datetime.now(timezone.utc))})
+            print(f"roadmap {roadmap}: the origin roadmap is accepted as the baseline of the wait for "
+                  f"{waiting.get('ref')}")
+        if roadmap_wait:
+            _drop_roadmap_wait(repo, roadmap)
+            print(f"roadmap {roadmap}: the origin roadmap is accepted; the roadmap docs PR wait is removed")
         return caddis_exit.CLEAN
     finally:
         if lock is not None:
@@ -2675,8 +3284,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--yes", action="store_true", help="--accept-roadmap without the console confirmation")
     parser.add_argument("--last-stop", action="store_true",
                         help="roadmap mode: exit 0 when the recheck task may restart the runner: no recorded "
-                             "stop, BLOCKED nothing ready, or BLOCKED waiting for merge once that PR merged (the "
-                             "line then starts with merged:); else 1 (running, any FAILED stop, a cap); prints why")
+                             "stop, BLOCKED nothing ready, BLOCKED waiting for merge once that PR merged, or a "
+                             "roadmap docs PR wait (BLOCKED waiting for roadmap merge, BLOCKED roadmap PR not handed "
+                             "to bot:core) once that docs PR merged (the line then starts with merged:); else 1 "
+                             "(running, any FAILED stop, a cap); prints why")
+    parser.add_argument("--recheck-handoff", action="store_true",
+                        help="roadmap mode: under the runner lock, run caddis_roadmap.py recheck (never --merge), "
+                             "hand any opened docs PR to bot:core and wait for the merge; exit 0 only when merged, "
+                             "1 otherwise, 3 when a live runner holds the lock")
     args = parser.parse_args(argv)
     for name in ("max_hours", "max_sessions", "session_timeout_min", "max_usd_per_session", "max_usd_total"):
         value = getattr(args, name)
@@ -2702,10 +3317,11 @@ def main(argv: list[str] | None = None) -> int:
             return caddis_exit.BLOCKED
         return caddis_exit.CLEAN
     account = args.gh_account
-    if args.last_stop and not account and args.roadmap and caddis_roadmap.SLUG_RE.match(args.roadmap):
+    needs_gh = args.last_stop or args.recheck_handoff
+    if needs_gh and not account and args.roadmap and caddis_roadmap.SLUG_RE.match(args.roadmap):
         account = _read_record(options_file(last_stop_file(Path(args.repo), "roadmap", args.roadmap))).get(
             "gh_account") or None  # the account the run recorded
-    if account and args.last_stop:
+    if account and needs_gh:
         try:
             use_gh_account(account)
         except caddis_roadmap.RoadmapError as exc:
@@ -2717,6 +3333,10 @@ def main(argv: list[str] | None = None) -> int:
         ok, why = last_stop_restartable(args.repo, args.roadmap)
         print(why)
         return caddis_exit.CLEAN if ok else caddis_exit.BLOCKED
+    if args.recheck_handoff:
+        if not args.roadmap or not caddis_roadmap.SLUG_RE.match(args.roadmap):
+            parser.error("--recheck-handoff needs --roadmap <slug>")
+        return recheck_handoff(args.repo, args.roadmap)
     try:
         caddis_spend.bump_headless_depth(os.environ)  # a check only: the sessions get the bump in headless_env
     except caddis_spend.HeadlessDepthExceeded as exc:

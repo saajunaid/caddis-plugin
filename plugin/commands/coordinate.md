@@ -196,6 +196,11 @@ and 7.3. While the queue is frozen (section 5 step 1), do steps 3.1 to 3.3 only.
    GH_TOKEN=$(gh auth token -u <account>) python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_coordinate.py" queue add --repo <R> --pr <n> --head-sha '<full sha>' --owner-name '<sender session name>' --owner-sid '<sid8>' --json
    ```
    A `waits-on` part goes in with `queue set --repo <R> --pr <n> --waits-on` (design 5). Reply `queued <PR> position <k>`.
+   - **Roadmap runner `ready` line (owner, 12 Dec 2026):** a `ready` line may end `name: roadmap-runner-<slug>`
+     (sent by `caddis_roadmap_run.py` or `roadmap-recheck.ps1`). Pass that value as `--owner-name` and the `sid:`
+     value as `--owner-sid`. `bot:core` merges for every repo (a runner PR does not require `start_mode: target` in
+     `.caddis/coordinator.md`; the runner refuses to start only when the repo has `.caddis/coordinator.md` with mode
+     `interim`). Because a runner has no live session, tell the owner — not the runner — when its PR is blocked.
    - A `ready` with no `sid:` (the old format, accepted until the next caddis release): run the same
      command without the owner flags (`queue add --repo <R> --pr <n> --head-sha '<full sha>' --json`), and reply
      `resend with sid: ready <PR> <sha> reviews: <n> sid: <your sid8>`. The item cannot merge until the
@@ -292,6 +297,8 @@ and 7.3. While the queue is frozen (section 5 step 1), do steps 3.1 to 3.3 only.
    `re-warn <PR> <sha>` after any coordinator restart and after any new head on a warned PR. Old acks do not count.
    Never warn an item whose `owner_sid` is null: send its session
    `resend with sid: ready <PR> <sha> reviews: <n> sid: <your sid8>` and wait.
+   An owner named `roadmap-runner-<slug>` has no live session: send it no merge warning and wait for no ack from it
+   (other live peers with a stake still get the warning and still ack).
    When `ListAgents` shows two rows with one name, send the warning to each row (by its `[ref]`).
    Stake test, run at the warning (design 7.3a): run
    `python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_coordinate.py" stake --repo <checkout>`. Warn every `STAKE`

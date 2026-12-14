@@ -11,8 +11,9 @@ small docs PR, so it is ordered and recorded in git history. The write commands 
 (body `ready <PR> <sha> reviews: 0 sid: <sid8>`), and the merge goes through the queue (owner policy, 24 Nov 2026). A
 roadmap status PR needs no review (owner, 3 Dec 2026); green CI and the merge warning still apply. The roadmap file
 on origin changes only when `bot:core` merges the PR. `--merge` makes the tool merge it itself
-(`caddis_merge_chain.py --docs-only`). Only two automated callers pass it: the roadmap runner and the scheduled
-recheck task (`roadmap-recheck.ps1`), a named exception (decision `2026-12-02-roadmap-runner-keeps-self-merge`).
+(`caddis_merge_chain.py --docs-only`); it is owner-only, with no automated caller. The roadmap runner and the
+scheduled recheck task (`roadmap-recheck.ps1`) open their roadmap docs PR, hand it to `bot:core`, and wait for the
+merge (decision `2026-12-14-roadmap-runner-waits-for-bot-core`).
 The PR body carries `Release note: none` (roadmap bookkeeping stays out of the PROD release notes) and
 `Arch impact: none`.
 
@@ -174,8 +175,8 @@ this host, or an empty or non-JSON lock older than 60 s, is taken over), branch 
 stop at "PR open": they print the PR number, the head SHA and the `orca orchestration send --to bot:core` command
 whose body is the queue line `ready <PR> <sha> reviews: 0 sid: <sid8>` (sid8 from `CADDIS_SESSION_ID`,
 `CLAUDE_SESSION_ID` or `CLAUDE_CODE_SESSION_ID`; else the placeholder `<sid8>`, which you replace with the first 8
-characters of your session id). Origin changes when `bot:core` merges the PR. With `--merge`, they hand the PR to
-`caddis_merge_chain.py --docs-only` and wait for the merge (the runner and the recheck task only). Without `--merge`,
+characters of your session id). Origin changes when `bot:core` merges the PR. With `--merge` (owner-only, no
+automated caller), they hand the PR to `caddis_merge_chain.py --docs-only` and wait for the merge. Without `--merge`,
 `recheck` puts every cleared row in ONE PR (several PRs from one origin copy would conflict). `gh` uses the account
 in `GH_TOKEN` when it is set. Git network calls time out after 120 s, `gh` after 60 s and the merge chain (with
 `--merge`) after 1800 s (exit 3); none can wait on a credential prompt. `--dry-run` prints the diff
@@ -244,9 +245,18 @@ Stops (each one notifies and releases the lock): a STOP file (`~/.caddis/STOP` o
 with no newly merged phase, a roadmap write that fails, and the **snapshot guard**: one baseline for the whole run.
 The Milestones and Blockers tables (every cell of every row, rows added, removed or moved), the `Runner host` line
 and the `**Exit setup:**` line are frozen. Every origin read (each `next`, after the runner's own writes, after each session) is compared with the
-previous one; the only differences allowed are the exact edits the runner itself made and recorded for that read: a
-Status it set, a blocker row it added, and what a rollup's audit entry (`changes.jsonl`) says it actually wrote.
-Anything else stops the run `FAILED roadmap changed`.
+previous one. Differences are allowed for the exact edits the runner itself made and recorded for that read (a
+Status it set, a blocker row it added, and what a rollup's audit entry in `changes.jsonl` says it actually wrote), and
+for a foreign merged change on an unguarded milestone (not the batch in flight, its `Depends on`, a milestone under
+rollup, or a recorded wait) when it has the roadmap status-PR shape (`_non_row_lines` equal, `_points_4_and_5` clean;
+logged as `foreign-roadmap-change`). Anything else stops the run `FAILED roadmap changed`.
+For each roadmap docs write, the runner opens the PR without `--merge`, sends
+`ready <PR> <sha> reviews: 0 sid: <runner sid8> name: roadmap-runner-<slug>` to `bot:core`, and reads PR state every
+60 s for up to 45 min. If still open, it records `roadmap-waiting.json` and stops restartable
+(`BLOCKED waiting for roadmap merge <title> <url>`). A failed `orca` handoff stops at once with the paste-ready
+command (`BLOCKED roadmap PR not handed to bot:core <url>`, restartable once merged). Before taking the lock, the
+runner checks that `orca` can reach `bot:core` and refuses to start when `.caddis/coordinator.md` exists with mode
+`interim`.
 Each runner has its own state folder, `<git common dir>/caddis-runner/roadmap-<slug>/` (plan mode: `plan-<slug>/`):
 lock, last stop, options, branches, worktree path, the saved roadmap text. `claims/` and `claim.lock` are shared at
 the top level. The runner hashes its own folder (recursively) and its own claims before and after every session; a
@@ -278,8 +288,11 @@ cannot answer (gh missing, 401, 404) is an error, never "not merged": the run st
 
 `roadmap-recheck.ps1 -Roadmap <slug> -Repo <path>` starts `roadmap-run.ps1 -Roadmap <slug>` detached only when:
 the runner's last recorded stop (next to its lock) is `BLOCKED nothing ready` or there is none, and
-`recheck --merge` cleared a blocker and merged its docs PR (the task passes `--merge`, so origin has changed before
-the restart); or the last stop is `BLOCKED waiting for merge` and GitHub says that PR merged
+`caddis_roadmap_run.py --recheck-handoff` confirms a cleared-blocker docs PR merged (on the first tick it runs
+`recheck` without `--merge`, hands the single PR to `bot:core` under the runner lock, records `recheck-pr.json` and
+exits 1; on a later tick, once GitHub reports that PR merged, it removes `recheck-pr.json` and exits 0 so the task
+restarts the runner); or the last stop is `BLOCKED waiting for merge`, `BLOCKED waiting for roadmap merge`, or
+`BLOCKED roadmap PR not handed to bot:core` and GitHub says that PR merged
 (`--last-stop` asks GitHub only and fetches nothing; the restarted runner checks the Tracker row on origin under its
 lock; in that tick recheck does NOT run `recheck`, because a cleared blocker would change the roadmap the restart
 checks against its hash). If GitHub says merged but the Tracker row is not done, the restart

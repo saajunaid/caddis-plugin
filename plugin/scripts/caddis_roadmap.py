@@ -58,8 +58,9 @@ Writes (`set`, `block`, `unblock`, `rollup`, `recheck`) take `<git common dir>/c
 commit on a `roadmap/<slug>-<id>-<utc>` branch made from `origin/<default>` in a temp worktree, push, open a PR with
 `gh api` (the account comes from GH_TOKEN when set) and stop at "PR open": they print the PR number, the head SHA
 and the `bot:core` queue line, and the merge goes through the queue (owner policy 24 Nov 2026). `--merge` hands the
-PR to `caddis_merge_chain.py --docs-only` here instead; only the roadmap runner (`caddis_roadmap_run.py`) and the
-scheduled recheck task (`roadmap-recheck.ps1`) pass it (decision 2026-12-02-roadmap-runner-keeps-self-merge).
+PR to `caddis_merge_chain.py --docs-only` here instead (owner only; no automated caller). Both the roadmap runner
+(`caddis_roadmap_run.py`) and the scheduled recheck task (`roadmap-recheck.ps1`) hand their roadmap docs PRs to
+`bot:core` and wait (decision 2026-12-14-roadmap-runner-waits-for-bot-core).
 `--dry-run` prints the diff it would write and the commands it would run, and runs and writes nothing.
 Several --id/--value pairs open one PR (one --col for all).
 
@@ -2107,17 +2108,29 @@ def session_sid8() -> str:
     return "<sid8>"
 
 
+def safe_title(title: str) -> str:
+    """Sanitise a PR title so it cannot end "..." or expand in a shell: `"` and the Unicode quotes (PowerShell reads
+    the double ones as `"`) become `'`, and `$`, a backtick, `\\` and control characters are dropped."""
+    return re.sub(r"[$`\\\x00-\x1f\x7f]", "", re.sub(r"[\"‘’‚‛“”„‟]", "'", title))
+
+
+def handoff_message(gh_repo: str, pr: int, sha: str, title: str, sid: str | None = None,
+                    name: str | None = None) -> tuple[str, str]:
+    """The `(subject, body)` pair for `orca orchestration send --to bot:core --type handoff`. `reviews: 0`: a roadmap
+    status PR needs no review (owner decision 3 Dec 2026; coordinate.md R3). `name` adds ` name: <name>` for a script
+    caller with no live Orca session."""
+    body = f"ready {pr} {sha} reviews: 0 sid: {sid or session_sid8()}"
+    if name:
+        body += f" name: {name}"
+    return f"{gh_repo}#{pr}: {safe_title(title)}", body
+
+
 def handoff_hint(gh_repo: str, pr: int, sha: str, title: str) -> str:
     """The command that hands an open docs PR to the merge queue (owner policy 24 Nov 2026: every merge goes
     through bot:core). The body is the queue line `/caddis:coordinate` parses: `ready <PR> <sha> reviews: <n> sid:
-    <sid8>`. `reviews: 0`: a roadmap status PR needs no review (owner decision 3 Dec 2026; coordinate.md R3).
-
-    The title holds free text (`set --value`). It goes inside "..." on a line people paste into a shell, so `"` and
-    the Unicode quotes (PowerShell reads the double ones as `"`) become `'`, and `$`, a backtick, `\\` and control
-    characters are dropped: none can end the quote or expand."""
-    safe = re.sub(r"[$`\\\x00-\x1f\x7f]", "", re.sub(r"[\"‘’‚‛“”„‟]", "'", title))
-    return (f'orca orchestration send --to bot:core --type handoff --subject "{gh_repo}#{pr}: {safe}" '
-            f'--body "ready {pr} {sha} reviews: 0 sid: {session_sid8()}"')
+    <sid8>`. See `safe_title` and `handoff_message`."""
+    subject, body = handoff_message(gh_repo, pr, sha, title)
+    return f'orca orchestration send --to bot:core --type handoff --subject "{subject}" --body "{body}"'
 
 
 def write_change(root: Path, slug: str, mid: str, change: str, edit, dry_run: bool = False, out=print,
@@ -2126,8 +2139,9 @@ def write_change(root: Path, slug: str, mid: str, change: str, edit, dry_run: bo
 
     The PR is NOT merged unless `merge` is true: it stops at "PR open" and prints the PR number, the head SHA
     and the bot:core handoff command, so the merge goes through the queue. `merge=True` (the `--merge` flag) runs
-    the merge chain here. Only two automated callers pass it: the roadmap runner (`caddis_roadmap_run.py`) and the
-    scheduled recheck task (`roadmap-recheck.ps1`) (decision 2026-12-02-roadmap-runner-keeps-self-merge).
+    the merge chain here and is owner-only with no automated caller. The roadmap runner (`caddis_roadmap_run.py`) and
+    the scheduled recheck task (`roadmap-recheck.ps1`) hand their PRs to `bot:core` and wait
+    (decision 2026-12-14-roadmap-runner-waits-for-bot-core).
 
     `edit` runs under the lock on a fresh, valid origin copy; it raises RoadmapError to refuse (nothing written).
 
@@ -2168,6 +2182,7 @@ def write_change(root: Path, slug: str, mid: str, change: str, edit, dry_run: bo
         tmp = Path(tempfile.mkdtemp(prefix="caddis-roadmap-"))
         worktree = tmp / "wt"
         pr = None
+        pushed_tip = None
         rc = caddis_exit.BLOCKED
         merge_exit: int | str | None = None
         try:
@@ -2208,8 +2223,10 @@ def write_change(root: Path, slug: str, mid: str, change: str, edit, dry_run: bo
                 _git(root, "branch", "-D", branch, check=False)
             finally:   # the temp folder goes even when git fails or is missing (tidy v2 Phase 5)
                 caddis_worktree_safety.remove_tree(tmp)
+            url = f"https://github.com/{gh_repo}/pull/{pr}" if pr is not None else None
             entry = {"utc": _utc(), "roadmap": slug, "id": mid, "change": change, "branch": branch,
-                     "pr": pr, "merge_exit": merge_exit if merge_exit is not None else (rc if pr is not None else None)}
+                     "pr": pr, "url": url, "head": pushed_tip, "title": title,
+                     "merge_exit": merge_exit if merge_exit is not None else (rc if pr is not None else None)}
             if approval:
                 entry["approval"] = approval
             _audit(root, slug, entry)
@@ -3558,7 +3575,7 @@ def _build_parser() -> argparse.ArgumentParser:
             p.add_argument("--dry-run", action="store_true", help="print the diff and commands; run and write nothing")
             if name != "reconcile":  # reconcile only opens its PR and never merges
                 p.add_argument("--merge", action="store_true",
-                               help="also merge the docs PR here (default: stop at PR open and hand it to bot:core)")
+                               help="also merge the docs PR here (owner only; no automated caller; default: stop at PR open and hand it to bot:core)")
         return p
 
     p = sub.add_parser("list")
