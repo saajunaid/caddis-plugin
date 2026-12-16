@@ -7,5 +7,7 @@
 - **Push and open the PR.** Use the GitHub account that the repo's `AGENTS.md` or the brief names: `GH_TOKEN=$(gh auth token -u <account>) git push -u origin <branch>`. Never `gh auth switch`. Open the PR with `gh pr create --body-file`. Add the lines the repo asks for (for example `Release note:` and `Arch impact:`).
 - **Stop at "PR open, local gates green".** Reply to the handoff: `PR <n> <full-40-char-sha> gates: <summary>`. Never wait for CI, never poll it, never merge, never review your own PR.
 - **When you are blocked**, reply `blocked: <reason>` with the exact error. Do not guess.
-- **Fix rounds:** when `wave` sends CI failures or BLOCKING review findings for your PR, fix them in the same worktree, push, and reply with the new head sha.
+- **Fix rounds:** when `wave` sends CI failures or BLOCKING review findings for your PR (with `--item <n>`, in this chat), fix them in the same worktree, push, and reply with the new head sha.
+- **Answer with `orca orchestration reply`.** Every phase and every standalone review comes in a new chat; reply in it.
+- **Context stop (Claude):** 200K warn, 280K stop (`claude-harness/hooks/context_size.py`). At the stop line: commit WIP, write the handoff file, and reply `checkpoint_needed`.
 - **Clean up** your worktree, local branch and remote branch only after `wave` tells you that `bot:core` merged the PR.

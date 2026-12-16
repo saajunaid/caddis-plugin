@@ -25,7 +25,11 @@ Templates: `wave-bots.json` (the bots and groups), `bots/<name>/...` (the files 
 (text shared by several bots, pulled in with {{include:<name>}}). Variables: {{WORKTREES_ROOT}}, {{BOT_NAME}},
 {{AGENT}}, {{MODEL}}, {{EFFORT}}. An unknown variable or include stops the run before it writes anything.
 
-Exit codes: 0 done (manual steps may remain), 2 bad usage or a broken template, 3 Orca or its bot folders not found.
+Wave freeze: when Orca is installed and any bot in the manifest has an open item (`orca bot item list`), or that
+check fails, the script exits 3 and changes no file. `--force` (owner only) skips the check.
+
+Exit codes: 0 done (manual steps may remain), 2 bad usage or a broken template, 3 Orca or its bot folders not found,
+or the wave freeze applies.
 Standard library only.
 """
 from __future__ import annotations
@@ -243,6 +247,28 @@ def orca_bots(cmd: list[str]) -> dict[str, str] | None:
         return None
 
 
+def open_item_bots(cmd: list[str], names: list[str]) -> tuple[list[str], str | None]:
+    """(bots with an open item, error). Uses `orca bot item list --bot <name> --json` (open items only).
+    The error is "<bot>: <summary>" when a call fails, times out or prints JSON that is not ok (fail closed)."""
+    busy = []
+    for name in names:
+        code, out = run_orca(cmd, "bot", "item", "list", "--bot", name, "--json", timeout=30)
+        try:
+            data = json.loads(out)
+        except ValueError:
+            data = None
+        if code != 0 or not isinstance(data, dict) or data.get("ok") is not True:
+            err = data.get("error") if isinstance(data, dict) else None
+            detail = err.get("message") if isinstance(err, dict) else (out.strip().splitlines() or [""])[0]
+            return busy, f"{name}: exit {code}, {str(detail)[:120] or 'no usable answer'}"
+        items = data.get("result", {}).get("items") if isinstance(data.get("result"), dict) else None
+        if not isinstance(items, list):
+            return busy, f"{name}: no item list in the answer"
+        if items:
+            busy.append(name)
+    return busy, None
+
+
 # ── steps ────────────────────────────────────────────────────────────────────
 
 
@@ -304,6 +330,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="worktree root written into the bot files (default: CADDIS_WORKTREE_ROOT, else the root "
                          "caddis_worktree_root.py finds, else a generic path)")
     ap.add_argument("--backup-dir", default=None, help="where old files go (default: ~/.caddis/backups/orca/<UTC time>)")
+    ap.add_argument("--force", action="store_true", help="owner only: skip the wave freeze check (open bot items)")
     ap.add_argument("--orca", default=None, help="the Orca CLI command (default: ORCA_CLI_COMMAND, else orca)")
     a = ap.parse_args(argv)
 
@@ -339,6 +366,19 @@ def main(argv: list[str] | None = None) -> int:
     backup_dir = Path(a.backup_dir) if a.backup_dir else Path.home() / ".caddis" / "backups" / "orca" / stamp
 
     live = orca_bots(cmd)
+    if not a.force:  # wave freeze: no setup run while a wave bot has a live item (plan setup-simplification 0.4)
+        if live is None:
+            print("REFUSED: the Orca runtime does not answer, so the open items cannot be read. "
+                  "Start Orca, or use --force (owner only).")
+            return EXIT_NO_ORCA
+        busy, error = open_item_bots(cmd, [b["name"] for b in bots if b["name"] in live])
+        if error:
+            print(f"REFUSED: cannot read the open items ({error}). Fix Orca, or use --force (owner only).")
+            return EXIT_NO_ORCA
+        if busy:
+            print(f"REFUSED: wave freeze. These bots have an open item: {', '.join(busy)}. "
+                  "Wait until they are idle, or use --force (owner only). No file was changed.")
+            return EXIT_NO_ORCA
     if live is None:
         report.need("Start Orca (open the app or run orca serve), then run this again to check each bot's agent.")
     for group in manifest.get("groups", []):

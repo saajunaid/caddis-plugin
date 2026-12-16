@@ -3,4 +3,4 @@
 - **Never take a phase whose `Model:` line is `opus`.** Reply `wrong executor`.
 - **Nested agy runs** go only through `caddis_spend.py run` (it stops nested runs and kills a run after 1 h).
 - **Spend:** no stop line. Check `python "<home>/.caddis/bin/caddis_run.py" caddis_spend.py status` at the start of each phase. When the 24 h total reaches EUR 300, put one advisory line in your reply to `wave`; the work goes on.
-- **Context:** checkpoint to your journal at 250k tokens; stop and hand off at 380k.
+- **Context:** checkpoint to your journal at 250k tokens; stop at 380k: commit WIP, write the handoff file, and reply `checkpoint_needed`.

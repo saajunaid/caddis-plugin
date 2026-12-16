@@ -12,6 +12,12 @@ orchestrator. Four executor bots do the phases: `wave-opus` (Claude Opus), `wave
 
 The script `scripts/caddis_orca_setup.py` does the work. This command only runs it and explains what is left.
 
+## Wave freeze
+
+Do not run this command or the script while any wave bot has a live item. Do not edit a SOUL, a MEMORY file or a
+global rule in that time either. The script checks `orca bot item list` for every bot in `wave-bots.json` and
+exits 3 with no file changed when one has an open item, or when the check fails. Only the owner uses `--force`.
+
 ## What the script does and does not do
 
 - It writes each bot's `SOUL.md` and `memory/<topic>.md` from the templates. It backs up the old file first.
@@ -36,7 +42,8 @@ python "<resolved-path>" --dry-run $ARGUMENTS
 ```
 
 Show the output as it is. It lists each file it would create or update, the manual steps, and the checks.
-- Exit 3: Orca or its bot folders are missing. Tell the user to install Orca, open it once and create one bot.
+- Exit 3 with `REFUSED`: the wave freeze applies. Show the line and stop. Never add `--force`.
+- Exit 3 otherwise: Orca or its bot folders are missing. Tell the user to install Orca, open it once and create one bot.
   Stop.
 - Exit 2: a template or an argument is wrong. Show the error. Stop.
 

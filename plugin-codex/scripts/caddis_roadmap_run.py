@@ -871,6 +871,8 @@ def runner_sid8(repo: Path, slug: str) -> str:
 
 def default_handoff(repo: Path, gh_repo: str, pr: int, head: str, title: str, sid: str, name: str) -> None:
     """Send `ready <pr> <sha> reviews: 0 sid: <sid> name: <name>` to `bot:core` on stdin (`--body-file -`).
+    Passes `--from <name>`: a scheduled task has no Orca terminal, and `send` without `--from` fails there with
+    `no_active_sender_terminal` (roadmap-runner-waits-bot-core Phase 7 live check, 16 Dec 2026).
     Refuses `.cmd`/`.bat` shims so `cmd.exe` never parses the subject."""
     orca = shutil.which("orca")
     if not orca:
@@ -878,7 +880,7 @@ def default_handoff(repo: Path, gh_repo: str, pr: int, head: str, title: str, si
     if orca.lower().endswith((".cmd", ".bat")):
         raise HandoffError(f"orca resolved to a batch shim ({orca}); need the executable", caddis_exit.BLOCKED)
     subject, body = caddis_roadmap.handoff_message(gh_repo, pr, head, title, sid=sid, name=name)
-    argv = [orca, "orchestration", "send", "--to", "bot:core", "--type", "handoff",
+    argv = [orca, "orchestration", "send", "--from", name, "--to", "bot:core", "--type", "handoff",
             "--subject", subject, "--body-file", "-", "--json"]
     try:
         proc = subprocess.run(argv, input=body, capture_output=True, text=True, encoding="utf-8", errors="replace",
