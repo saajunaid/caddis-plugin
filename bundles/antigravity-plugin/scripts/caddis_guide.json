@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "version": "1.3.234",
- "generated": "2026-12-16 13:47 UTC",
+ "version": "1.3.241",
+ "generated": "2026-12-17 18:43 UTC",
  "commands": [
   {
    "name": "add-rules",

@@ -54,6 +54,8 @@ import fnmatch
 import json
 import os
 import re
+import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -71,6 +73,10 @@ from caddis_roadmap import BoundedTimeout, run_bounded  # noqa: E402
 
 SCRIPT_PATH = Path(__file__).resolve()
 GIT: list[str] = ["git"]            # tests point this at a fake git
+CLAUDE: list[str] | None = None     # None -> CLAUDE_CLI_COMMAND or `claude` on PATH; [] -> disabled (tests)
+ORCA: str | None = None             # passed to caddis_orca_setup.wave_freeze_status(ORCA)
+CLAUDE_MARKETPLACE = "caddis"
+CLAUDE_PLUGIN = "caddis@caddis"
 DEFAULT_TIMEOUT_S = 60.0            # per git call
 # The merge step gets a long limit: an LFS smudge or a slow post-merge hook can pass 60 s, and a kill mid-checkout
 # leaves half-written files and a stale index.lock. The limit is the larger of this and --timeout.
@@ -105,6 +111,14 @@ class Result:
     new: str = ""
     reason: str = ""
     deps: list[str] = field(default_factory=list)
+    dry_run: bool = False
+
+
+@dataclass
+class PluginResult:
+    plugin: str = CLAUDE_PLUGIN
+    status: str = "ABSENT"          # OK | SKIP | ERROR | ABSENT
+    reason: str = ""
     dry_run: bool = False
 
 
@@ -430,6 +444,76 @@ def _repos_under(root: Path) -> list[Path]:
     return out
 
 
+# -- Claude Code plugin update during sweep (plan setup-simplification Phase 2.4) ------------------------------------
+
+def _claude_command() -> list[str] | None:
+    if CLAUDE is not None:
+        return list(CLAUDE) if CLAUDE else None
+    raw = (os.environ.get("CLAUDE_CLI_COMMAND") or "").strip()
+    if raw:
+        if Path(raw).is_file():
+            return [raw]
+        parts = [p.strip('"') for p in shlex.split(raw, posix=os.name != "nt")]
+        found = shutil.which(parts[0]) if parts else None
+        return [found, *parts[1:]] if found else None
+    found = shutil.which("claude")
+    return [found] if found else None
+
+
+def update_claude_plugin(dry_run: bool = False, timeout: float = DEFAULT_TIMEOUT_S) -> PluginResult:
+    """Refresh the `caddis` marketplace and update `caddis@caddis` unless a wave bot has a live item (Phase 0.4).
+
+    Never raises: a skip or non-zero exit is logged and the next sweep retries.
+    """
+    result = PluginResult(dry_run=dry_run)
+    try:
+        cmd = _claude_command()
+        if cmd is None:
+            result.status, result.reason = "ABSENT", "claude CLI not found"
+            return result
+        try:  # lazy import: a missing or broken caddis_orca_setup.py must never stop the repo sweep
+            import caddis_orca_setup  # noqa: PLC0415
+        except Exception as exc:  # noqa: BLE001 - fail closed for the plugin update only
+            result.status, result.reason = "SKIP", f"wave check unavailable ({type(exc).__name__}); plugin not updated"
+            return result
+        freeze = caddis_orca_setup.wave_freeze_status(ORCA)
+        if freeze is not None:
+            result.status, result.reason = "SKIP", freeze
+            return result
+        if dry_run:
+            result.status, result.reason = "OK", "dry run: not updated"
+            return result
+        steps = (
+            (["plugin", "marketplace", "update", CLAUDE_MARKETPLACE], "claude plugin marketplace update caddis"),
+            (["plugin", "update", CLAUDE_PLUGIN], "claude plugin update caddis@caddis"),
+        )
+        for args, label in steps:
+            try:
+                proc = run_bounded([*cmd, *args], timeout, label, capture=True)
+            except BoundedTimeout:
+                result.status, result.reason = "ERROR", f"{label} timed out after {timeout:g} s"
+                return result
+            if proc.returncode != 0:
+                detail = _first_line((proc.stderr or "") + "\n" + (proc.stdout or ""))
+                result.status, result.reason = "ERROR", f"{label} failed (exit {proc.returncode}): {detail}"
+                return result
+        result.status = "OK"
+        return result
+    except Exception as exc:  # noqa: BLE001 - fail open: a plugin error must not crash the sweep
+        result.status, result.reason = "ERROR", f"internal error: {type(exc).__name__}: {exc}"
+        return result
+
+
+def format_plugin_line(plugin: PluginResult, *, include_absent: bool = False) -> str | None:
+    if plugin.status == "ABSENT":
+        return f"PLUGIN SKIP {plugin.plugin}: {plugin.reason}" if include_absent else None
+    if plugin.status == "OK":
+        return f"PLUGIN OK {plugin.plugin}" + (" (dry run: not updated)" if plugin.dry_run else "")
+    if plugin.status == "SKIP":
+        return f"PLUGIN SKIP {plugin.plugin}: {plugin.reason}"
+    return f"PLUGIN ERROR {plugin.plugin}: {plugin.reason}"
+
+
 # -- log append and 7-day retention (Phase 3) ------------------------------------------------------------------------
 
 def _utc_now() -> datetime:
@@ -471,7 +555,12 @@ def prune_log_lines(text: str, keep_days: int = DEFAULT_LOG_KEEP_DAYS, now: date
     return "".join(kept)
 
 
-def format_sweep_log_block(root: Path, results: list[Result], now: datetime | None = None) -> str:
+def format_sweep_log_block(
+    root: Path,
+    results: list[Result],
+    now: datetime | None = None,
+    plugin: PluginResult | None = None,
+) -> str:
     """One timestamped sweep block for `~/.caddis/logs/local-sync.log`."""
     ts = (now or _utc_now()).strftime("%Y-%m-%dT%H:%M:%SZ")
     counts = {k: sum(1 for r in results if r.status == k) for k in ("OK", "LEVEL", "SKIP", "INTERRUPTED")}
@@ -481,6 +570,10 @@ def format_sweep_log_block(root: Path, results: list[Result], now: datetime | No
     ]
     for r in results:
         lines.extend(format_lines(r))
+    if plugin is not None:
+        pline = format_plugin_line(plugin, include_absent=True)
+        if pline:
+            lines.append(pline)
     return "\n".join(lines) + "\n"
 
 
@@ -490,10 +583,11 @@ def append_sweep_log(
     results: list[Result],
     keep_days: int = DEFAULT_LOG_KEEP_DAYS,
     now: datetime | None = None,
+    plugin: PluginResult | None = None,
 ) -> bool:
     """Prune entries older than `keep_days` and append this sweep's output. Fail open: returns False on OSError."""
     ts_now = now or _utc_now()
-    block = format_sweep_log_block(root, results, now=ts_now)
+    block = format_sweep_log_block(root, results, now=ts_now, plugin=plugin)
     try:
         if log_path.is_dir():
             return False
@@ -772,16 +866,28 @@ def _append_error_log(log_file: str | None, message: str, keep_days: int = DEFAU
         pass
 
 
-def _emit(results: list[Result], as_json: bool, quiet: bool = False) -> None:
+def _emit(
+    results: list[Result],
+    as_json: bool,
+    quiet: bool = False,
+    plugin: PluginResult | None = None,
+) -> None:
     if quiet:
         return
     if as_json:
         counts = {k: sum(1 for r in results if r.status == k) for k in ("OK", "LEVEL", "SKIP", "INTERRUPTED")}
-        _safe_print(json.dumps({"results": [asdict(r) for r in results], "counts": counts}, indent=2))
+        payload: dict = {"results": [asdict(r) for r in results], "counts": counts}
+        if plugin is not None:
+            payload["plugin"] = asdict(plugin)
+        _safe_print(json.dumps(payload, indent=2))
         return
     for r in results:
         for line in format_lines(r):
             _safe_print(line)
+    if plugin is not None:
+        pline = format_plugin_line(plugin, include_absent=False)
+        if pline:
+            _safe_print(pline)
 
 
 def _normalize_argv(argv: list[str] | None) -> list[str]:
@@ -879,10 +985,15 @@ def main(argv: list[str] | None = None) -> int:
         results.append(r)
         if not a.json:
             _emit([r], False, quiet=a.no_window)
+    plugin = update_claude_plugin(dry_run=a.dry_run, timeout=a.timeout)
     if a.json:
-        _emit(results, True, quiet=a.no_window)
+        _emit(results, True, quiet=a.no_window, plugin=plugin)
+    elif not a.no_window:
+        pline = format_plugin_line(plugin, include_absent=False)
+        if pline:
+            _safe_print(pline)
     if a.log_file:
-        append_sweep_log(Path(a.log_file).expanduser(), root, results, keep_days=a.keep_days)
+        append_sweep_log(Path(a.log_file).expanduser(), root, results, keep_days=a.keep_days, plugin=plugin)
     return EXIT_OK
 
 

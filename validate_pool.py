@@ -1666,12 +1666,15 @@ def check_reference_site() -> CheckResult:
     Degrades open when the mirror is absent — a source-only checkout has nothing to publish.
     """
     result = CheckResult(name="Reference site — present and matching the shipped version")
-    site = REPO_ROOT / "vscode-extensions" / "caddis-plugin" / "docs" / "index.html"
+    mirror = REPO_ROOT / "vscode-extensions" / "caddis-plugin"
+    site = mirror / "docs" / "index.html"
     if not site.exists():
         result.info.append("no site yet — caddis-push builds it into docs/ before this check")
         return result
     text = site.read_text(encoding="utf-8", errors="ignore")
-    man = json.loads((GITHUB_DIR / "runtime-targets.json").read_text(encoding="utf-8"))
+    mirror_manifest = mirror / ".github" / "runtime-targets.json"
+    manifest_path = mirror_manifest if mirror_manifest.is_file() else (GITHUB_DIR / "runtime-targets.json")
+    man = json.loads(manifest_path.read_text(encoding="utf-8"))
     version = next(t["plugin"]["version"] for t in man["targets"] if t["name"] == "claude")
     m = re.search(r'"version":\s*"([0-9.]+)"', text)
     built = m.group(1) if m else "unknown"

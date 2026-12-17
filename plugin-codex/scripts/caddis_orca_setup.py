@@ -269,6 +269,48 @@ def open_item_bots(cmd: list[str], names: list[str]) -> tuple[list[str], str | N
     return busy, None
 
 
+def check_wave_freeze(
+    cmd: list[str],
+    bot_names: list[str],
+    *,
+    live: dict[str, str] | None = None,
+    live_queried: bool = False,
+    in_orca_setup: bool = False,
+) -> str | None:
+    """Phase 0.4 wave freeze: return a refusal/skip reason when any live bot has an open item or Orca cannot confirm idle."""
+    if not live_queried:
+        live = orca_bots(cmd)
+    if live is None:
+        return ("the Orca runtime does not answer, so the open items cannot be read. "
+                "Start Orca, or use --force (owner only).")
+    busy, error = open_item_bots(cmd, [name for name in bot_names if name in live])
+    if error:
+        return f"cannot read the open items ({error}). Fix Orca, or use --force (owner only)."
+    if busy:
+        suffix = " No file was changed." if in_orca_setup else ""
+        return (f"wave freeze. These bots have an open item: {', '.join(busy)}. "
+                f"Wait until they are idle, or use --force (owner only).{suffix}")
+    return None
+
+
+def wave_freeze_status(orca_explicit: str | None = None, templates_explicit: str | None = None) -> str | None:
+    """Reusable Phase 0.4 wave-freeze check for callers outside orca-setup (such as caddis_local_sync.py).
+
+    Returns None when Orca is not installed or every manifest bot known to Orca has 0 open items.
+    Returns a reason string when Orca is installed and a bot has an open item, Orca does not answer,
+    or the manifest/items cannot be read (fail closed).
+    """
+    cmd = orca_command(orca_explicit)
+    if cmd is None:
+        return None
+    try:
+        templates = find_templates(templates_explicit)
+        manifest = load_manifest(templates)
+    except TemplateError as exc:
+        return f"cannot read {MANIFEST}: {exc}"
+    return check_wave_freeze(cmd, [b["name"] for b in manifest["bots"]])
+
+
 # ── steps ────────────────────────────────────────────────────────────────────
 
 
@@ -367,17 +409,9 @@ def main(argv: list[str] | None = None) -> int:
 
     live = orca_bots(cmd)
     if not a.force:  # wave freeze: no setup run while a wave bot has a live item (plan setup-simplification 0.4)
-        if live is None:
-            print("REFUSED: the Orca runtime does not answer, so the open items cannot be read. "
-                  "Start Orca, or use --force (owner only).")
-            return EXIT_NO_ORCA
-        busy, error = open_item_bots(cmd, [b["name"] for b in bots if b["name"] in live])
-        if error:
-            print(f"REFUSED: cannot read the open items ({error}). Fix Orca, or use --force (owner only).")
-            return EXIT_NO_ORCA
-        if busy:
-            print(f"REFUSED: wave freeze. These bots have an open item: {', '.join(busy)}. "
-                  "Wait until they are idle, or use --force (owner only). No file was changed.")
+        freeze = check_wave_freeze(cmd, [b["name"] for b in bots], live=live, live_queried=True, in_orca_setup=True)
+        if freeze is not None:
+            print(f"REFUSED: {freeze}")
             return EXIT_NO_ORCA
     if live is None:
         report.need("Start Orca (open the app or run orca serve), then run this again to check each bot's agent.")

@@ -3,13 +3,17 @@
 
 Reads files only. Measures (estimated tokens, chars / 4):
   user rules       ~/.claude/CLAUDE.md and ~/AGENTS.md, with their @imports
-  enabled skills   name + description of every skill in the enabled plugins (plugin cache) and ~/.claude/skills
-  MCP server names from ~/.claude.json and <repo>/.mcp.json (names only, never a value)
+  enabled skills   name + description of every skill in the enabled plugins (cache + synced),
+                   account skills (~/.claude/skills/synced) and ~/.claude/skills
+  synced plugins   ~/.claude/plugins/synced/*/*/.claude-plugin/plugin.json (unless "<name>@synced": false)
+  local plugins    enabledPlugins in <repo>/.claude/settings.local.json
+  MCP server names from ~/.claude.json, <repo>/.mcp.json and .mcp.json inside enabled plugins (names only)
   per repo         root rules (+ @imports) and the MEMORY.md index = start-up cost;
                    nested CLAUDE.md / AGENTS.md load on demand, so they are reported apart
 
-Secrets: `~/.claude/settings.json` is read for the `enabledPlugins` key only. `~/.claude.json` is read for
-server names only. A file that does not parse is reported by error class name, never by message.
+Secrets: `~/.claude/settings.json` and `<repo>/.claude/settings.local.json` are read for plugin/skill keys only.
+`~/.claude.json` and `.mcp.json` are read for server names only. A file that does not parse is reported by error
+class name, never by message.
 
 CLI: caddis_preload_review.py [--root PATH] [--home PATH] [--json] [--limit-repo-startup N]
                               [--limit-memory N] [--stamp]
@@ -63,6 +67,9 @@ class RepoRow:
     nested_chars: int
     project_skills: int
     has_mcp_json: bool
+    local_plugins: list[str] = field(default_factory=list)
+    plugin_mcp: list[str] = field(default_factory=list)
+    disabled_plugins: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -71,6 +78,8 @@ class UserRow:
     skills: list[PluginSkills] = field(default_factory=list)
     mcp: list[str] = field(default_factory=list)
     enabled_known: bool = True
+    synced_plugins: list[str] = field(default_factory=list)
+    account_skills: list[str] = field(default_factory=list)
 
 
 # ── measure ──────────────────────────────────────────────────────────────────
@@ -157,6 +166,63 @@ def enabled_plugins(home: Path) -> set[str] | None:
     return {k for k, v in plugins.items() if v is True}
 
 
+def disabled_synced_plugins(home: Path) -> set[str]:
+    """Synced plugin names explicitly disabled via `"<name>@synced": false` in `~/.claude/settings.json`."""
+    data, _err = _load_json_keys(home / ".claude" / "settings.json")
+    if data is None:
+        return set()
+    plugins = data.get("enabledPlugins")
+    if not isinstance(plugins, dict):
+        return set()
+    suffix = "@synced"
+    return {k[: -len(suffix)] for k, v in plugins.items() if isinstance(k, str) and k.endswith(suffix) and v is False}
+
+
+def _disabled_skills(home: Path) -> set[str]:
+    """Skill names turned off in `~/.claude/settings.json` `skillOverrides`."""
+    data, _err = _load_json_keys(home / ".claude" / "settings.json")
+    if data is None:
+        return set()
+    overrides = data.get("skillOverrides")
+    if not isinstance(overrides, dict):
+        return set()
+    return {
+        k.removeprefix("anthropic-skills:")
+        for k, v in overrides.items()
+        if isinstance(k, str) and (v is False or (isinstance(v, str) and v.lower() == "off"))
+    }
+
+
+def local_enabled_plugins(repo: Path) -> list[str]:
+    """`plugin@marketplace` keys set to true in `<repo>/.claude/settings.local.json` `enabledPlugins`."""
+    data, _err = _load_json_keys(repo / ".claude" / "settings.local.json")
+    if data is None:
+        return []
+    plugins = data.get("enabledPlugins")
+    if not isinstance(plugins, dict):
+        return []
+    return sorted(k for k, v in plugins.items() if isinstance(k, str) and v is True)
+
+
+def local_disabled_plugins(repo: Path) -> list[str]:
+    """`plugin@marketplace` keys set to false in `<repo>/.claude/settings.local.json` `enabledPlugins`."""
+    data, _err = _load_json_keys(repo / ".claude" / "settings.local.json")
+    if data is None:
+        return []
+    plugins = data.get("enabledPlugins")
+    if not isinstance(plugins, dict):
+        return []
+    return sorted(k for k, v in plugins.items() if isinstance(k, str) and v is False)
+
+
+_GEN_SUFFIX_RE = re.compile(r"~g(\d+)$")
+
+
+def _gen_key(name: str) -> int:
+    m = _GEN_SUFFIX_RE.search(name)
+    return int(m.group(1)) if m else 0
+
+
 def _version_key(name: str) -> tuple[int, tuple[int, ...]]:
     """Numeric versions compare as int tuples; anything else sorts below every numeric version."""
     parts = name.split(".")
@@ -170,6 +236,19 @@ def _strip_quotes(value: str) -> str:
     if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
         return value[1:-1]
     return value
+
+
+def _skill_name_from_md(skill_md: Path) -> str:
+    text = _read_text(skill_md)
+    if text is not None:
+        m = re.match(r"---\s*\n(.*?)\n---", text, re.DOTALL)
+        if m:
+            found = re.search(r"^name:[ \t]*(.*)$", m.group(1), re.MULTILINE)
+            if found:
+                cleaned = _strip_quotes(found.group(1))
+                if cleaned:
+                    return cleaned
+    return skill_md.parent.name.split("~", 1)[0]
 
 
 def _skill_chars(skill_md: Path) -> int:
@@ -186,32 +265,152 @@ def _skill_chars(skill_md: Path) -> int:
     return len(_strip_quotes(name.group(1)) if name else "") + len(_strip_quotes(desc.group(1)) if desc else "")
 
 
-def _skills_in(base: Path) -> tuple[int, int]:
-    files = sorted(base.glob("skills/*/SKILL.md"))
+def _skills_in(base: Path, *, exclude_dirs: frozenset[str] = frozenset()) -> tuple[int, int]:
+    files = [
+        f
+        for f in sorted(base.glob("skills/*/SKILL.md"))
+        if not f.parent.name.startswith(".") and f.parent.name not in exclude_dirs
+    ]
     return len(files), sum(_skill_chars(f) for f in files)
 
 
-def skill_listing(home: Path, enabled: set[str] | None) -> list[PluginSkills]:
-    """Skills per plugin from the plugin cache (newest version only), then user skills.
+def _iter_cached_plugins(home: Path) -> list[tuple[str, str, str, Path]]:
+    """`[(plugin_key, plugin_name, newest_version, version_dir)]` for all cached plugins on disk."""
+    out: list[tuple[str, str, str, Path]] = []
+    cache = home / ".claude" / "plugins" / "cache"
+    if not cache.is_dir():
+        return out
+    for market in sorted(p for p in cache.iterdir() if p.is_dir() and not p.name.startswith(".")):
+        for plugin in sorted(p for p in market.iterdir() if p.is_dir() and not p.name.startswith(".")):
+            versions = [v for v in plugin.iterdir() if v.is_dir() and not v.name.startswith(".")]
+            if not versions:
+                continue
+            newest = max(versions, key=lambda v: (_version_key(v.name), v.name))
+            out.append((f"{plugin.name}@{market.name}", plugin.name, newest.name, newest))
+    return out
 
-    `enabled` None counts every cached plugin. A cache folder is `<marketplace>/<plugin>/<version>`.
+
+def _cached_plugin_dirs(
+    home: Path,
+    enabled: set[str] | None,
+    *,
+    disabled: set[str] | frozenset[str] = frozenset(),
+) -> list[tuple[str, str, Path]]:
+    """`[(plugin_name, newest_version, version_dir)]` for enabled cached plugins."""
+    out: list[tuple[str, str, Path]] = []
+    for key, pname, version, newest in _iter_cached_plugins(home):
+        if key in disabled:
+            continue
+        if enabled is not None and key not in enabled:
+            continue
+        out.append((pname, version, newest))
+    return out
+
+
+def _synced_names(keys: set[str] | frozenset[str]) -> set[str]:
+    suffix = "@synced"
+    return {k[: -len(suffix)] for k in keys if k.endswith(suffix)}
+
+
+def _synced_plugin_dirs(
+    home: Path,
+    *,
+    disabled_override: set[str] | None = None,
+) -> list[tuple[str, str, Path]]:
+    """`[(plugin_name, version, plugin_dir)]` for enabled synced claude.ai plugins (newest generation per name)."""
+    synced = home / ".claude" / "plugins" / "synced"
+    if not synced.is_dir():
+        return []
+    disabled = disabled_synced_plugins(home) if disabled_override is None else disabled_override
+    by_name: dict[str, list[tuple[str, Path]]] = {}
+    for bucket in sorted(p for p in synced.iterdir() if p.is_dir() and not p.name.startswith(".")):
+        for pdir in sorted(p for p in bucket.iterdir() if p.is_dir() and not p.name.startswith(".")):
+            pjson = pdir / ".claude-plugin" / "plugin.json"
+            if not pjson.is_file():
+                continue
+            data, _err = _load_json_keys(pjson)
+            raw_name = data.get("name") if isinstance(data, dict) else None
+            name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else pdir.name.split("~", 1)[0]
+            if name in disabled:
+                continue
+            raw_ver = data.get("version") if isinstance(data, dict) else None
+            version = raw_ver.strip() if isinstance(raw_ver, str) else ""
+            by_name.setdefault(name, []).append((version, pdir))
+    out: list[tuple[str, str, Path]] = []
+    for name in sorted(by_name):
+        version, newest_dir = max(
+            by_name[name],
+            key=lambda item: (_version_key(item[0]), item[0], _gen_key(item[1].name), item[1].name),
+        )
+        out.append((name, version, newest_dir))
+    return out
+
+
+def _effective_plugin_dirs(
+    home: Path,
+    enabled: set[str] | None,
+    repo: Path | None,
+) -> tuple[list[tuple[str, str, Path]], list[tuple[str, str, Path]]]:
+    if repo is None:
+        return _cached_plugin_dirs(home, enabled), _synced_plugin_dirs(home)
+    local_on = set(local_enabled_plugins(repo))
+    local_off = set(local_disabled_plugins(repo))
+    eff_enabled = None if enabled is None else (enabled | local_on) - local_off
+    synced_off = (disabled_synced_plugins(home) - _synced_names(local_on)) | _synced_names(local_off)
+    return (
+        _cached_plugin_dirs(home, eff_enabled, disabled=local_off),
+        _synced_plugin_dirs(home, disabled_override=synced_off),
+    )
+
+
+def _account_skill_files(home: Path) -> list[tuple[str, Path]]:
+    """`[(skill_name, skill_md)]` under `~/.claude/skills/synced`, skipping dot-prefixed folders like `.staging`."""
+    synced = home / ".claude" / "skills" / "synced"
+    if not synced.is_dir():
+        return []
+    disabled = _disabled_skills(home)
+    by_name: dict[str, list[Path]] = {}
+    for dirpath, dirnames, filenames in os.walk(synced):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        current = Path(dirpath)
+        if current == synced or "SKILL.md" not in filenames:
+            continue
+        skill_md = current / "SKILL.md"
+        if not skill_md.is_file():
+            continue
+        dirnames.clear()
+        name = _skill_name_from_md(skill_md)
+        if name in disabled:
+            continue
+        by_name.setdefault(name, []).append(skill_md)
+    out: list[tuple[str, Path]] = []
+    for name in sorted(by_name):
+        best = max(by_name[name], key=lambda f: (_gen_key(f.parent.name), f.parent.name))
+        out.append((name, best))
+    return out
+
+
+def skill_listing(home: Path, enabled: set[str] | None, *, repo: Path | None = None) -> list[PluginSkills]:
+    """Skills per plugin (cached + synced, newest version only), account skills, then user skills.
+
+    `enabled` None counts every cached plugin (minus any disabled in `repo`'s `settings.local.json`).
+    A cache folder is `<marketplace>/<plugin>/<version>`.
     """
     out: list[PluginSkills] = []
-    cache = home / ".claude" / "plugins" / "cache"
-    if cache.is_dir():
-        for market in sorted(p for p in cache.iterdir() if p.is_dir()):
-            for plugin in sorted(p for p in market.iterdir() if p.is_dir()):
-                if enabled is not None and f"{plugin.name}@{market.name}" not in enabled:
-                    continue
-                versions = [v for v in plugin.iterdir() if v.is_dir()]
-                if not versions:
-                    continue
-                newest = max(versions, key=lambda v: (_version_key(v.name), v.name))
-                count, chars = _skills_in(newest)
-                if count:
-                    out.append(PluginSkills(plugin.name, newest.name, count, chars))
+    cached_dirs, synced_dirs = _effective_plugin_dirs(home, enabled, repo)
+    for pname, version, pdir in cached_dirs:
+        count, chars = _skills_in(pdir)
+        if count:
+            out.append(PluginSkills(pname, version, count, chars))
+    for pname, version, pdir in synced_dirs:
+        count, chars = _skills_in(pdir)
+        if count:
+            out.append(PluginSkills(f"{pname}@synced", version, count, chars))
+    acct = _account_skill_files(home)
+    if acct:
+        out.append(PluginSkills("account", "synced", len(acct), sum(_skill_chars(f) for _, f in acct)))
     user_skills = home / ".claude"
-    count, chars = _skills_in(user_skills)
+    count, chars = _skills_in(user_skills, exclude_dirs=frozenset({"synced"}))
     if count:
         out.append(PluginSkills("user", "", count, chars))
     return out
@@ -221,11 +420,26 @@ def _norm(path: str | Path) -> str:
     return os.path.normcase(os.path.normpath(str(path)))
 
 
+def _plugin_mcp_names(plugin_name: str, plugin_dir: Path) -> list[str]:
+    """Server names from `<plugin_dir>/.mcp.json` formatted as `plugin:<plugin>:<server>`. Names only."""
+    mcp_json = plugin_dir / ".mcp.json"
+    if not mcp_json.exists():
+        return []
+    data, err = _load_json_keys(mcp_json)
+    if data is None:
+        return [f"<unreadable plugin:{plugin_name} .mcp.json: {err}>"]
+    servers = data.get("mcpServers")
+    if isinstance(servers, dict):
+        return [f"plugin:{plugin_name}:{srv}" for srv in servers]
+    return [f"plugin:{plugin_name}:{srv}" for srv, cfg in data.items() if isinstance(cfg, dict)]
+
+
 def mcp_names(home: Path, repo: Path | None) -> list[str]:
     """MCP server names only. A value, URL, argument or env var is never read into the result.
 
     Sources: `~/.claude.json` `mcpServers` (user), its `projects[*].mcpServers` (the repo's entry, or all of
-    them when `repo` is None) and `<repo>/.mcp.json`. A file that does not parse adds `<unreadable: ErrorClass>`.
+    them when `repo` is None), `<repo>/.mcp.json`, and `.mcp.json` inside enabled plugins (cached, synced, and
+    project-local when `repo` is given). A file that does not parse adds `<unreadable: ErrorClass>`.
     """
     names: list[str] = []
     data, err = _load_json_keys(home / ".claude.json")
@@ -252,6 +466,12 @@ def mcp_names(home: Path, repo: Path | None) -> list[str]:
                 names.append(f"<unreadable .mcp.json: {perr}>")
         elif isinstance(pdata.get("mcpServers"), dict):
             names += [f"{n} (.mcp.json)" for n in pdata["mcpServers"]]
+    enabled = enabled_plugins(home)
+    cached_dirs, synced_dirs = _effective_plugin_dirs(home, enabled, repo)
+    for pname, _ver, pdir in cached_dirs:
+        names += _plugin_mcp_names(pname, pdir)
+    for pname, _ver, pdir in synced_dirs:
+        names += _plugin_mcp_names(pname, pdir)
     return list(dict.fromkeys(names))
 
 
@@ -288,6 +508,24 @@ def scan_repo(home: Path, repo: Path) -> RepoRow:
     others = [f for f in sorted(mem.glob("*.md")) if f.name != "MEMORY.md"] if mem.is_dir() else []
     mem_chars = sum(len(_read_text(f) or "") for f in others)
     nested_files, nested_chars = _nested_rules(repo)
+    local = local_enabled_plugins(repo)
+    local_mcp: list[str] = []
+    if local:
+        local_set = set(local)
+        for pname, _ver, pdir in _cached_plugin_dirs(home, local_set):
+            local_mcp += _plugin_mcp_names(pname, pdir)
+        local_synced = _synced_names(local_set)
+        if local_synced:
+            for pname, _ver, pdir in _synced_plugin_dirs(home, disabled_override=set()):
+                if pname in local_synced:
+                    local_mcp += _plugin_mcp_names(pname, pdir)
+    local_off = set(local_disabled_plugins(repo))
+    switched_off: list[str] = []
+    if local_off:
+        user_enabled = enabled_plugins(home)
+        user_cached = user_enabled if user_enabled is not None else {key for key, *_ in _iter_cached_plugins(home)}
+        user_synced = {f"{name}@synced" for name, _ver, _dir in _synced_plugin_dirs(home)}
+        switched_off = sorted(local_off & (user_cached | user_synced))
     return RepoRow(
         name=repo.name,
         rules_chars=rules,
@@ -299,6 +537,9 @@ def scan_repo(home: Path, repo: Path) -> RepoRow:
         nested_chars=nested_chars,
         project_skills=len(list(repo.glob(".claude/skills/*/SKILL.md"))),
         has_mcp_json=(repo / ".mcp.json").is_file(),
+        local_plugins=local,
+        plugin_mcp=list(dict.fromkeys(local_mcp)),
+        disabled_plugins=switched_off,
     )
 
 
@@ -311,6 +552,8 @@ def scan_user(home: Path) -> UserRow:
         skills=skill_listing(home, enabled),
         mcp=mcp_names(home, None),
         enabled_known=enabled is not None,
+        synced_plugins=[name for name, _ver, _dir in _synced_plugin_dirs(home)],
+        account_skills=[name for name, _f in _account_skill_files(home)],
     )
 
 
@@ -396,11 +639,12 @@ def cut_candidates(user: UserRow, rows: list[RepoRow], limits: Limits) -> list[s
         )
     for s in user.skills:
         if s.plugin != "caddis" and s.count > limits.plugin_skills:
-            action = (
-                "Move unused skills out of ~/.claude/skills."
-                if s.plugin == "user"
-                else "Turn the plugin off if you do not use it."
-            )
+            if s.plugin == "user":
+                action = "Move unused skills out of ~/.claude/skills."
+            elif s.plugin == "account":
+                action = "Turn unused account skills off with skillOverrides in ~/.claude/settings.json."
+            else:
+                action = "Turn the plugin off if you do not use it."
             out.append(f"Plugin {s.plugin}: {s.count} skills (limit {limits.plugin_skills}). {action}")
     for r in _sorted_rows(rows):
         start = est_tokens(startup_chars(r))
@@ -428,6 +672,18 @@ def _skills_chars(user: UserRow) -> int:
     return sum(s.chars for s in user.skills)
 
 
+def _format_local_plugins(row: RepoRow) -> str:
+    parts: list[str] = []
+    if row.local_plugins:
+        text = ", ".join(row.local_plugins)
+        if row.plugin_mcp:
+            text += f" (mcp: {', '.join(row.plugin_mcp)})"
+        parts.append(text)
+    if row.disabled_plugins:
+        parts.append(f"off: {', '.join(row.disabled_plugins)}")
+    return "; ".join(parts).replace("|", "\\|") if parts else "-"
+
+
 def render_markdown(user: UserRow, rows: list[RepoRow], limits: Limits, root: Path) -> str:
     skills_tokens = est_tokens(_skills_chars(user))
     lines = [
@@ -442,6 +698,8 @@ def render_markdown(user: UserRow, rows: list[RepoRow], limits: Limits, root: Pa
     ]
     if not user.enabled_known:
         lines.append("- enabledPlugins unknown: counted every cached plugin")
+    lines.append(f"- Synced plugins: {', '.join(user.synced_plugins) if user.synced_plugins else 'none'}")
+    lines.append(f"- Account skills (synced): {', '.join(user.account_skills) if user.account_skills else 'none'}")
     lines.append(f"- MCP servers (names only): {', '.join(user.mcp) if user.mcp else 'none'}")
     lines.append(f"- User-level total: about {est_tokens(user.rules_chars + _skills_chars(user)):,} tokens (estimate)")
     if user.skills:
@@ -456,12 +714,13 @@ def render_markdown(user: UserRow, rows: list[RepoRow], limits: Limits, root: Pa
         "",
         "START = rules + memory index. Nested files load only when Claude works in that folder.",
         "",
-        "| repo | rules | memory index | START | memory files | nested files | nested tokens |",
-        "|---|---|---|---|---|---|---|",
+        "| repo | rules | memory index | START | memory files | nested files | nested tokens | local plugins |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     lines += [
         f"| {r.name} | {est_tokens(r.rules_chars):,} | {est_tokens(r.memory_index_chars):,} "
-        f"| {est_tokens(startup_chars(r)):,} | {r.memory_files} | {r.nested_files} | {est_tokens(r.nested_chars):,} |"
+        f"| {est_tokens(startup_chars(r)):,} | {r.memory_files} | {r.nested_files} | {est_tokens(r.nested_chars):,} "
+        f"| {_format_local_plugins(r)} |"
         for r in _sorted_rows(rows)
     ]
     candidates = cut_candidates(user, rows, limits)
@@ -479,6 +738,8 @@ def render_json(user: UserRow, rows: list[RepoRow], limits: Limits) -> str:
             "rules_tokens": est_tokens(user.rules_chars),
             "skills": [{**asdict(s), "tokens": est_tokens(s.chars)} for s in user.skills],
             "skills_tokens": est_tokens(_skills_chars(user)),
+            "synced_plugins": user.synced_plugins,
+            "account_skills": user.account_skills,
             "mcp": user.mcp,
             "enabled_known": user.enabled_known,
         },

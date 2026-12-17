@@ -36,10 +36,10 @@ describe('sync-manifest.json (the mirror file set)', () => {
     expect(files).toEqual(expect.arrayContaining(['playwright.config.ts', 'sync-manifest.json', 'package-lock.json']));
   });
 
-  it('is read by sync.ps1 (when the source checkout has it)', () => {
-    const sync = path.resolve(cliRoot, '..', 'sync.ps1');
-    if (!existsSync(sync)) return;
-    expect(readFileSync(sync, 'utf8')).toContain('sync-manifest.json');
+  it('is staged by release.yml via stage-mirror.mjs (when the source checkout has it)', () => {
+    const releaseWf = path.resolve(cliRoot, '..', '.github', 'workflows', 'release.yml');
+    if (!existsSync(releaseWf)) return;
+    expect(readFileSync(releaseWf, 'utf8')).toContain('cli/scripts/stage-mirror.mjs');
   });
 });
 

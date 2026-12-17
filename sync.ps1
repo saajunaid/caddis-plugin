@@ -10,11 +10,12 @@
 #
 # Usage from any project root:
 #   caddis-pull                    pull latest pool from caddis-plugin --> current project
-#   caddis-push                    push pool from current project --> caddis-plugin + commit + push (mirror sync only; publish is opt-in)
+#   caddis-push                    run release preflight, start release.yml for origin/main, and print the run link
 #   caddis-push -Publish           also release the VS Code extension (content-diff gated)
 #   caddis-push -NoPublish         DEPRECATED no-op (publish is now off by default; flag kept for back-compat)
+#   caddis-publish-cli             start release.yml via caddis-push (@caddis/cli releases with the plugin under one version)
 #   caddis-smoke-release           run fresh-shell smoke checks for release automation
-#   caddis-ship                    commit source, cascade mirrors/profiles, optionally publish selected lanes
+#   caddis-ship                    commit source, start release workflow, optionally publish selected lanes
 #   caddis-release                 publish VS Code extension using keyfiles
 #   caddis-revert [-Last N] [-Sha SHA[,SHA...]]  revert commits + cascade to all repos
 #   caddis-export [OutputPath]     export pool to a local folder or zip (no GitHub needed)
@@ -36,34 +37,14 @@ $LOCAL_ONLY_POOL_FILES = @(
 # stop-the-bleed). Plans are tracked in caddis only; they never sync to the
 # public mirror. Do not re-add without explicit privacy review.
 $POOL_FOLDERS = @("agents", "skills", "prompts", "instructions", "hooks", "diagrams", "tools", "recipes", "agent-docs", "handoffs")
-$POOL_FILES = @("runtime-targets.json", "pool.manifest.yml")
 $ROOT_PUSH_FILES = @("export_runtime_resources.py", "validate_agents.py", "validate_pool.py", "sync.ps1", ".env.example")
 $ROOT_SYNC_FILES = @("LICENSE", "NOTICE.md")
-# Every source path a caddis-push reads into the public mirror: the pool (.github), the export's extra
+# Every source path that release.yml reads into the public mirror: the pool (.github), the export's extra
 # roots (runtime-targets.json extra_roots: claude-harness, scripts), the npm source (cli), the guide that
 # build_reference.py renders (docs/guide), and the root files above. Assert-ReleasePreflight refuses a
 # release while any of them has an uncommitted change. scripts/tests/test_sync_release_preflight.py
 # fails when the export gains a root that is not listed here.
 $RELEASE_SOURCE_PATHS = @(".github", "claude-harness", "scripts", "cli", "docs/guide") + $ROOT_PUSH_FILES + $ROOT_SYNC_FILES
-# PRIVACY IS MOSTLY STRUCTURAL. This repo (caddis) holds ONLY public, publishable source -
-# there is no private vmie/ root and no vmie skill category to purge (they live in the separate,
-# private caddis repo and never came across in the extraction). $PRIVATE_ROOT_FOLDERS is therefore
-# EMPTY on purpose.
-#
-# $PRIVATE_SKILL_CATEGORIES is NOT empty (owner decisions, 2026-10-15). Each entry is a path under
-# .github/skills/ that stays in the source pool (local use) but is purged from the public mirror's
-# .github/ copy after the pool copy:
-#   docs\document-skills  Anthropic-proprietary Office skills (docx/pdf/pptx/xlsx). Removed from the
-#                         mirror HEAD only; the mirror's git history is NOT rewritten. Projects get
-#                         them from Anthropic's own document-skills plugin; the public
-#                         office-documents-official skill tells the user how to install it.
-#   docs\data-lineage     describes one internal observability estate. PRIVATE: it is also denied in
-#                         every bundle through claude-extras' excluded_skills in
-#                         .github/runtime-targets.json (codex-extras, antigravity-extras and
-#                         antigravity-plugin-extras reuse that list). Both places must name it.
-# scripts/tests/test_mirror_privacy.py fails if either place drifts.
-$PRIVATE_ROOT_FOLDERS = @()
-$PRIVATE_SKILL_CATEGORIES = @("docs\document-skills", "docs\data-lineage")
 # Fully-managed folders: wiped before copy so renamed/moved/deleted files don't persist
 $CLEAN_FOLDERS = @("agents", "skills", "prompts", "instructions", "hooks", "tools", "recipes")
 
@@ -262,7 +243,7 @@ function Initialize-CaddisEnv {
     if ($script:CaddisEnvLoaded) { return }
 
     $script:CaddisEnv = @{}
-    if (Test-Path $CADDIS_ENV_FILE) {
+    if ((-not [string]::IsNullOrWhiteSpace($CADDIS_ENV_FILE)) -and (Test-Path $CADDIS_ENV_FILE)) {
         foreach ($line in Get-Content $CADDIS_ENV_FILE) {
             $trimmed = $line.Trim()
             if ([string]::IsNullOrWhiteSpace($trimmed) -or $trimmed.StartsWith("#")) {
@@ -471,95 +452,6 @@ function Bump-PackageJsonPatchVersion {
     return $nextVersion
 }
 
-function Set-CliPackageVersion {
-    param(
-        [Parameter(Mandatory)][string]$CliDir,
-        [Parameter(Mandatory)][string]$VersionString
-    )
-
-    $pkgJson = Join-Path $CliDir "package.json"
-    $lockJson = Join-Path $CliDir "package-lock.json"
-
-    Set-PackageJsonVersion -PackageJsonPath $pkgJson -VersionString $VersionString
-
-    $npmCmd = Get-Command "npm.cmd" -ErrorAction SilentlyContinue
-    if (-not $npmCmd) { $npmCmd = Get-Command "npm" -ErrorAction SilentlyContinue }
-
-    if ($npmCmd -and (Test-Path $lockJson)) {
-        Push-Location $CliDir
-        try {
-            & $npmCmd.Source version $VersionString --no-git-tag-version --allow-same-version 2>&1 | Out-Null
-        } finally {
-            Pop-Location
-        }
-    } elseif (Test-Path $lockJson) {
-        $lockContent = Get-Content $lockJson -Raw
-        $rxTop = [regex]'(?m)^(\s*"version"\s*:\s*")[^"]+(")'
-        $updated = $rxTop.Replace($lockContent, ('${1}' + $VersionString + '${2}'), 1)
-        $rxPkg = [regex]'(?ms)("packages"\s*:\s*\{\s*""\s*:\s*\{.*?"version"\s*:\s*")[^"]+(")'
-        $updated = $rxPkg.Replace($updated, ('${1}' + $VersionString + '${2}'), 1)
-        Set-Content $lockJson $updated -NoNewline
-    }
-}
-
-function Get-RuntimeTargetsPluginVersion {
-    # Read the version of a NAMED plugin block inside .github/runtime-targets.json (the export
-    # source of truth for plugin.json). Scoped by the plugin's "name" so "caddis" never matches
-    # "caddis-extras" - the closing quote after the name disambiguates the two.
-    param(
-        [Parameter(Mandatory)][string]$ManifestPath,
-        [Parameter(Mandatory)][string]$PluginName
-    )
-
-    if (-not (Test-Path $ManifestPath)) {
-        return ""
-    }
-
-    $content = Get-Content $ManifestPath -Raw
-    $pattern = '"name"\s*:\s*"' + [regex]::Escape($PluginName) + '"\s*,\s*"version"\s*:\s*"([^"]+)"'
-    $match = [regex]::Match($content, $pattern)
-    if (-not $match.Success) {
-        return ""
-    }
-
-    return $match.Groups[1].Value
-}
-
-function Set-RuntimeTargetsPluginVersion {
-    param(
-        [Parameter(Mandatory)][string]$ManifestPath,
-        [Parameter(Mandatory)][string]$PluginName,
-        [Parameter(Mandatory)][string]$VersionString
-    )
-
-    $content = Get-Content $ManifestPath -Raw
-    $pattern = '("name"\s*:\s*"' + [regex]::Escape($PluginName) + '"\s*,\s*"version"\s*:\s*")[^"]+(")'
-    $updated = [regex]::Replace($content, $pattern, ('${1}' + $VersionString + '${2}'), 1)
-    if ($updated -eq $content) {
-        throw "Could not update version for plugin '$PluginName' in $ManifestPath"
-    }
-
-    Set-Content $ManifestPath $updated -NoNewline
-}
-
-function Bump-RuntimeTargetsPluginVersion {
-    param(
-        [Parameter(Mandatory)][string]$ManifestPath,
-        [Parameter(Mandatory)][string]$PluginName
-    )
-
-    $currentVersion = Get-RuntimeTargetsPluginVersion -ManifestPath $ManifestPath -PluginName $PluginName
-    if ([string]::IsNullOrWhiteSpace($currentVersion)) {
-        Write-Host "  [WARN]  Could not read version for plugin '$PluginName' in $ManifestPath" -ForegroundColor Yellow
-        return ""
-    }
-
-    $nextVersion = Get-NextPatchVersion -VersionString $currentVersion
-    Set-RuntimeTargetsPluginVersion -ManifestPath $ManifestPath -PluginName $PluginName -VersionString $nextVersion
-    Write-Host "  [OK]  $PluginName manifest version bumped $currentVersion --> $nextVersion" -ForegroundColor Green
-    return $nextVersion
-}
-
 function Commit-PackageJsonPatchVersion {
     param(
         [Parameter(Mandatory)][string]$RepoPath,
@@ -669,17 +561,6 @@ function Restore-LocalOnlyPoolFiles {
             New-Item -ItemType Directory -Path $parent -Force | Out-Null
         }
         [System.IO.File]::WriteAllText($fullPath, [string]$Backup[$relativePath])
-    }
-}
-
-function Remove-LocalOnlyPoolFiles {
-    param([Parameter(Mandatory)][string]$GithubRoot)
-
-    foreach ($relativePath in $LOCAL_ONLY_POOL_FILES) {
-        $fullPath = Join-Path $GithubRoot $relativePath
-        if (Test-Path $fullPath) {
-            Remove-Item $fullPath -Force
-        }
     }
 }
 
@@ -1368,6 +1249,156 @@ function Assert-ReleasePreflight {
     return $false
 }
 
+function Start-CaddisReleaseWorkflow {
+    # Start .github/workflows/release.yml on origin/main via GitHub CLI.
+    # Never throws; returns [pscustomobject]@{ Status; RunUrl; Sha }.
+    # Status: already-released | running | started | failed.
+    param(
+        [Parameter(Mandatory)][string]$RepoRoot,
+        [string]$GitHubRepo = "",
+        [int]$PollSeconds = 30,
+        [int]$PollIntervalSeconds = 3
+    )
+
+    $ErrorActionPreference = "Continue"
+    $result = [pscustomobject]@{
+        Status = "failed"
+        RunUrl = ""
+        Sha    = ""
+    }
+
+    try {
+        $repo = $GitHubRepo
+        if ([string]::IsNullOrWhiteSpace($repo)) {
+            $originRes = Invoke-ShipGit -RepoPath $RepoRoot -GitArgs @("remote", "get-url", "origin")
+            if ($originRes.ExitCode -ne 0) {
+                Write-Host "  [FAIL]  git remote get-url origin failed in $RepoRoot." -ForegroundColor Red
+                return $result
+            }
+            $repo = Get-GitHubRepoFromRemoteUrl -Url ([string]$originRes.Output).Trim()
+        }
+        if ([string]::IsNullOrWhiteSpace($repo)) {
+            Write-Host "  [FAIL]  origin is not a github.com URL; cannot start release.yml." -ForegroundColor Red
+            return $result
+        }
+
+        $fetchRes = Invoke-ShipGit -RepoPath $RepoRoot -GitArgs @("fetch", "--quiet", "--tags", "origin")
+        if ($fetchRes.ExitCode -ne 0) {
+            $why = @(([string]$fetchRes.Error).Trim() -split "`r?`n")[0]
+            Write-Host "  [FAIL]  git fetch --quiet --tags origin failed ($why)." -ForegroundColor Red
+            return $result
+        }
+
+        $revRes = Invoke-ShipGit -RepoPath $RepoRoot -GitArgs @("rev-parse", "origin/main")
+        $sha = ([string]$revRes.Output).Trim()
+        if ($revRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($sha)) {
+            Write-Host "  [FAIL]  origin/main could not be resolved after fetch." -ForegroundColor Red
+            return $result
+        }
+        $result.Sha = $sha
+        $sha8 = $sha.Substring(0, [Math]::Min(8, $sha.Length))
+
+        $tagRes = Invoke-ShipGit -RepoPath $RepoRoot -GitArgs @("tag", "--points-at", $sha, "--list", "v*", "--sort=-version:refname")
+        if ($tagRes.ExitCode -eq 0) {
+            $tags = @(([string]$tagRes.Output -split "`r?`n") | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ -ne "" })
+            if ($tags.Count -gt 0) {
+                $existingTag = $tags[0]
+                Write-Host "  [--]  origin/main $sha8 is already released as $existingTag; nothing to start." -ForegroundColor DarkGray
+                $result.Status = "already-released"
+                return $result
+            }
+        }
+
+        $ghCmd = Get-Command gh -ErrorAction SilentlyContinue
+        if (-not $ghCmd) {
+            Write-Host "  [FAIL]  gh (GitHub CLI) is not on PATH; cannot start release.yml." -ForegroundColor Red
+            return $result
+        }
+
+        $ghAccount = Get-CaddisEnvValue -Name "CADDIS_RELEASE_GH_ACCOUNT"
+        $hadToken = Test-Path Env:GH_TOKEN
+        $oldToken = $env:GH_TOKEN
+        try {
+            Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue
+            if (-not [string]::IsNullOrWhiteSpace($ghAccount)) {
+                $token = ((& gh auth token -u $ghAccount) | Out-String).Trim()
+                if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($token)) {
+                    Write-Host "  [FAIL]  gh has no token for $ghAccount; cannot start release.yml." -ForegroundColor Red
+                    return $result
+                }
+                $env:GH_TOKEN = $token
+            }
+
+            $listRaw = (& gh run list --repo $repo --workflow release.yml --branch main --json status,headSha,url --limit 20) | Out-String
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "  [FAIL]  gh run list failed for $repo." -ForegroundColor Red
+                return $result
+            }
+            $runs = @()
+            if ($listRaw.Trim() -ne "") {
+                $parsedRuns = $listRaw | ConvertFrom-Json
+                $runs = @($parsedRuns | Where-Object { $_ })
+            }
+            $activeRuns = @($runs | Where-Object { [string]$_.headSha -eq $sha -and [string]$_.status -ne "completed" })
+            if ($activeRuns.Count -gt 0) {
+                $activeUrl = [string]$activeRuns[0].url
+                Write-Host "  [--]  release workflow already running for origin/main ${sha8}: $activeUrl" -ForegroundColor DarkGray
+                $result.Status = "running"
+                $result.RunUrl = $activeUrl
+                return $result
+            }
+
+            (& gh workflow run release.yml --repo $repo --ref main -f dry_run=false) | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "  [FAIL]  gh workflow run release.yml failed (exit $LASTEXITCODE)." -ForegroundColor Red
+                $result.Status = "failed"
+                return $result
+            }
+
+            $workflowPage = "https://github.com/$repo/actions/workflows/release.yml"
+            $foundUrl = ""
+            $elapsed = 0
+            while ($true) {
+                $pollRaw = (& gh run list --repo $repo --workflow release.yml --event workflow_dispatch --branch main --json url,headSha --limit 5) | Out-String
+                if ($LASTEXITCODE -eq 0 -and $pollRaw.Trim() -ne "") {
+                    try {
+                        $parsedPoll = $pollRaw | ConvertFrom-Json
+                        $pollRuns = @($parsedPoll | Where-Object { $_ })
+                        $matched = @($pollRuns | Where-Object { [string]$_.headSha -eq $sha -and (-not [string]::IsNullOrWhiteSpace([string]$_.url)) })
+                        if ($matched.Count -gt 0) {
+                            $foundUrl = [string]$matched[0].url
+                            break
+                        }
+                    } catch {
+                        # ignore transient JSON parse failure while polling
+                    }
+                }
+                if ($elapsed -ge $PollSeconds) { break }
+                $sleepSec = [Math]::Min($PollIntervalSeconds, ($PollSeconds - $elapsed))
+                if ($sleepSec -le 0) { break }
+                Start-Sleep -Seconds $sleepSec
+                $elapsed += $sleepSec
+            }
+
+            if ($foundUrl -ne "") {
+                $result.RunUrl = $foundUrl
+                Write-Host "  [OK]  release started: $foundUrl" -ForegroundColor Green
+            } else {
+                $result.RunUrl = $workflowPage
+                Write-Host "  [OK]  release started: $workflowPage" -ForegroundColor Green
+            }
+            $result.Status = "started"
+            return $result
+        } finally {
+            if ($hadToken) { $env:GH_TOKEN = $oldToken } else { Remove-Item Env:GH_TOKEN -ErrorAction SilentlyContinue }
+        }
+    } catch {
+        Write-Host "  [FAIL]  Start-CaddisReleaseWorkflow failed: $($_.Exception.Message)" -ForegroundColor Red
+        $result.Status = "failed"
+        return $result
+    }
+}
+
 function Commit-RepoIfDirty {
     # Used for junai-vscode, a repo a person edits by hand. Commits the named files only; throws when
     # the repo holds any other change, so a hand edit is never swept into a ship.
@@ -1593,8 +1624,8 @@ function caddis-push {
         # Deliberate override for a known-bad check you have decided to ship past; it has to be typed,
         # and it prints which checks were skipped.
         [switch]$Force,
-        # Release paths the CALLER changed on purpose just before this call (caddis-publish-cli sets the
-        # CLI version), so the preflight's clean-tree check does not refuse them. Not for interactive use.
+        # Release paths the CALLER changed on purpose just before this call, so the preflight's clean-tree
+        # check does not refuse them. Not for interactive use.
         [string[]]$PreflightAllowDirty = @()
     )
 
@@ -1609,6 +1640,8 @@ function caddis-push {
         ReleaseTriggered = $false
         NpmReleaseTriggered = $false
         NpmVersion = ""
+        ReleaseStatus = ""
+        ReleaseRunUrl = ""
     }
 
     $source = Join-Path $ProjectRoot ".github"
@@ -1636,407 +1669,33 @@ function caddis-push {
     }
 
     Write-Host ""
-    Write-Host "  CADDIS PUSH  $(Split-Path $ProjectRoot -Leaf) --> caddis-plugin" -ForegroundColor Magenta
+    Write-Host "  CADDIS PUSH  $(Split-Path $ProjectRoot -Leaf) --> release.yml (origin/main)" -ForegroundColor Magenta
     Write-Host "  -----------------------------------------" -ForegroundColor DarkGray
 
-    # RELEASE PREFLIGHT (audit finding 7, 2026-10-29). Everything below copies the LOCAL tree to the public
-    # mirror and npm, so first prove the tree is the reviewed, pushed, green code: release folders clean,
-    # HEAD = origin/main after a fetch, CI passed at HEAD, no CI run on main in progress. A refusal THROWS,
-    # so callers (caddis-revert, caddis-ship, caddis-publish-cli) stop too, and nothing has been changed yet.
+    # RELEASE PREFLIGHT (audit finding 7, 2026-10-29). Prove the tree is the reviewed, pushed, green code:
+    # release folders clean, HEAD = origin/main after a fetch, CI passed at HEAD, no CI run on main in progress.
+    # A refusal THROWS, so callers (caddis-revert, caddis-ship, caddis-publish-cli) stop too, and nothing runs.
     # -Force overrides with a warning that names the skipped checks.
     $preflightOk = Assert-ReleasePreflight -RepoRoot $ProjectRoot -ReleasePaths $RELEASE_SOURCE_PATHS -AllowDirty $PreflightAllowDirty -Branch "main" -GitHubAccount (Get-CaddisEnvValue -Name "CADDIS_RELEASE_GH_ACCOUNT") -Force:$Force
     if (-not $preflightOk) {
         throw "caddis-push refused by the release preflight (see [REFUSE] above). Nothing was changed."
     }
 
-    # Taken BEFORE caddis-push makes any source commit of its own (manifest bump, portfolio
-    # numbers), so the source push at the end can ship exactly those and nothing else. A shared
-    # checkout can hold another session's unpushed commits; a publish must never push them.
-    # for-each-ref, not `rev-parse @{u}`: no upstream is an empty line, not stderr, which under
-    # Windows PowerShell 5.1 could stop a caller running with ErrorActionPreference=Stop.
-    $srcAheadBefore = $null
-    $srcOwnCommits = 0
-    Push-Location $ProjectRoot
-    $srcBranch = git branch --show-current
-    $srcUpstream = if ($srcBranch) { git for-each-ref --format="%(upstream:short)" "refs/heads/$srcBranch" } else { "" }
-    if ($srcUpstream) {
-        $srcAheadBefore = [int](git rev-list --count "$srcUpstream..HEAD")
-    }
-    Pop-Location
+    $releaseRun = Start-CaddisReleaseWorkflow -RepoRoot $ProjectRoot
+    $pushResult.ReleaseStatus = [string]$releaseRun.Status
+    $pushResult.ReleaseRunUrl = [string]$releaseRun.RunUrl
 
-    # Pre-sync hygiene: remove generated caches on both sides so they never leak
-    # into the public mirror or get reintroduced by additive copies.
-    Remove-CaddisCacheDirs -RootPath $source -Label "source"
-    Remove-CaddisCacheDirs -RootPath $CADDIS_GITHUB -Label "mirror"
-
-    foreach ($folder in $POOL_FOLDERS) {
-        $src = Join-Path $source $folder
-        $dest = Join-Path $CADDIS_GITHUB $folder
-        if (Test-Path $src) {
-            # Clean destination first to prevent nested folder copies (e.g. diagrams/diagrams)
-            # and to ensure moved/deleted files are mirrored correctly.
-            if (Test-Path $dest) {
-                Remove-ItemRobust $dest
-            }
-            Copy-Item $src $CADDIS_GITHUB -Recurse -Force
-            Write-Host "  [OK]  $folder" -ForegroundColor Green
-        } else {
-            # Source no longer has this folder: remove stale mirror copy.
-            if (Test-Path $dest) {
-                Remove-ItemRobust $dest
-                Write-Host "  [OK]  $folder - removed stale mirror folder" -ForegroundColor Green
-            } else {
-                Write-Host "  [--]  $folder - not in project, skipped" -ForegroundColor DarkGray
-            }
-        }
-    }
-
-    # Privacy gate: the public mirror must NEVER carry private skill categories or private root
-    # folders. The POOL_FOLDERS copy above mirrors skills/ wholesale, so strip private categories
-    # (entries are paths under skills/, e.g. docs\data-lineage) here, plus any private root folder that slipped
-    # in. This makes $PRIVATE_ROOT_FOLDERS actually enforced (it was declared but never applied).
-    foreach ($cat in $PRIVATE_SKILL_CATEGORIES) {
-        $privCat = Join-Path $CADDIS_GITHUB "skills\$cat"
-        if (Test-Path $privCat) {
-            Remove-ItemRobust $privCat
-            Write-Host "  [OK]  privacy: purged skills/$cat from public mirror" -ForegroundColor Green
-        }
-    }
-    foreach ($rootFolder in $PRIVATE_ROOT_FOLDERS) {
-        $privRoot = Join-Path $CADDIS_GITHUB $rootFolder
-        if (Test-Path $privRoot) {
-            Remove-ItemRobust $privRoot
-            Write-Host "  [OK]  privacy: purged $rootFolder/ from public mirror" -ForegroundColor Green
-        }
-    }
-
-    foreach ($file in $POOL_FILES) {
-        $src = Join-Path $source $file
-        $dest = Join-Path $CADDIS_GITHUB $file
-        if (Test-Path $src) {
-            Copy-Item $src $dest -Force
-            Write-Host "  [OK]  $file" -ForegroundColor Green
-        } else {
-            Write-Host "  [--]  $file - not in project, skipped" -ForegroundColor DarkGray
-        }
-    }
-
-    # Remove retired MCP artifacts from the mirror before copying root files.
-    foreach ($retired in @(("src/junai" + "_mcp"), "server.json", ".last-published-mcp.sha256")) {
-        $path = Join-Path $CADDIS_POOL $retired
-        if (Test-Path $path) {
-            Remove-ItemRobust $path
-            if (Test-Path $path) { throw "Retired mirror artifact could not be removed: $path" }
-        }
-    }
-    $mirrorPyproject = Join-Path $CADDIS_POOL "pyproject.toml"
-    if (Test-Path $mirrorPyproject) {
-        $projectText = Get-Content $mirrorPyproject -Raw
-        $projectSection = [regex]::Match($projectText, '(?ms)^\[project\]\s*(.*?)(?=^\[|\z)').Groups[1].Value
-        if ($projectSection -match '(?m)^\s*name\s*=\s*"([^"]+)"' -and $Matches[1] -eq ("junai" + "-mcp")) {
-            Remove-ItemRobust $mirrorPyproject
-            if (Test-Path $mirrorPyproject) { throw "Retired mirror artifact could not be removed: $mirrorPyproject" }
-        }
-    }
-
-    foreach ($f in $ROOT_SYNC_FILES) {
-        $src = Join-Path $ProjectRoot $f
-        $dst = Join-Path $CADDIS_POOL $f
-        if (-not (Test-Path $src)) { throw "Required mirror file missing: $src" }
-        Copy-Item $src $dst -Force
-    }
-
-    foreach ($file in $ROOT_PUSH_FILES) {
-        $src = Join-Path $ProjectRoot $file
-        $dest = Join-Path $CADDIS_POOL $file
-        if (Test-Path $src) {
-            Copy-Item $src $dest -Force
-            Write-Host "  [OK]  $file" -ForegroundColor Green
-        } else {
-            Write-Host "  [--]  $file - not in project root, skipped" -ForegroundColor DarkGray
-        }
-    }
-
-    # -- Claude Code plugin bundle (Phase 4) -----------------------------------
-    # Export the `claude` target and place it in the caddis-plugin repo so it ships in the
-    # same commit: marketplace.json at the repo root (.claude-plugin/), the plugin
-    # under plugin/. Repo is PUBLIC - vmie/ and any private skill categories are
-    # purged from the plugin bundle after copy.
-    # Private skills purged from the three public PLUGIN bundles only: plugin/, plugin-extras/ and
-    # plugin-codex/ (NOT the portable bundles/ copy below, and NOT the mirror's .github/ copy, which
-    # $PRIVATE_SKILL_CATEGORIES handles). After skill flattening these are flat dirs
-    # (skills/<name>/), not a category - so purge by skill name.
-    # Empty on purpose: golden-workflow + windows-deployment were promoted to public categories
-    # (devops/, docs/) and ship in the public bundles. data-lineage (private since 2026-10-15) is
-    # kept out of the extras tiers by claude-extras' excluded_skills in runtime-targets.json, not
-    # here: the data-lineage entries that remain in plugin/ and plugin-codex/ are the generic
-    # /data-lineage COMMAND (and its command-as-skill form), not the estate-specific SKILL.md, so
-    # they must not be purged by name. Add a name here only to hold a skill back from publish
-    # while keeping it in the pool.
-    $PLUGIN_PRIVATE_SKILLS = @()
-    $claudePython = Get-CaddisPythonCommand
-    if ($claudePython) {
-        Push-Location $ProjectRoot
-        & $claudePython.Path @($claudePython.PrefixArgs + @("export_runtime_resources.py", "--profile", "claude", "--profile", "claude-extras", "--profile", "codex-plugin"))
-        $claudeExportOk = ($LASTEXITCODE -eq 0)
-        Pop-Location
-        $claudeBundle = Join-Path $ProjectRoot "dist\runtime-resources\claude"
-        $extrasBundle = Join-Path $ProjectRoot "dist\runtime-resources\claude-extras"
-        # A failed export must be LOUD. Without this the publish quietly skipped the bundle copy
-        # and shipped whatever dist/ happened to hold from the last good run - so a manifest typo
-        # ("root": "repo" instead of "scriptsrc") silently released a STALE bundle while every
-        # other step reported success. Found 2026-08-06 by a post-publish smoke test, not by the
-        # pipeline: two new gate scripts were absent from the mirror and nothing had said so.
-        # Same family as the smoke gate that passed vacuously - a failure that does not stop the
-        # release is not a check.
-        if (-not $claudeExportOk) {
-            Write-Host "  [FAIL] claude export FAILED - the bundle was NOT refreshed." -ForegroundColor Red
-            Write-Host "         Publishing now would ship a STALE bundle. Fix the export and re-run." -ForegroundColor Red
-            throw "claude export failed; refusing to publish a stale bundle"
-        }
-        $haveCore   = $claudeExportOk -and (Test-Path (Join-Path $claudeBundle "plugin"))
-        $haveExtras = $claudeExportOk -and (Test-Path (Join-Path $extrasBundle "plugin-extras"))
-        if ($haveCore -and $haveExtras) {
-            # marketplace.json (lists both plugins) ships from the core bundle root
-            $destMarket = Join-Path $CADDIS_POOL ".claude-plugin"
-            if (Test-Path $destMarket) { Remove-ItemRobust $destMarket }
-            Copy-Item (Join-Path $claudeBundle ".claude-plugin") $CADDIS_POOL -Recurse -Force
-
-            # core plugin -> caddis-plugin/plugin ; extras plugin -> caddis-plugin/plugin-extras
-            $destPlugin = Join-Path $CADDIS_POOL "plugin"
-            if (Test-Path $destPlugin) { Remove-ItemRobust $destPlugin }
-            Copy-Item (Join-Path $claudeBundle "plugin") $CADDIS_POOL -Recurse -Force
-            $destExtras = Join-Path $CADDIS_POOL "plugin-extras"
-            if (Test-Path $destExtras) { Remove-ItemRobust $destExtras }
-            Copy-Item (Join-Path $extrasBundle "plugin-extras") $CADDIS_POOL -Recurse -Force
-
-            # codex plugin -> caddis-plugin/plugin-codex
-            #
-            # The marketplace has advertised `caddis-codex -> ./plugin-codex` since the codex
-            # target was added, and this copy did not exist: the export built 204 files into
-            # dist/ and nothing carried them here, so `codex plugin install caddis-codex@caddis`
-            # resolved to a path that was not in the mirror. Every publish since was green.
-            # `check_marketplace_sources_exist()` in validate_pool.py now fails on that class.
-            $codexBundle = Join-Path $ProjectRoot "dist\runtime-resources\codex-plugin"
-            $srcCodex = Join-Path $codexBundle "plugin-codex"
-            if (Test-Path $srcCodex) {
-                $destCodex = Join-Path $CADDIS_POOL "plugin-codex"
-                if (Test-Path $destCodex) { Remove-ItemRobust $destCodex }
-                Copy-Item $srcCodex $CADDIS_POOL -Recurse -Force
-            } else {
-                Write-Host "  [WARN]  codex plugin not exported; plugin-codex/ not refreshed." -ForegroundColor Yellow
-            }
-
-            # Purge private skills from both public bundles
-            foreach ($dest in @($destPlugin, $destExtras, (Join-Path $CADDIS_POOL "plugin-codex"))) {
-                foreach ($privateSkill in $PLUGIN_PRIVATE_SKILLS) {
-                    $privatePath = Join-Path $dest "skills\$privateSkill"
-                    if (Test-Path $privatePath) {
-                        Remove-Item $privatePath -Recurse -Force
-                        Write-Host "  [OK]  purged private skills/$privateSkill from $(Split-Path $dest -Leaf)" -ForegroundColor Green
-                    }
-                }
-            }
-            Write-Host "  [OK]  caddis plugins (.claude-plugin + plugin/ + plugin-extras/ + plugin-codex/)" -ForegroundColor Green
-        } else {
-            Write-Host "  [WARN]  claude plugin export failed; bundle not synced this run." -ForegroundColor Yellow
-        }
-    } else {
-        Write-Host "  [--]  claude plugin - python not found, skipped" -ForegroundColor DarkGray
-    }
-
-    # -- Portable bundles (Phase 4 caddis) --------------------------------------
-    # Ship the non-Claude bundles at bundles/<target>/ so `caddis-init --target <t>` (GitHub
-    # tarball mode, no --from) resolves them (claudster_init.py BUNDLE_ROOTS = bundles, then
-    # dist/runtime-resources; dist/ is gitignored in the mirror so bundles/ is the published home),
-    # and so `agy plugin install <caddis-plugin-checkout>/bundles/antigravity-plugin` works from a checkout.
-    $BUNDLE_TARGETS = @("codex", "codex-extras", "antigravity", "antigravity-extras",
-                        "antigravity-plugin", "antigravity-plugin-extras")
-    if ($claudePython) {
-        Push-Location $ProjectRoot
-        $bundleExportArgs = @("export_runtime_resources.py")
-        foreach ($t in $BUNDLE_TARGETS) { $bundleExportArgs += @("--profile", $t) }
-        & $claudePython.Path @($claudePython.PrefixArgs + $bundleExportArgs)
-        $bundleExportOk = ($LASTEXITCODE -eq 0)
-        Pop-Location
-        if ($bundleExportOk) {
-            $bundlesRoot = Join-Path $CADDIS_POOL "bundles"
-            New-Item -ItemType Directory -Force $bundlesRoot | Out-Null
-            foreach ($t in $BUNDLE_TARGETS) {
-                $srcBundle = Join-Path $ProjectRoot "dist\runtime-resources\$t"
-                $dstBundle = Join-Path $bundlesRoot $t
-                if (Test-Path $srcBundle) {
-                    if (Test-Path $dstBundle) { Remove-ItemRobust $dstBundle }
-                    Copy-Item $srcBundle $bundlesRoot -Recurse -Force
-                    Write-Host "  [OK]  bundle: bundles/$t" -ForegroundColor Green
-                } else {
-                    Write-Host "  [WARN]  bundle $t not exported; skipped." -ForegroundColor Yellow
-                }
-            }
-        } else {
-            Write-Host "  [WARN]  portable-bundle export failed; bundles/ not refreshed this run." -ForegroundColor Yellow
-        }
-    }
-
-    # -- npm CLI source (@caddis/cli) -------------------------------------------
-    # The CLI SOURCE lives here in claudster-source (cli/), versioned in lockstep
-    # with the pool; it is PUBLISHED FROM THE MIRROR, which is where the npm
-    # Trusted-Publishing workflow runs. Same shape as the bundles above: source
-    # of truth here, artefact fanned out there. Nothing is published by this
-    # sync -- publishing is a `cli-v<semver>` tag in the mirror.
-    #
-    # dist/, bundles/ and node_modules/ are deliberately NOT copied: the CI job
-    # runs `npm ci` + `npm run build`, and copy-bundles.mjs resolves the mirror's
-    # own root-level bundles/ tree (exported immediately above this block).
-    $cliSource = Join-Path $ProjectRoot "cli"
-    if (Test-Path $cliSource) {
-        $cliDest = Join-Path $CADDIS_POOL "cli"
-        # The file set lives in cli/sync-manifest.json. CI stages the same set
-        # (cli/scripts/stage-mirror.mjs) and builds it alone, so a new build input
-        # that is not listed fails CI here, not the release in the mirror.
-        $cliManifest    = Get-Content (Join-Path $cliSource "sync-manifest.json") -Raw | ConvertFrom-Json
-        $CLI_SYNC_DIRS  = @($cliManifest.dirs)
-        $CLI_SYNC_FILES = @($cliManifest.files)
-
-        New-Item -ItemType Directory -Force $cliDest | Out-Null
-        foreach ($d in $CLI_SYNC_DIRS) {
-            $src = Join-Path $cliSource $d
-            $dst = Join-Path $cliDest $d
-            if (Test-Path $src) {
-                if (Test-Path $dst) { Remove-ItemRobust $dst }
-                Copy-Item $src $cliDest -Recurse -Force
-            } elseif (Test-Path $dst) {
-                Remove-ItemRobust $dst
-            }
-        }
-        foreach ($f in $CLI_SYNC_FILES) {
-            $src = Join-Path $cliSource $f
-            if (Test-Path $src) { Copy-Item $src (Join-Path $cliDest $f) -Force }
-        }
-        Write-Host "  [OK]  cli/ (npm @caddis/cli source)" -ForegroundColor Green
-
-        # GitHub only reads workflows from the REPO ROOT .github/workflows, and
-        # .github/workflows is not a $POOL_FOLDERS entry, so the pool copy above
-        # never carries it. Install them explicitly. (They are inert in this
-        # source repo -- cli/.github is not a root .github -- and only ever run
-        # in the mirror.)
-        $cliWorkflowFiles = @("npm-publish.yml", "python-ci.yml")
-        foreach ($cliWorkflowFile in $cliWorkflowFiles) {
-            $cliWorkflow = Join-Path $cliSource ".github\workflows\$cliWorkflowFile"
-            if (Test-Path $cliWorkflow) {
-                $workflowDir = Join-Path $CADDIS_POOL ".github\workflows"
-                New-Item -ItemType Directory -Force $workflowDir | Out-Null
-                Copy-Item $cliWorkflow (Join-Path $workflowDir $cliWorkflowFile) -Force
-                Write-Host "  [OK]  .github/workflows/$cliWorkflowFile" -ForegroundColor Green
-            }
-        }
-    } else {
-        Write-Host "  [--]  cli/ - not in project, skipped" -ForegroundColor DarkGray
-    }
-
-    Remove-LocalOnlyPoolFiles -GithubRoot $CADDIS_GITHUB
-
-    # -- PRE-PUSH GATE (added 2026-08-22) ------------------------------------------------
-    # The mirror is the PUBLIC distribution repo. Everything downstream of this point is
-    # outward-facing: consumers pull the plugin from it, and a `cli-v*` tag on it publishes
-    # to npm under your name.
-    #
-    # These same two validators were already a hard ABORT inside `caddis-release`, but the
-    # plain mirror push had no gate at all. It printed a warning for a failed check and
-    # pushed anyway.
-    #
-    # Observed 2026-08-22: a run reported "[FAIL] 1 check(s) failed" (the privacy scanner
-    # had matched a key-shaped literal in a test file), and still reported MirrorChanged =
-    # True with the mirror pushed. The only thing between that and a tagged npm release was
-    # a human choosing to read the output. That is not a gate.
-    #
-    # -Force is the deliberate override for a known-bad check the operator has decided to
-    # ship past. It has to be typed, which is the point.
     $gateRoot = $ProjectRoot
     $gatePython = Get-CaddisPythonCommand
-    # Build the reference site into the mirror, BEFORE the gate, so validate_pool can assert it.
-    #
-    # This one is PUBLIC by design: it describes caddis itself -- commands, skills, agents, hooks
-    # -- and carries no fleet data. That is the opposite of the second brain below, which names
-    # 18 internal repos and must never ship. Two pages, two audiences, one rule each.
-    #
-    # GitHub Pages serves them from /docs on the mirror.
-    $portfolioRefreshed = $false
-    if ($gatePython) {
-        $refScript = Join-Path $gateRoot "scripts/build_reference.py"
-        if (Test-Path $refScript) {
-            $siteOut = Join-Path $CADDIS_POOL "docs/index.html"
-            Push-Location $gateRoot
-            & $gatePython.Path @($gatePython.PrefixArgs + @("scripts/build_reference.py", "--out", $siteOut))
-            if ($LASTEXITCODE -eq 0) {
-                Write-Host "  [OK]  reference site -> docs/index.html (GitHub Pages)" -ForegroundColor Green
-            } else {
-                Write-Host "  [WARN]  build_reference.py failed -- the site will be stale." -ForegroundColor Yellow
-            }
-            Pop-Location
-        }
-        # The portfolio page. Its NUMBERS are re-measured only when older than
-        # build_portfolio.py's STALE_AFTER_DAYS (owner decision 2026-09-11: nothing on a
-        # published page should need a hand update later). It used to be render-only, so that no
-        # figure reached the public page unread; --refresh-if-stale keeps that by printing every
-        # figure that moved. Pending hand edits in portfolio.json block the refresh, because the
-        # auto-commit below would otherwise publish them under a machine message.
-        $wrkScript = Join-Path $gateRoot "scripts/build_portfolio.py"
-        if (Test-Path $wrkScript) {
-            Push-Location $gateRoot
-            $portfolioArgs = @("scripts/build_portfolio.py", "--out", (Join-Path $CADDIS_POOL "docs/work.html"))
-            $pfPending = git status --porcelain -- scripts/portfolio.json
-            if ($pfPending) {
-                Write-Host "  [WARN]  scripts/portfolio.json has uncommitted edits -- numbers NOT re-measured. Commit them; the next push refreshes." -ForegroundColor Yellow
-            } else {
-                $portfolioArgs += "--refresh-if-stale"
-            }
-            & $gatePython.Path @($gatePython.PrefixArgs + $portfolioArgs)
-            if ($LASTEXITCODE -eq 0) {
-                Write-Host "  [OK]  portfolio -> docs/work.html (GitHub Pages)" -ForegroundColor Green
-                $portfolioRefreshed = (-not $pfPending) -and [bool](git status --porcelain -- scripts/portfolio.json)
-            } else {
-                Write-Host "  [WARN]  build_portfolio.py failed -- the page will be stale." -ForegroundColor Yellow
-            }
-            Pop-Location
-        }
-    }
-
-    if ($gatePython) {
-        foreach ($gateScript in @("validate_agents.py", "validate_pool.py")) {
-            $gatePath = Join-Path $gateRoot $gateScript
-            if (-not (Test-Path $gatePath)) { continue }
-            Push-Location $gateRoot
-            & $gatePython.Path @($gatePython.PrefixArgs + @($gateScript))
-            $gateOk = ($LASTEXITCODE -eq 0)
-            Pop-Location
-            if (-not $gateOk) {
-                if ($Force) {
-                    Write-Host "  [WARN]  $gateScript failed -- pushing anyway because -Force was given." -ForegroundColor Yellow
-                } else {
-                    Write-Host ""
-                    Write-Host "  [ABORT]  $gateScript failed. NOT pushing to the public mirror." -ForegroundColor Red
-                    Write-Host "           Fix the errors above, or re-run with -Force to push regardless." -ForegroundColor DarkGray
-                    return [pscustomobject]$pushResult
-                }
-            }
-        }
-    } else {
-        Write-Host "  [WARN]  No python found -- pre-push validation skipped." -ForegroundColor Yellow
-    }
 
     # Regenerate the second brain -- the LOCAL fleet instrument.
     #
-    # It is a 1,097-line generator that nothing ever called. Its committed page went 34 days
-    # stale (2026-08-06 -> 2026-09-09) because regenerating it depended on somebody remembering.
-    # That is the same rot the harness exists to prevent, so it now runs on every push.
+    # PRIVATE, DELIBERATELY. The page scans the whole fleet and names internal repos and internal
+    # hostnames. The source repo is private; the mirror is PUBLIC. It is written into .caddis/ in
+    # THIS repo and is never copied into a bundle. Do not "helpfully" ship it.
     #
-    # PRIVATE, DELIBERATELY. The page scans the whole fleet and names 18 internal repos and two
-    # internal hostnames. The source repo is private; the mirror is PUBLIC. It is written into
-    # .caddis/ in THIS repo and is never copied into a bundle. Do not "helpfully" ship it.
-    #
-    # Non-fatal: a fleet scan touching 19 repos can fail for reasons that have nothing to do with
-    # publishing caddis, and it must never block a release.
+    # Non-fatal: a fleet scan can fail for reasons that have nothing to do with releasing caddis,
+    # and it must never block a release.
     if ($gatePython) {
         $brainScript = Join-Path $gateRoot "scripts/second_brain.py"
         if (Test-Path $brainScript) {
@@ -2051,241 +1710,7 @@ function caddis-push {
         }
     }
 
-    # Commit and push caddis-plugin
-    Push-Location $CADDIS_POOL
-
-    $hasChanges = (git status --porcelain) -ne $null
-    if (-not $hasChanges) {
-        Write-Host ""
-        Write-Host "  No changes detected in caddis-plugin. Nothing to commit." -ForegroundColor DarkGray
-        Pop-Location
-        return [pscustomobject]$pushResult
-    }
-
-
-    # -- Auto-bump the caddis plugin version when its bundle content changed --
-    # plugin.json is GENERATED from .github/runtime-targets.json by the export, so shipping
-    # plugin content without bumping that manifest pins clients to a stale cached version (the
-    # .claudster migration hit exactly this). When the mirror's plugin/ content changed beyond
-    # plugin.json itself (so a manual version edit is not double-bumped), bump the manifest,
-    # re-sync it, and re-export so the new version rides in THIS mirror commit. The source
-    # manifest is committed separately after the push (it is the export's source of truth).
-    $bumpedCaddis = ""
-    if ($claudePython) {
-        $pluginContentDiff = git status --porcelain -- plugin ":(exclude)plugin/.claude-plugin/plugin.json"
-        if (-not [string]::IsNullOrWhiteSpace(($pluginContentDiff | Out-String).Trim())) {
-            $manifestSrc = Join-Path $ProjectRoot ".github/runtime-targets.json"
-            $bumpedCaddis = Bump-RuntimeTargetsPluginVersion -ManifestPath $manifestSrc -PluginName "caddis"
-            if (-not [string]::IsNullOrWhiteSpace($bumpedCaddis)) {
-                Copy-Item $manifestSrc (Join-Path $CADDIS_GITHUB "runtime-targets.json") -Force
-                Push-Location $ProjectRoot
-                & $claudePython.Path @($claudePython.PrefixArgs + @("export_runtime_resources.py", "--profile", "claude"))
-                $reExportOk = ($LASTEXITCODE -eq 0)
-                Pop-Location
-                # The codex plugin follows the caddis version (version_follows) and writes it into its
-                # plugin.json label AND into every skill script path. It was exported before this bump,
-                # so without a re-export the mirror's plugin-codex/ carries last release's number and
-                # `caddis status` shows Codex one behind (measured over three publishes, 2026-10-02).
-                # Refresh the whole plugin-codex/ tree, not only plugin.json, so label and paths agree.
-                Push-Location $ProjectRoot
-                & $claudePython.Path @($claudePython.PrefixArgs + @("export_runtime_resources.py", "--profile", "codex-plugin"))
-                $codexReExportOk = ($LASTEXITCODE -eq 0)
-                Pop-Location
-                $rebuiltCodex = Join-Path $codexBundle "plugin-codex"
-                if ($codexReExportOk -and (Test-Path $rebuiltCodex)) {
-                    $destCodexBumped = Join-Path $CADDIS_POOL "plugin-codex"
-                    if (Test-Path $destCodexBumped) { Remove-ItemRobust $destCodexBumped }
-                    Copy-Item $rebuiltCodex $CADDIS_POOL -Recurse -Force
-                    foreach ($privateSkill in $PLUGIN_PRIVATE_SKILLS) {
-                        $privatePath = Join-Path $destCodexBumped "skills\$privateSkill"
-                        if (Test-Path $privatePath) { Remove-Item $privatePath -Recurse -Force }
-                    }
-                    Write-Host "  [OK]  codex plugin re-exported -> plugin-codex/ now at $bumpedCaddis" -ForegroundColor Green
-                } else {
-                    Write-Host "  [WARN]  codex re-export failed; plugin-codex/ may lag the $bumpedCaddis bump." -ForegroundColor Yellow
-                }
-                $rebuiltPlugin = Join-Path $claudeBundle "plugin\.claude-plugin\plugin.json"
-                if ($reExportOk -and (Test-Path $rebuiltPlugin)) {
-                    Copy-Item $rebuiltPlugin (Join-Path $CADDIS_POOL "plugin\.claude-plugin\plugin.json") -Force
-                    Write-Host "  [OK]  caddis bundle changed -> bumped manifest + plugin.json to $bumpedCaddis" -ForegroundColor Green
-                } else {
-                    Write-Host "  [WARN]  claude re-export failed; plugin.json may lag the $bumpedCaddis bump." -ForegroundColor Yellow
-                }
-            }
-        }
-    }
-
-    # Rebuild the reference site AFTER the version bump.
-    #
-    # Found by shipping it: the site is built before the pre-push gate, but caddis-push bumps the
-    # pool version AFTER that gate. So the first published page said 1.3.97 while the plugin was
-    # already 1.3.98 -- a page that lags one patch, every release, forever. The gate then failed
-    # on the NEXT push, which is the design working but a release too late.
-    #
-    # Cheap to redo (a few hundred files, under a second) and it is the only way the page can
-    # carry the version it actually ships with.
-    if ($bumpedCaddis -and $gatePython) {
-        $refScript2 = Join-Path $gateRoot "scripts/build_reference.py"
-        if (Test-Path $refScript2) {
-            Push-Location $gateRoot
-            & $gatePython.Path @($gatePython.PrefixArgs + @("scripts/build_reference.py", "--out", (Join-Path $CADDIS_POOL "docs/index.html")))
-            if ($LASTEXITCODE -eq 0) {
-                Write-Host "  [OK]  reference site rebuilt at $bumpedCaddis" -ForegroundColor Green
-            } else {
-                Write-Host "  [WARN]  site rebuild failed -- it will report the pre-bump version." -ForegroundColor Yellow
-            }
-            Pop-Location
-        }
-    }
-
-    # -- Same auto-bump for caddis-extras when ITS bundle content changed --
-    # The extras plugin (plugin-extras/) versions independently. Without this, a content change
-    # to extras (e.g. a skill removed during re-privatization) ships without a version bump, so
-    # clients keep the stale cached copy and `/plugin update` reports "already up to date".
-    # Mirrors the core block above, scoped to plugin-extras/ and the claude-extras profile.
-    $bumpedExtras = ""
-    if ($claudePython) {
-        $extrasContentDiff = git status --porcelain -- plugin-extras ":(exclude)plugin-extras/.claude-plugin/plugin.json"
-        if (-not [string]::IsNullOrWhiteSpace(($extrasContentDiff | Out-String).Trim())) {
-            $manifestSrc = Join-Path $ProjectRoot ".github/runtime-targets.json"
-            $bumpedExtras = Bump-RuntimeTargetsPluginVersion -ManifestPath $manifestSrc -PluginName "caddis-extras"
-            if (-not [string]::IsNullOrWhiteSpace($bumpedExtras)) {
-                Copy-Item $manifestSrc (Join-Path $CADDIS_GITHUB "runtime-targets.json") -Force
-                Push-Location $ProjectRoot
-                & $claudePython.Path @($claudePython.PrefixArgs + @("export_runtime_resources.py", "--profile", "claude-extras"))
-                $reExportExtrasOk = ($LASTEXITCODE -eq 0)
-                Pop-Location
-                $rebuiltExtras = Join-Path $extrasBundle "plugin-extras\.claude-plugin\plugin.json"
-                if ($reExportExtrasOk -and (Test-Path $rebuiltExtras)) {
-                    Copy-Item $rebuiltExtras (Join-Path $CADDIS_POOL "plugin-extras\.claude-plugin\plugin.json") -Force
-                    Write-Host "  [OK]  caddis-extras bundle changed -> bumped manifest + plugin.json to $bumpedExtras" -ForegroundColor Green
-                } else {
-                    Write-Host "  [WARN]  claude-extras re-export failed; plugin.json may lag the $bumpedExtras bump." -ForegroundColor Yellow
-                }
-            }
-        }
-    }
-
-    # -- Propagate a bump into the published agy bundle manifests --
-    # bundles/ was exported and copied BEFORE the bump blocks above, so its generated plugin.json
-    # files would otherwise lag the new version by one patch forever (the 1.3.32-vs-1.3.33 M4
-    # finding). Re-export the two agy plugin profiles against the bumped manifest and refresh ONLY
-    # their plugin.json in the mirror (bundle content itself was already synced pre-bump and the
-    # bump changes nothing but the version).
-    if ($claudePython -and ((-not [string]::IsNullOrWhiteSpace($bumpedCaddis)) -or (-not [string]::IsNullOrWhiteSpace($bumpedExtras)))) {
-        Push-Location $ProjectRoot
-        & $claudePython.Path @($claudePython.PrefixArgs + @("export_runtime_resources.py", "--profile", "antigravity-plugin", "--profile", "antigravity-plugin-extras"))
-        $agyReExportOk = ($LASTEXITCODE -eq 0)
-        Pop-Location
-        if ($agyReExportOk) {
-            foreach ($t in @("antigravity-plugin", "antigravity-plugin-extras")) {
-                $srcManifest = Join-Path $ProjectRoot "dist\runtime-resources\$t\plugin.json"
-                $dstManifest = Join-Path $CADDIS_POOL "bundles\$t\plugin.json"
-                if ((Test-Path $srcManifest) -and (Test-Path (Split-Path $dstManifest -Parent))) {
-                    Copy-Item $srcManifest $dstManifest -Force
-                    Write-Host "  [OK]  bundles/$t/plugin.json refreshed to the bumped version" -ForegroundColor Green
-                }
-            }
-        } else {
-            Write-Host "  [WARN]  agy bundle re-export failed; bundles/*/plugin.json may lag the bump." -ForegroundColor Yellow
-        }
-    }
-
-    # -- Auto-bump and sync @caddis/cli when pool was bumped or CLI changed --
-    $bumpedCli = ""
-    $cliSrcDir = Join-Path $ProjectRoot "cli"
-    if ((-not $SkipNpm) -and (Test-Path $cliSrcDir)) {
-        $cliMirrorDir = Join-Path $CADDIS_POOL "cli"
-        $cliDiff = git status --porcelain -- cli
-        $cliHasChanges = -not [string]::IsNullOrWhiteSpace(($cliDiff | Out-String).Trim())
-        $poolBumped = (-not [string]::IsNullOrWhiteSpace($bumpedCaddis)) -or (-not [string]::IsNullOrWhiteSpace($bumpedExtras))
-
-        if ($poolBumped -or $cliHasChanges -or $Publish) {
-            $currentCliVer = Get-PackageJsonVersion -PackageJsonPath (Join-Path $cliSrcDir "package.json")
-            if (-not [string]::IsNullOrWhiteSpace($currentCliVer)) {
-                $tagExists = [bool](git tag -l "cli-v$currentCliVer")
-                if ($tagExists) {
-                    $nextCliVer = Get-NextPatchVersion -VersionString $currentCliVer
-                    while (git tag -l "cli-v$nextCliVer") {
-                        $nextCliVer = Get-NextPatchVersion -VersionString $nextCliVer
-                    }
-                } else {
-                    $nextCliVer = $currentCliVer
-                }
-
-                Set-CliPackageVersion -CliDir $cliSrcDir -VersionString $nextCliVer
-
-                Copy-Item (Join-Path $cliSrcDir "package.json") (Join-Path $cliMirrorDir "package.json") -Force
-                Copy-Item (Join-Path $cliSrcDir "package-lock.json") (Join-Path $cliMirrorDir "package-lock.json") -Force
-
-                $bumpedCli = $nextCliVer
-                Write-Host "  [OK]  @caddis/cli version set to $bumpedCli in package.json + lockfile" -ForegroundColor Green
-            }
-        }
-    }
-
-    # Stage all tracked/untracked/deleted files in caddis-plugin so source deletions and
-    # folder moves are guaranteed to propagate.
-    git add -A | Out-Null
-
-    if ([string]::IsNullOrWhiteSpace($Message)) {
-        $projectName = Split-Path $ProjectRoot -Leaf
-        $today = Get-Date -Format "yyyy-MM-dd"
-        $Message = "feat: sync pool from $projectName - $today"
-    }
-
-    git commit -m $Message | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        Pop-Location
-        throw "caddis-plugin mirror: git commit failed (exit $LASTEXITCODE) - mirror NOT updated."
-    }
-    git push | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        Pop-Location
-        throw "caddis-plugin mirror: git push failed (exit $LASTEXITCODE) - the commit is local only and was NOT pushed. Fix the remote/auth and re-run."
-    }
-
-    # If the CLI was bumped, create and push the cli-v* tag to trigger npm-publish in GitHub Actions
-    if ($bumpedCli -and (-not $SkipNpm)) {
-        $cliTag = "cli-v$bumpedCli"
-        git tag $cliTag | Out-Null
-        if ($LASTEXITCODE -eq 0) {
-            git push origin $cliTag | Out-Null
-            if ($LASTEXITCODE -eq 0) {
-                Write-Host "  [OK]  npm release triggered: tagged $cliTag and pushed to origin" -ForegroundColor Green
-                $pushResult.NpmReleaseTriggered = $true
-                $pushResult.NpmVersion = $bumpedCli
-            } else {
-                Write-Host "  [WARN]  git push origin $cliTag failed -- push the tag manually to release to npm." -ForegroundColor Yellow
-            }
-        } else {
-            Write-Host "  [WARN]  git tag $cliTag failed." -ForegroundColor Yellow
-        }
-    }
-
-    $pushResult.MirrorChanged = $true
-
-    Pop-Location
-
-    Write-Host ""
-    Write-Host "  Committed and pushed to caddis-plugin." -ForegroundColor Magenta
-    Write-Host ""
-
-    # ---------------------------------------------------------------------------------------
-    # Prune the local plugin cache.
-    #
-    # Claude Code keeps EVERY version it has installed under ~/.claude/plugins/cache/, and nothing
-    # removes them -- `claude plugin prune` only drops auto-installed dependencies, never
-    # superseded versions of a plugin you asked for. Measured 2026-09-10: thirteen caddis versions,
-    # 57.7 MB, of which 50.6 MB was dead. It grows by roughly 2.5 MB per release, forever.
-    #
-    # Runs AFTER the push: this is housekeeping on this machine and says nothing about whether the
-    # release is correct. Non-fatal for the same reason.
-    #
-    # The safety lives in the script, not here: it refuses outright unless it can read
-    # installed_plugins.json, never deletes a version that registry lists as installed, and keeps
-    # the three newest -- so a session still running the previous version keeps the directory its
-    # hooks resolved to at startup.
+    # Prune the local plugin cache (housekeeping on this machine, non-fatal).
     if ($gatePython) {
         $pruneScript = Join-Path $gateRoot "scripts/prune_plugin_cache.py"
         if (Test-Path $pruneScript) {
@@ -2298,92 +1723,32 @@ function caddis-push {
         }
     }
 
-
-    # Persist the auto-bump in the SOURCE repo - runtime-targets.json is the export's source of
-    # truth, so it must be committed here or the next export would regenerate plugin.json at the
-    # old version and silently revert the bump. Path-scoped commit so unrelated source edits are
-    # not swept in.
-    if ((-not [string]::IsNullOrWhiteSpace($bumpedCaddis)) -or (-not [string]::IsNullOrWhiteSpace($bumpedExtras))) {
-        $bumpParts = @()
-        if (-not [string]::IsNullOrWhiteSpace($bumpedCaddis)) { $bumpParts += "caddis v$bumpedCaddis" }
-        if (-not [string]::IsNullOrWhiteSpace($bumpedExtras))    { $bumpParts += "extras v$bumpedExtras" }
-        $bumpSummary = $bumpParts -join " + "
-        Push-Location $ProjectRoot
-        git commit ".github/runtime-targets.json" -m "chore(caddis): bump manifest version ($bumpSummary)" | Out-Null
-        $bumpExit = $LASTEXITCODE
-        Pop-Location
-        if ($bumpExit -ne 0) {
-            Write-Warning "  Source manifest bump commit failed (exit $bumpExit) - the version bump may silently revert on the next export. Commit .github/runtime-targets.json by hand."
-        } else {
-            $srcOwnCommits++
-            Write-Host "  Source manifest committed: $bumpSummary." -ForegroundColor Magenta
-            Write-Host ""
-        }
-    }
-
-    # Persist the CLI version bump in the SOURCE repo - cli/package.json and lockfile are the
-    # source of truth for @caddis/cli, so they must be committed here. Path-scoped commit.
-    if (-not [string]::IsNullOrWhiteSpace($bumpedCli)) {
-        Push-Location $ProjectRoot
-        git commit "cli/package.json" "cli/package-lock.json" -m "chore(cli): bump @caddis/cli to $bumpedCli" | Out-Null
-        $cliCommitExit = $LASTEXITCODE
-        Pop-Location
-        if ($cliCommitExit -ne 0) {
-            Write-Warning "  Source CLI bump commit failed (exit $cliCommitExit). Commit cli/package.json by hand."
-        } else {
-            $srcOwnCommits++
-            Write-Host "  Source CLI bump committed: @caddis/cli v$bumpedCli." -ForegroundColor Magenta
-            Write-Host ""
-        }
-    }
-
-    # Commit the re-measured portfolio numbers. Path-scoped, so unrelated source edits are never
-    # swept in, and only here -- after the mirror push succeeded -- so a failed gate never leaves
-    # a machine commit behind.
-    if ($portfolioRefreshed) {
-        Push-Location $gateRoot
-        git commit "scripts/portfolio.json" -m "chore(portfolio): re-measure the published numbers (older than STALE_AFTER_DAYS)" | Out-Null
-        $pfExit = $LASTEXITCODE
-        Pop-Location
-        if ($pfExit -ne 0) {
-            Write-Warning "  Portfolio numbers were re-measured but the commit failed (exit $pfExit). Commit scripts/portfolio.json by hand."
-        } else {
-            $srcOwnCommits++
-            Write-Host "  Source portfolio numbers committed." -ForegroundColor Magenta
-        }
-    }
-
-    # Push the source commits caddis-push just made (owner decision 2026-09-11). They used to be
-    # left local, so every publish ended with the source repo ahead of origin until someone
-    # pushed by hand. Only when nothing else was unpushed at the start AND the commits waiting are
-    # exactly the ones made here. A failure warns and never throws: the mirror is already out.
-    if ($srcOwnCommits -gt 0) {
-        Push-Location $ProjectRoot
-        $srcAheadNow = if ($srcUpstream) { [int](git rev-list --count "$srcUpstream..HEAD") } else { -1 }
-        if ($null -eq $srcAheadBefore) {
-            Write-Host "  [--]  Source branch has no upstream -- its $srcOwnCommits new commit(s) were not pushed." -ForegroundColor DarkGray
-        } elseif ($srcAheadBefore -eq 0 -and $srcAheadNow -eq $srcOwnCommits) {
-            git push | Out-Null
-            $srcPushExit = $LASTEXITCODE
-            if ($srcPushExit -ne 0) {
-                Write-Warning "  Source push failed (exit $srcPushExit) -- $srcOwnCommits commit(s) are local only. Push the source repo by hand."
-            } else {
-                Write-Host "  Source repo pushed ($srcOwnCommits caddis-push commit(s))." -ForegroundColor Magenta
-            }
-        } else {
-            # The release preflight already refused a source HEAD ahead of origin/main (unless -Force), so
-            # these extra commits came in during the publish or under -Force. They are left local: review them.
-            Write-Host "  [WARN]  Source repo holds other unpushed commits (ahead $srcAheadNow, $srcOwnCommits from this publish) -- NOT pushed, so this publish does not push them to the source repo. Review them and push by hand." -ForegroundColor Yellow
-        }
-        Pop-Location
-    }
-
-    # agy has no auto-update - after a mirror-changing publish, refresh the LOCAL agy install from the fresh
-    # antigravity bundle so it never lags a publish (the manual re-import pain). Guarded (only when agy is on
-    # PATH and the bundle exists) and skippable via -SkipAgySync. Non-fatal: a failure never fails the push.
-    if (-not $SkipAgySync -and $pushResult.MirrorChanged) {
+    # agy has no auto-update - when a new release workflow run started, refresh the LOCAL agy install from a
+    # fresh local export of the antigravity-plugin profile into dist/runtime-resources. Guarded (only when agy
+    # is on PATH and the bundle exports cleanly) and skippable via -SkipAgySync. Non-fatal.
+    if (-not $SkipAgySync -and $pushResult.ReleaseStatus -eq "started") {
         $agyCmd = Get-Command agy -ErrorAction SilentlyContinue
-        $agyBundle = Join-Path $ProjectRoot "vscode-extensions\caddis-plugin\bundles\antigravity-plugin"
+        $agyExportOk = $false
+        if ($agyCmd) {
+            Push-Location $ProjectRoot
+            $pythonCommand = Get-CaddisPythonCommand
+            if ($pythonCommand) {
+                $exportArgs = @("export_runtime_resources.py", "--profile", "antigravity-plugin", "--report")
+                & $pythonCommand.Path @($pythonCommand.PrefixArgs + $exportArgs)
+                $agyExportOk = ($LASTEXITCODE -eq 0)
+            } else {
+                $agyExportOk = $false
+            }
+            Pop-Location
+            if (-not $agyExportOk) {
+                Write-Host "  [WARN]  antigravity-plugin export failed; skipping local agy refresh." -ForegroundColor Yellow
+            }
+        }
+        $agyBundle = if ($agyExportOk) {
+            Join-Path $ProjectRoot "dist\runtime-resources\antigravity-plugin"
+        } else {
+            Join-Path $ProjectRoot "dist\runtime-resources\__agy-export-failed__"
+        }
         # A running agy holds the plugin folder open. `agy plugin install` deletes it and then copies, so the
         # delete can succeed and the copy fail, leaving the plugin EMPTY (v1.3.136, 2026-10-08: eight headless
         # agy lanes lost about 25 minutes). So: never install while agy runs; keep a backup, check the plugin is whole.
@@ -2483,10 +1848,7 @@ function caddis-push {
         Write-Host "  [--]  -NoPublish is deprecated: publish is now opt-in and skipped by default." -ForegroundColor DarkGray
     }
     if (-not $Publish) {
-        if ($pushResult.NpmReleaseTriggered) {
-            Write-Host "  [OK]  @caddis/cli v$($pushResult.NpmVersion) released to npm via GitHub Actions." -ForegroundColor Green
-        }
-        Write-Host "  [--]  Mirror synced; external release NOT triggered (opt-in)." -ForegroundColor DarkGray
+        Write-Host "  [--]  External VS Code release NOT triggered (opt-in via -Publish)." -ForegroundColor DarkGray
         return [pscustomobject]$pushResult
     }
     $vscePat = Get-CaddisSecretValue -EnvName "JUNAI_VSCE_PAT" -LegacyFilePath $VSCE_PAT_FILE
@@ -2653,13 +2015,8 @@ function Sync-ExtensionRepo {
 }
 
 function caddis-publish-cli {
-    # Releases @caddis/cli to npm via GitHub Actions OIDC Trusted Publishing.
-    # Bumps the version in cli/package.json and cli/package-lock.json, syncs to the
-    # caddis-plugin mirror, creates the cli-v<semver> git tag, and pushes to origin.
-    #
-    # Usage:
-    #   caddis-publish-cli                 # auto-bumps patch version and publishes to npm
-    #   caddis-publish-cli -Version 0.5.0  # sets specific version
+    # @caddis/cli now releases with the plugin under one version via .github/workflows/release.yml.
+    # Delegates to caddis-push to start the release workflow on origin/main.
     param(
         [string]$ProjectRoot = $REPO_ROOT,
         [string]$Version = "",
@@ -2669,51 +2026,14 @@ function caddis-publish-cli {
     Write-Host ""
     Write-Host "  CADDIS NPM CLI PUBLISH" -ForegroundColor Cyan
     Write-Host "  -----------------------------------------" -ForegroundColor DarkGray
-
-    $cliSrc = Join-Path $ProjectRoot "cli"
-    if (-not (Test-Path $cliSrc)) {
-        Write-Host "  [ERROR] cli/ folder not found at $ProjectRoot" -ForegroundColor Red
-        return $false
+    Write-Host "  [--]  @caddis/cli now releases with the plugin under one version via release.yml." -ForegroundColor DarkGray
+    if ($PSBoundParameters.ContainsKey("Version") -or (-not [string]::IsNullOrWhiteSpace($Version))) {
+        Write-Host "  [WARN]  -Version is ignored; release.yml computes the single release version automatically." -ForegroundColor Yellow
     }
-
-    $pkgJson = Join-Path $cliSrc "package.json"
-    $currentVer = Get-PackageJsonVersion -PackageJsonPath $pkgJson
-    if ([string]::IsNullOrWhiteSpace($currentVer)) {
-        Write-Host "  [ERROR] Could not read version from $pkgJson" -ForegroundColor Red
-        return $false
+    if ($Force -or $PSBoundParameters.ContainsKey("Force")) {
+        Write-Host "  [WARN]  -Force is ignored by caddis-publish-cli (use caddis-push -Force to override preflight)." -ForegroundColor Yellow
     }
-
-    $targetVer = if ([string]::IsNullOrWhiteSpace($Version)) {
-        Get-NextPatchVersion -VersionString $currentVer
-    } else {
-        $Version
-    }
-
-    Push-Location $CADDIS_POOL
-    try {
-        while ((git tag -l "cli-v$targetVer") -and (-not $Force)) {
-            Write-Host "  [--]  cli-v$targetVer already tagged in mirror, advancing to next patch..." -ForegroundColor DarkGray
-            $targetVer = Get-NextPatchVersion -VersionString $targetVer
-        }
-    } finally {
-        Pop-Location
-    }
-
-    # The release preflight runs here, BEFORE the version edit below, so a refusal leaves package.json as it
-    # was. caddis-push runs it again and is told that the two version files are this function's own edit.
-    # (-Force here means "re-tag an existing version"; it does not override the preflight. Use caddis-push -Force.)
-    $cliOwnFiles = @("cli/package.json", "cli/package-lock.json")
-    if (-not (Assert-ReleasePreflight -RepoRoot $ProjectRoot -ReleasePaths $RELEASE_SOURCE_PATHS -Branch "main" -GitHubAccount (Get-CaddisEnvValue -Name "CADDIS_RELEASE_GH_ACCOUNT"))) {
-        Write-Host "  [ABORT]  release preflight refused; cli/package.json was not changed." -ForegroundColor Red
-        return $false
-    }
-
-    Write-Host "  Releasing @caddis/cli v$targetVer to npm..." -ForegroundColor Magenta
-
-    Set-CliPackageVersion -CliDir $cliSrc -VersionString $targetVer
-
-    $result = caddis-push -ProjectRoot $ProjectRoot -Message "chore(cli): release @caddis/cli v$targetVer" -PreflightAllowDirty $cliOwnFiles
-    return $result
+    return (caddis-push -ProjectRoot $ProjectRoot)
 }
 
 function Get-CaddisSourceHash {

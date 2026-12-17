@@ -99,9 +99,17 @@ async function readJson(file) {
   }
 }
 
-/** The pool version of record: the caddis plugin version in runtime-targets.json. */
-async function poolVersionFromManifest() {
-  const manifest = await readJson(path.join(SOURCE_ROOT, '.github', 'runtime-targets.json'));
+/** The pool version of record: the caddis plugin version in runtime-targets.json for the chosen bundle source. */
+async function poolVersionFromManifest(bundleRoot) {
+  const candidates = [
+    path.resolve(bundleRoot, '..', '.github', 'runtime-targets.json'),
+    path.join(SOURCE_ROOT, '.github', 'runtime-targets.json'),
+  ];
+  let manifest = null;
+  for (const candidate of candidates) {
+    manifest = await readJson(candidate);
+    if (manifest?.targets) break;
+  }
   if (!manifest?.targets) return null;
   for (const target of manifest.targets) {
     const plugin = target?.plugin_manifest ?? target?.manifest ?? null;
@@ -153,7 +161,7 @@ for (const name of SHIPPED_BUNDLES) {
   console.log(`[copy-bundles] ${check ? 'check' : 'copy '} ${name} @ ${versions[name]} (${(bytes / 1024 / 1024).toFixed(2)} MB)`);
 }
 
-const poolVersion = (await poolVersionFromManifest()) ?? versions[SHIPPED_BUNDLES[0]] ?? 'unknown';
+const poolVersion = (await poolVersionFromManifest(sourceRoot)) ?? versions[SHIPPED_BUNDLES[0]] ?? 'unknown';
 
 // A file-drop bundle has no plugin.json and therefore no version of its own. Comparing it
 // against the pool version reports "unknown != 1.3.82" on every single run, and a warning
