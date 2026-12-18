@@ -846,6 +846,9 @@ def default_pr_closed(repo: Path, url: str) -> bool:
 
 
 ORCA_TIMEOUT_S = 60
+# CREATE_NO_WINDOW: orca.exe is a console program. Started from a windowless parent (pythonw in the
+# 15-min sync sweep task), it opens a visible console window on the desktop (owner report, 18 Dec 2026).
+_NO_WINDOW_KW = {"creationflags": 0x08000000} if os.name == "nt" else {}
 ROADMAP_MERGE_WAIT_S = 45 * 60
 ROADMAP_MERGE_POLL_S = 60
 
@@ -884,7 +887,7 @@ def default_handoff(repo: Path, gh_repo: str, pr: int, head: str, title: str, si
             "--subject", subject, "--body-file", "-", "--json"]
     try:
         proc = subprocess.run(argv, input=body, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              timeout=ORCA_TIMEOUT_S)
+                              timeout=ORCA_TIMEOUT_S, **_NO_WINDOW_KW)
     except subprocess.TimeoutExpired:
         raise HandoffError(f"orca timed out after {ORCA_TIMEOUT_S} s", caddis_exit.BLOCKED) from None
     except OSError as exc:
@@ -937,7 +940,7 @@ def default_bot_core_reach() -> str | None:
         return f"orca resolved to a batch shim ({orca}); need the executable"
     try:
         proc = subprocess.run([orca, "bot", "list", "--json"], stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, encoding="utf-8", errors="replace", timeout=ORCA_TIMEOUT_S)
+                              text=True, encoding="utf-8", errors="replace", timeout=ORCA_TIMEOUT_S, **_NO_WINDOW_KW)
     except subprocess.TimeoutExpired:
         return f"orca bot list timed out after {ORCA_TIMEOUT_S} s"
     except OSError as exc:

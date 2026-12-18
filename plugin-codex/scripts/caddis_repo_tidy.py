@@ -43,6 +43,9 @@ import caddis_finished as cf
 
 ORCA_TIMEOUT_S = 10.0
 ORCA_RM_TIMEOUT_S = 120.0
+# CREATE_NO_WINDOW: orca.exe is a console program. Started from a windowless parent (pythonw in the
+# 15-min sync sweep task), it opens a visible console window on the desktop (owner report, 18 Dec 2026).
+_NO_WINDOW_KW = {"creationflags": 0x08000000} if os.name == "nt" else {}
 _ACTIONS = ("REMOVE", "REMOVED", "KEPT", "TRIAGE", "GONE", "FAILED")
 
 
@@ -75,7 +78,7 @@ def _orca_json(cmd: list[str], what: str, run: Callable, which: Callable,
         return None, "orca not on PATH"
     try:
         proc = run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                   stdin=subprocess.DEVNULL, timeout=timeout_s, check=False)
+                   stdin=subprocess.DEVNULL, timeout=timeout_s, check=False, **_NO_WINDOW_KW)
     except subprocess.TimeoutExpired:
         return None, f"orca took longer than {timeout_s:g} s"
     except OSError as exc:
@@ -124,7 +127,7 @@ def orca_remove(orca_id: str, repo: Path, run: Callable = subprocess.run,
     cmd = ["orca", "worktree", "rm", "--worktree", f"id:{orca_id}", "--json"]
     try:
         proc = run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(repo),
-                   stdin=subprocess.DEVNULL, timeout=timeout_s, check=False)
+                   stdin=subprocess.DEVNULL, timeout=timeout_s, check=False, **_NO_WINDOW_KW)
     except subprocess.TimeoutExpired:
         return f"orca worktree rm took longer than {timeout_s:g} s"
     except OSError as exc:

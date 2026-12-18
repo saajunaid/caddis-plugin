@@ -214,6 +214,11 @@ def plan_bot(templates: Path, bot: dict, folder: Path, worktrees_root: str) -> l
 # ── Orca CLI ────────────────────────────────────────────────────────────────
 
 
+# CREATE_NO_WINDOW: orca.exe is a console program. Started from a windowless parent (pythonw in the
+# 15-min sync sweep task), it opens a visible console window on the desktop (owner report, 18 Dec 2026).
+_NO_WINDOW_KW = {"creationflags": 0x08000000} if os.name == "nt" else {}
+
+
 def orca_command(explicit: str | None) -> list[str] | None:
     raw = explicit or os.environ.get("ORCA_CLI_COMMAND", "").strip()
     if raw:
@@ -229,7 +234,7 @@ def orca_command(explicit: str | None) -> list[str] | None:
 def run_orca(cmd: list[str], *args: str, timeout: int = 60) -> tuple[int, str]:
     try:
         done = subprocess.run([*cmd, *args], capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", timeout=timeout, check=False)
+                              errors="replace", timeout=timeout, check=False, **_NO_WINDOW_KW)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return 1, f"{type(exc).__name__}: {exc}"
     return done.returncode, done.stdout
