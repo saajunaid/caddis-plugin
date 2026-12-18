@@ -685,7 +685,7 @@ def restore_agy_interrupted_swap(
     stage_dir: Path,
     required: tuple[str, ...] = AGY_REQUIRED_FILES,
 ) -> str:
-    """Port of `Restore-CaddisAgyInterruptedSwap` from `sync.ps1`.
+    """Mirrors `recoverInterruptedSwap` in `cli/src/agents/agy.ts`.
 
     When `plugin_dir` is whole, sweeps leftover `<stage>.old-*` copies and returns `""`.
     When `plugin_dir` is missing or incomplete, renames the newest whole `<stage>.old-*` back into place.
@@ -717,7 +717,7 @@ def stage_and_swap_agy_plugin(
     *,
     _recovered_note: str = "",
 ) -> AgySwapResult:
-    """File-only port of `Invoke-CaddisAgyStageSwap` from `sync.ps1`. Never runs a child CLI and never raises."""
+    """File-only stage-and-swap (mirrors `stageAndSwap` in `cli/src/agents/agy.ts`). Never runs a child CLI and never raises."""
     recovered = _recovered_note or restore_agy_interrupted_swap(plugin_dir, stage_dir, required)
 
     def _note(detail: str) -> str:
@@ -800,13 +800,12 @@ def stage_and_swap_agy_plugin(
 
 def update_agy_plugin(
     *,
-    before_version: str | None = None,
     after_version: str | None | object = _UNSET,
     dry_run: bool = False,
     home: Path | None = None,
     wave_freeze: str | None | object = _UNSET,
 ) -> PluginResult:
-    """Refresh `~/.gemini/config/plugins/caddis` from the marketplace bundle when the version changed or drifted.
+    """Refresh `~/.gemini/config/plugins/caddis` from the marketplace bundle when agy's version differs from the Claude plugin's.
 
     Skips during a live wave and in `--dry-run`. File operations only; never raises.
     """
@@ -842,9 +841,7 @@ def update_agy_plugin(
                 result.status, result.reason = "SKIP", "claude caddis@caddis version unknown"
             return result
 
-        version_changed = before_version != resolved_after
-        version_mismatch = agy_ver != resolved_after
-        if not version_changed and not version_mismatch:
+        if agy_ver == resolved_after:
             if recovered:
                 result.status, result.reason = "OK", recovered
             else:
@@ -852,11 +849,19 @@ def update_agy_plugin(
             return result
 
         # Never swap in a bundle that is not at the target version: a mismatch would swap on every sweep.
-        bundle_ver = _read_manifest_version(agy_bundle_dir(home) / "plugin.json")
-        if bundle_ver is not None and bundle_ver != resolved_after:
-            result.status = "SKIP"
-            result.reason = f"bundle at {bundle_ver}, expected {resolved_after}; agy plugin not touched"
-            return result
+        # A bundle folder whose plugin.json has no readable version fails closed for the same reason.
+        # (A missing bundle folder falls through: the swap reports "source bundle missing".)
+        bundle_dir = agy_bundle_dir(home)
+        if bundle_dir.is_dir():
+            bundle_ver = _read_manifest_version(bundle_dir / "plugin.json")
+            if bundle_ver is None:
+                result.status = "SKIP"
+                result.reason = f"bundle has no readable version in plugin.json, expected {resolved_after}; agy plugin not touched"
+                return result
+            if bundle_ver != resolved_after:
+                result.status = "SKIP"
+                result.reason = f"bundle at {bundle_ver}, expected {resolved_after}; agy plugin not touched"
+                return result
 
         swap = stage_and_swap_agy_plugin(
             agy_bundle_dir(home),
@@ -1372,11 +1377,9 @@ def main(argv: list[str] | None = None) -> int:
         if not a.json:
             _emit([r], False, quiet=a.no_window)
     wave_freeze = _wave_freeze_reason() if _claude_command() is not None else _UNSET
-    before_version = read_claude_plugin_version()
     plugin = update_claude_plugin(dry_run=a.dry_run, timeout=a.timeout, wave_freeze=wave_freeze)
     after_version = read_claude_plugin_version()
     agy_plugin = update_agy_plugin(
-        before_version=before_version,
         after_version=after_version,
         dry_run=a.dry_run,
         wave_freeze=wave_freeze,
