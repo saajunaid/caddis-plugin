@@ -540,20 +540,24 @@ _IGNORED = ("reviews/*.html", "usage-log.jsonl", "agent-log.jsonl", "usage-log.j
             "context-window.json", "context-window.json.tmp", "context-window.json.*.tmp", "context-window/",
             ".session-state-*.tmp", "hook-errors.jsonl", ".relay-injected/", "PROJECT-FACTS.md", "*.lock", "*.bak",
             "memory.jsonl")
+_IGNORED_LOWER = tuple(p.lower() for p in _IGNORED)
 TOP_NOTE_FOLDERS = 4
 
 
 def _is_transient(rel: str) -> bool:
-    """True when `rel` (a path under `.caddis/`) matches an `_IGNORED` entry the way git reads it: `dir/` at any
-    depth, a pattern with a slash against the whole path, any other against the file name. Case-insensitive, as git
-    is on Windows."""
-    low = rel.lower()
-    parts = low.split("/")
-    for pat in (p.lower() for p in _IGNORED):
+    """True when `rel` (a path under `.caddis/`) matches an `_IGNORED` entry the way git reads it: `dir/` names a
+    folder at any depth; a pattern with a slash is anchored at `.caddis/` and its `*` never crosses a `/`; any
+    other pattern matches the file name. Case-insensitive, as git is on Windows."""
+    parts = rel.lower().split("/")
+    for pat in _IGNORED_LOWER:
         if pat.endswith("/"):
             if pat[:-1] in parts[:-1]:
                 return True
-        elif fnmatch.fnmatchcase(low if "/" in pat else parts[-1], pat):
+        elif "/" in pat:
+            segs = pat.split("/")
+            if len(segs) == len(parts) and all(fnmatch.fnmatchcase(p, s) for p, s in zip(parts, segs, strict=True)):
+                return True
+        elif fnmatch.fnmatchcase(parts[-1], pat):
             return True
     return False
 
