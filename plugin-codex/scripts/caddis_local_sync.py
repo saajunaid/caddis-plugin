@@ -52,6 +52,7 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import json
+import math
 import os
 import re
 import shlex
@@ -60,6 +61,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -77,6 +79,11 @@ CLAUDE: list[str] | None = None     # None -> CLAUDE_CLI_COMMAND or `claude` on 
 ORCA: str | None = None             # passed to caddis_orca_setup.wave_freeze_status(ORCA)
 CLAUDE_MARKETPLACE = "caddis"
 CLAUDE_PLUGIN = "caddis@caddis"
+AGY_PLUGIN = "caddis@agy"
+AGY_PLUGIN_FOLDER = "caddis"
+AGY_BUNDLE_FOLDER = "antigravity-plugin"
+AGY_REQUIRED_FILES = ("plugin.json", "hooks.json", "guard_agy.py")
+_UNSET = object()
 DEFAULT_TIMEOUT_S = 60.0            # per git call
 # The merge step gets a long limit: an LFS smudge or a slow post-merge hook can pass 60 s, and a kill mid-checkout
 # leaves half-written files and a stale index.lock. The limit is the larger of this and --timeout.
@@ -120,6 +127,15 @@ class PluginResult:
     status: str = "ABSENT"          # OK | SKIP | ERROR | ABSENT
     reason: str = ""
     dry_run: bool = False
+
+
+@dataclass
+class AgySwapResult:
+    swapped: bool = False
+    reason: str = ""                # swapped | stage-failed | stage-rejected | first-install | in-use | swap-failed
+    staged: str = ""
+    kept: str = ""
+    detail: str = ""
 
 
 class _GitTimeout(Exception):
@@ -460,7 +476,24 @@ def _claude_command() -> list[str] | None:
     return [found] if found else None
 
 
-def update_claude_plugin(dry_run: bool = False, timeout: float = DEFAULT_TIMEOUT_S) -> PluginResult:
+def _wave_freeze_reason() -> str | None:
+    """Return a reason string when a wave bot is busy or the wave check cannot run; None when safe."""
+    try:  # lazy import: a missing or broken caddis_orca_setup.py must never stop the repo sweep
+        import caddis_orca_setup  # noqa: PLC0415
+    except Exception as exc:  # noqa: BLE001 - fail closed for the plugin update only
+        return f"wave check unavailable ({type(exc).__name__}); plugin not updated"
+    try:  # fail closed: an Orca CLI or JSON error must not crash the sweep (review of 2.6)
+        return caddis_orca_setup.wave_freeze_status(ORCA)
+    except Exception as exc:  # noqa: BLE001
+        return f"wave check failed ({type(exc).__name__}); plugin not updated"
+
+
+def update_claude_plugin(
+    dry_run: bool = False,
+    timeout: float = DEFAULT_TIMEOUT_S,
+    *,
+    wave_freeze: str | None | object = _UNSET,
+) -> PluginResult:
     """Refresh the `caddis` marketplace and update `caddis@caddis` unless a wave bot has a live item (Phase 0.4).
 
     Never raises: a skip or non-zero exit is logged and the next sweep retries.
@@ -471,14 +504,9 @@ def update_claude_plugin(dry_run: bool = False, timeout: float = DEFAULT_TIMEOUT
         if cmd is None:
             result.status, result.reason = "ABSENT", "claude CLI not found"
             return result
-        try:  # lazy import: a missing or broken caddis_orca_setup.py must never stop the repo sweep
-            import caddis_orca_setup  # noqa: PLC0415
-        except Exception as exc:  # noqa: BLE001 - fail closed for the plugin update only
-            result.status, result.reason = "SKIP", f"wave check unavailable ({type(exc).__name__}); plugin not updated"
-            return result
-        freeze = caddis_orca_setup.wave_freeze_status(ORCA)
+        freeze = _wave_freeze_reason() if wave_freeze is _UNSET else wave_freeze
         if freeze is not None:
-            result.status, result.reason = "SKIP", freeze
+            result.status, result.reason = "SKIP", str(freeze)
             return result
         if dry_run:
             result.status, result.reason = "OK", "dry run: not updated"
@@ -504,11 +532,362 @@ def update_claude_plugin(dry_run: bool = False, timeout: float = DEFAULT_TIMEOUT
         return result
 
 
+# -- Local Antigravity plugin refresh during sweep (plan setup-simplification Phase 2.6) -----------------------------
+
+def _read_manifest_version(manifest: Path) -> str | None:
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    ver = data.get("version")
+    if isinstance(ver, str) and ver.strip() and ver.strip().lower() != "unknown":
+        return ver.strip()
+    return None
+
+
+def read_claude_plugin_version(home: Path | None = None) -> str | None:
+    """Read the installed `caddis@caddis` version from `~/.claude/plugins/installed_plugins.json`."""
+    try:
+        reg = _home_dir(home) / ".claude" / "plugins" / "installed_plugins.json"
+        data = json.loads(reg.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    plugins = data.get("plugins", data)
+    if not isinstance(plugins, dict):
+        return None
+    raw = plugins.get(CLAUDE_PLUGIN)
+    entries = raw if isinstance(raw, list) else ([raw] if isinstance(raw, dict) else [])
+    dict_entries = [e for e in entries if isinstance(e, dict)]
+    ordered = [e for e in dict_entries if e.get("scope") == "user"] + [
+        e for e in dict_entries if e.get("scope") != "user"
+    ]
+    for entry in ordered:
+        ver = entry.get("version")
+        if isinstance(ver, str) and ver.strip() and ver.strip().lower() != "unknown":
+            return ver.strip()
+        install_path = entry.get("installPath")
+        if isinstance(install_path, str) and install_path.strip():
+            from_manifest = _read_manifest_version(Path(install_path) / ".claude-plugin" / "plugin.json")
+            if from_manifest:
+                return from_manifest
+    return None
+
+
+def agy_bundle_dir(home: Path | None = None) -> Path:
+    return (
+        _home_dir(home)
+        / ".claude"
+        / "plugins"
+        / "marketplaces"
+        / CLAUDE_MARKETPLACE
+        / "bundles"
+        / AGY_BUNDLE_FOLDER
+    )
+
+
+def agy_plugin_dir(home: Path | None = None) -> Path:
+    return _home_dir(home) / ".gemini" / "config" / "plugins" / AGY_PLUGIN_FOLDER
+
+
+def agy_stage_dir(home: Path | None = None) -> Path:
+    return _home_dir(home) / ".caddis" / "agy-staged" / AGY_PLUGIN_FOLDER
+
+
+def _is_whole_agy_plugin(directory: Path, required: tuple[str, ...] = AGY_REQUIRED_FILES) -> bool:
+    try:
+        return directory.is_dir() and all((directory / name).is_file() for name in required)
+    except OSError:
+        return False
+
+
+def read_agy_plugin_version(home: Path | None = None, required: tuple[str, ...] = AGY_REQUIRED_FILES) -> str | None:
+    """Read the installed local agy plugin version when the plugin folder is whole, else None."""
+    plugin_dir = agy_plugin_dir(home)
+    if not _is_whole_agy_plugin(plugin_dir, required):
+        return None
+    return _read_manifest_version(plugin_dir / "plugin.json")
+
+
+def _rename_dir(src: Path, dst: Path) -> None:
+    os.rename(src, dst)
+
+
+def _unlink_readonly(func, path, _exc_info) -> None:
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def _remove_path_once(path: Path) -> None:
+    if not os.path.lexists(path):
+        return
+    if os.path.islink(path):
+        os.unlink(path)
+    elif _is_junction(path):
+        os.rmdir(path)
+    elif path.is_dir():
+        shutil.rmtree(path, onerror=_unlink_readonly)
+    else:
+        os.unlink(path)
+
+
+def _remove_tree_robust(path: Path, retries: int = 5, delay_s: float = 0.05) -> None:
+    """Port of `Remove-ItemRobust` from `sync.ps1`: retry transient Windows handle locks; never raise."""
+    for attempt in range(1, retries + 1):
+        try:
+            _remove_path_once(path)
+            return
+        except OSError:
+            if attempt == retries:
+                return
+            time.sleep(delay_s * attempt)
+
+
+def _stamp_ms(stamp: str) -> float:
+    try:
+        n = float(stamp)
+    except ValueError:
+        return -1.0
+    if not math.isfinite(n):
+        return -1.0
+    return (n - 621_355_968_000_000_000) / 10_000 if n > 1e15 else n
+
+
+def _next_tagged_dir(stage_dir: Path, tag: str) -> Path:
+    ms = int(time.time() * 1000)
+    candidate = stage_dir.parent / f"{stage_dir.name}.{tag}-{ms}"
+    while os.path.lexists(candidate):
+        ms += 1
+        candidate = stage_dir.parent / f"{stage_dir.name}.{tag}-{ms}"
+    return candidate
+
+
+def _list_old_agy_backups(stage_dir: Path) -> list[Path]:
+    parent = stage_dir.parent
+    if not parent.is_dir():
+        return []
+    prefix = f"{stage_dir.name}.old-"
+    try:
+        return sorted(
+            (d for d in parent.iterdir() if d.is_dir() and d.name.startswith(prefix)),
+            key=lambda d: _stamp_ms(d.name[len(prefix):]),
+            reverse=True,
+        )
+    except OSError:
+        return []
+
+
+def restore_agy_interrupted_swap(
+    plugin_dir: Path,
+    stage_dir: Path,
+    required: tuple[str, ...] = AGY_REQUIRED_FILES,
+) -> str:
+    """Port of `Restore-CaddisAgyInterruptedSwap` from `sync.ps1`.
+
+    When `plugin_dir` is whole, sweeps leftover `<stage>.old-*` copies and returns `""`.
+    When `plugin_dir` is missing or incomplete, renames the newest whole `<stage>.old-*` back into place.
+    Never raises.
+    """
+    olds = _list_old_agy_backups(stage_dir)
+    if _is_whole_agy_plugin(plugin_dir, required):
+        for old in olds:
+            _remove_tree_robust(old)
+        return ""
+    source = next((d for d in olds if _is_whole_agy_plugin(d, required)), None)
+    if source is None:
+        return ""
+    try:
+        if os.path.lexists(plugin_dir):
+            _rename_dir(plugin_dir, _next_tagged_dir(stage_dir, "broken"))
+        plugin_dir.parent.mkdir(parents=True, exist_ok=True)
+        _rename_dir(source, plugin_dir)
+        return f"restored the previous plugin from {source}"
+    except OSError as exc:
+        return f"could not restore the previous plugin from {source} ({type(exc).__name__}: {exc}); it is kept there"
+
+
+def stage_and_swap_agy_plugin(
+    bundle_dir: Path,
+    plugin_dir: Path,
+    stage_dir: Path,
+    required: tuple[str, ...] = AGY_REQUIRED_FILES,
+    *,
+    _recovered_note: str = "",
+) -> AgySwapResult:
+    """File-only port of `Invoke-CaddisAgyStageSwap` from `sync.ps1`. Never runs a child CLI and never raises."""
+    recovered = _recovered_note or restore_agy_interrupted_swap(plugin_dir, stage_dir, required)
+
+    def _note(detail: str) -> str:
+        return f"{recovered}; {detail}" if recovered else detail
+
+    if not bundle_dir.is_dir():
+        return AgySwapResult(swapped=False, reason="stage-failed", detail=_note(f"source bundle missing: {bundle_dir}"))
+
+    try:
+        _remove_path_once(stage_dir)
+        stage_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(bundle_dir, stage_dir)
+    except OSError as exc:
+        return AgySwapResult(
+            swapped=False,
+            reason="stage-failed",
+            detail=_note(f"staging failed ({type(exc).__name__}: {exc})"),
+        )
+
+    missing = [name for name in required if not (stage_dir / name).is_file()]
+    if missing:
+        return AgySwapResult(
+            swapped=False,
+            reason="stage-rejected",
+            kept=str(stage_dir),
+            detail=_note(f"the staged copy lacks {', '.join(missing)}; the live plugin was not touched"),
+        )
+
+    if not os.path.lexists(plugin_dir):
+        return AgySwapResult(
+            swapped=False,
+            reason="first-install",
+            staged=str(stage_dir),
+            detail=_note("first install: plugin folder is not registered yet"),
+        )
+
+    old = _next_tagged_dir(stage_dir, "old")
+    try:
+        _rename_dir(plugin_dir, old)
+    except OSError as exc:
+        return AgySwapResult(
+            swapped=False,
+            reason="in-use",
+            staged=str(stage_dir),
+            detail=_note(f"could not move the live plugin aside ({type(exc).__name__}: {exc}); a session may hold it"),
+        )
+
+    try:
+        _rename_dir(stage_dir, plugin_dir)
+    except OSError as exc:
+        why = f"the swap failed ({type(exc).__name__}: {exc})"
+        staged_now = str(stage_dir) if stage_dir.exists() else ""
+        try:
+            _rename_dir(old, plugin_dir)
+            detail = f"{why}; the old plugin is back"
+        except OSError as back_exc:
+            detail = (
+                f"{why}; putting the old plugin back FAILED "
+                f"({type(back_exc).__name__}: {back_exc}), it is kept at {old}"
+            )
+        return AgySwapResult(swapped=False, reason="swap-failed", staged=staged_now, detail=_note(detail))
+
+    if not _is_whole_agy_plugin(plugin_dir, required):
+        why = "the swapped plugin failed verification"
+        try:
+            if os.path.lexists(plugin_dir):
+                _rename_dir(plugin_dir, _next_tagged_dir(stage_dir, "broken"))
+            _rename_dir(old, plugin_dir)
+            detail = f"{why}; the old plugin is back"
+        except OSError as back_exc:
+            detail = (
+                f"{why}; putting the old plugin back FAILED "
+                f"({type(back_exc).__name__}: {back_exc}), it is kept at {old}"
+            )
+        return AgySwapResult(swapped=False, reason="swap-failed", detail=_note(detail))
+
+    _remove_tree_robust(old)
+    return AgySwapResult(swapped=True, reason="swapped", staged=str(plugin_dir), detail=_note("swapped in by rename"))
+
+
+def update_agy_plugin(
+    *,
+    before_version: str | None = None,
+    after_version: str | None | object = _UNSET,
+    dry_run: bool = False,
+    home: Path | None = None,
+    wave_freeze: str | None | object = _UNSET,
+) -> PluginResult:
+    """Refresh `~/.gemini/config/plugins/caddis` from the marketplace bundle when the version changed or drifted.
+
+    Skips during a live wave and in `--dry-run`. File operations only; never raises.
+    """
+    result = PluginResult(plugin=AGY_PLUGIN, dry_run=dry_run)
+    try:
+        plugin_dir = agy_plugin_dir(home)
+        stage_dir = agy_stage_dir(home)
+        if not os.path.lexists(plugin_dir) and not _list_old_agy_backups(stage_dir):
+            result.status, result.reason = "ABSENT", "agy plugin not installed"
+            return result
+        freeze = _wave_freeze_reason() if wave_freeze is _UNSET else wave_freeze
+        if freeze is not None:
+            result.status, result.reason = "SKIP", str(freeze)
+            return result
+        if dry_run:
+            result.status, result.reason = "OK", "dry run: not updated"
+            return result
+
+        recovered = restore_agy_interrupted_swap(plugin_dir, stage_dir)
+        if recovered.startswith("could not restore"):
+            result.status, result.reason = "ERROR", recovered
+            return result
+        if not os.path.lexists(plugin_dir):
+            result.status, result.reason = "ABSENT", "agy plugin not installed"
+            return result
+
+        resolved_after = read_claude_plugin_version(home) if after_version is _UNSET else after_version
+        agy_ver = read_agy_plugin_version(home)
+        if resolved_after is None:
+            if recovered:
+                result.status, result.reason = "OK", recovered
+            else:
+                result.status, result.reason = "SKIP", "claude caddis@caddis version unknown"
+            return result
+
+        version_changed = before_version != resolved_after
+        version_mismatch = agy_ver != resolved_after
+        if not version_changed and not version_mismatch:
+            if recovered:
+                result.status, result.reason = "OK", recovered
+            else:
+                result.status, result.reason = "SKIP", f"already at {resolved_after}"
+            return result
+
+        # Never swap in a bundle that is not at the target version: a mismatch would swap on every sweep.
+        bundle_ver = _read_manifest_version(agy_bundle_dir(home) / "plugin.json")
+        if bundle_ver is not None and bundle_ver != resolved_after:
+            result.status = "SKIP"
+            result.reason = f"bundle at {bundle_ver}, expected {resolved_after}; agy plugin not touched"
+            return result
+
+        swap = stage_and_swap_agy_plugin(
+            agy_bundle_dir(home),
+            plugin_dir,
+            stage_dir,
+            _recovered_note=recovered,
+        )
+        if swap.swapped:
+            new_ver = read_agy_plugin_version(home) or str(resolved_after)
+            ver_note = f"{agy_ver or 'none'} -> {new_ver}"
+            result.status = "OK"
+            result.reason = f"{recovered}; {ver_note}" if recovered else ver_note
+        elif swap.reason in ("in-use", "first-install"):
+            result.status = "SKIP"
+            result.reason = f"{swap.detail} (staged at {swap.staged})" if swap.staged else swap.detail
+        else:
+            result.status = "ERROR"
+            result.reason = swap.detail
+        return result
+    except Exception as exc:  # noqa: BLE001 - fail open: a plugin error must not crash the sweep
+        result.status, result.reason = "ERROR", f"internal error: {type(exc).__name__}: {exc}"
+        return result
+
+
 def format_plugin_line(plugin: PluginResult, *, include_absent: bool = False) -> str | None:
     if plugin.status == "ABSENT":
         return f"PLUGIN SKIP {plugin.plugin}: {plugin.reason}" if include_absent else None
     if plugin.status == "OK":
-        return f"PLUGIN OK {plugin.plugin}" + (" (dry run: not updated)" if plugin.dry_run else "")
+        if plugin.dry_run:
+            return f"PLUGIN OK {plugin.plugin} (dry run: not updated)"
+        return f"PLUGIN OK {plugin.plugin}: {plugin.reason}" if plugin.reason else f"PLUGIN OK {plugin.plugin}"
     if plugin.status == "SKIP":
         return f"PLUGIN SKIP {plugin.plugin}: {plugin.reason}"
     return f"PLUGIN ERROR {plugin.plugin}: {plugin.reason}"
@@ -560,6 +939,7 @@ def format_sweep_log_block(
     results: list[Result],
     now: datetime | None = None,
     plugin: PluginResult | None = None,
+    agy_plugin: PluginResult | None = None,
 ) -> str:
     """One timestamped sweep block for `~/.caddis/logs/local-sync.log`."""
     ts = (now or _utc_now()).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -570,10 +950,11 @@ def format_sweep_log_block(
     ]
     for r in results:
         lines.extend(format_lines(r))
-    if plugin is not None:
-        pline = format_plugin_line(plugin, include_absent=True)
-        if pline:
-            lines.append(pline)
+    for p in (plugin, agy_plugin):
+        if p is not None:
+            pline = format_plugin_line(p, include_absent=True)
+            if pline:
+                lines.append(pline)
     return "\n".join(lines) + "\n"
 
 
@@ -584,10 +965,11 @@ def append_sweep_log(
     keep_days: int = DEFAULT_LOG_KEEP_DAYS,
     now: datetime | None = None,
     plugin: PluginResult | None = None,
+    agy_plugin: PluginResult | None = None,
 ) -> bool:
     """Prune entries older than `keep_days` and append this sweep's output. Fail open: returns False on OSError."""
     ts_now = now or _utc_now()
-    block = format_sweep_log_block(root, results, now=ts_now, plugin=plugin)
+    block = format_sweep_log_block(root, results, now=ts_now, plugin=plugin, agy_plugin=agy_plugin)
     try:
         if log_path.is_dir():
             return False
@@ -871,6 +1253,7 @@ def _emit(
     as_json: bool,
     quiet: bool = False,
     plugin: PluginResult | None = None,
+    agy_plugin: PluginResult | None = None,
 ) -> None:
     if quiet:
         return
@@ -879,15 +1262,18 @@ def _emit(
         payload: dict = {"results": [asdict(r) for r in results], "counts": counts}
         if plugin is not None:
             payload["plugin"] = asdict(plugin)
+        if agy_plugin is not None:
+            payload["agy_plugin"] = asdict(agy_plugin)
         _safe_print(json.dumps(payload, indent=2))
         return
     for r in results:
         for line in format_lines(r):
             _safe_print(line)
-    if plugin is not None:
-        pline = format_plugin_line(plugin, include_absent=False)
-        if pline:
-            _safe_print(pline)
+    for p in (plugin, agy_plugin):
+        if p is not None:
+            pline = format_plugin_line(p, include_absent=False)
+            if pline:
+                _safe_print(pline)
 
 
 def _normalize_argv(argv: list[str] | None) -> list[str]:
@@ -985,15 +1371,32 @@ def main(argv: list[str] | None = None) -> int:
         results.append(r)
         if not a.json:
             _emit([r], False, quiet=a.no_window)
-    plugin = update_claude_plugin(dry_run=a.dry_run, timeout=a.timeout)
+    wave_freeze = _wave_freeze_reason() if _claude_command() is not None else _UNSET
+    before_version = read_claude_plugin_version()
+    plugin = update_claude_plugin(dry_run=a.dry_run, timeout=a.timeout, wave_freeze=wave_freeze)
+    after_version = read_claude_plugin_version()
+    agy_plugin = update_agy_plugin(
+        before_version=before_version,
+        after_version=after_version,
+        dry_run=a.dry_run,
+        wave_freeze=wave_freeze,
+    )
     if a.json:
-        _emit(results, True, quiet=a.no_window, plugin=plugin)
+        _emit(results, True, quiet=a.no_window, plugin=plugin, agy_plugin=agy_plugin)
     elif not a.no_window:
-        pline = format_plugin_line(plugin, include_absent=False)
-        if pline:
-            _safe_print(pline)
+        for p in (plugin, agy_plugin):
+            pline = format_plugin_line(p, include_absent=False)
+            if pline:
+                _safe_print(pline)
     if a.log_file:
-        append_sweep_log(Path(a.log_file).expanduser(), root, results, keep_days=a.keep_days, plugin=plugin)
+        append_sweep_log(
+            Path(a.log_file).expanduser(),
+            root,
+            results,
+            keep_days=a.keep_days,
+            plugin=plugin,
+            agy_plugin=agy_plugin,
+        )
     return EXIT_OK
 
 
