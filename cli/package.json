@@ -1,6 +1,6 @@
 {
   "name": "@caddis/cli",
-  "version": "1.3.242",
+  "version": "1.3.243",
   "description": "Install, update and diagnose the caddis dev harness across every coding agent you use (Claude Code, agy/Antigravity, and more).",
   "keywords": [
     "caddis",

@@ -18,6 +18,7 @@ through a `subprocess.run`-shaped seam and orca through a `Popen`-shaped one; ne
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import json
 import os
 import shutil
@@ -529,6 +530,79 @@ def _triage_line(names: list[str], repo: Path, ref: str, tips: dict, git: Callab
     return f"[HARNESS] branches needing triage (no PR or closed): {', '.join(shown)}{more}"
 
 
+# ---- untracked .caddis notes (owner decision 18 Dec 2026) ----------------------------------
+
+# The entries of setup_project_ai.ARTIFACT_GITIGNORE, copied: the hook imports nothing from scripts/ at session
+# start, and a test keeps the two equal. An untracked file one of them matches is session state that an
+# out-of-date `.caddis/.gitignore` lets through; /caddis:setup-project-ai appends the lines an old file lacks.
+_IGNORED = ("reviews/*.html", "usage-log.jsonl", "agent-log.jsonl", "usage-log.jsonl.1", "agent-log.jsonl.1",
+            ".last-usage-review", ".last-preload-review", "relay.md", "relay/", "session-state.md", "session-state/",
+            "context-window.json", "context-window.json.tmp", "context-window.json.*.tmp", "context-window/",
+            ".session-state-*.tmp", "hook-errors.jsonl", ".relay-injected/", "PROJECT-FACTS.md", "*.lock", "*.bak",
+            "memory.jsonl")
+TOP_NOTE_FOLDERS = 4
+
+
+def _is_transient(rel: str) -> bool:
+    """True when `rel` (a path under `.caddis/`) matches an `_IGNORED` entry the way git reads it: `dir/` at any
+    depth, a pattern with a slash against the whole path, any other against the file name. Case-insensitive, as git
+    is on Windows."""
+    low = rel.lower()
+    parts = low.split("/")
+    for pat in (p.lower() for p in _IGNORED):
+        if pat.endswith("/"):
+            if pat[:-1] in parts[:-1]:
+                return True
+        elif fnmatch.fnmatchcase(low if "/" in pat else parts[-1], pat):
+            return True
+    return False
+
+
+def untracked_caddis(top: Path, git: Callable) -> tuple[dict[str, int], dict[str, int]]:
+    """The untracked, un-ignored files under `<top>/.caddis/`, counted by first folder: (notes, transient).
+
+    One read-only git call. A note (comms, kb, research, reviews, ...) belongs in git, and nothing commits it for
+    the session. Transient is session state that an out-of-date `.caddis/.gitignore` lets through. A file directly
+    in `.caddis/` counts under `.caddis`. git failing gives two empty dicts: no line, never a false count.
+    """
+    code, out = git(str(top), "ls-files", "--others", "--exclude-standard", "-z", "--", ".caddis")
+    notes: dict[str, int] = {}
+    transient: dict[str, int] = {}
+    if code != 0:
+        return notes, transient
+    for path in out.split("\0"):
+        parts = path.replace("\\", "/").split("/")
+        if len(parts) < 2 or parts[0] != ".caddis" or not parts[-1]:
+            continue
+        key = parts[1] if len(parts) > 2 else ".caddis"
+        bucket = transient if _is_transient("/".join(parts[1:])) else notes
+        bucket[key] = bucket.get(key, 0) + 1
+    return notes, transient
+
+
+def _top_counts(counts: dict[str, int]) -> str:
+    """`comms 5, kb 4, +2 more`: the largest TOP_NOTE_FOLDERS folders first, ties by name."""
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    shown = ", ".join(f"{name} {n}" for name, n in ranked[:TOP_NOTE_FOLDERS])
+    more = len(ranked) - TOP_NOTE_FOLDERS
+    return shown + (f", +{more} more" if more > 0 else "")
+
+
+def untracked_lines(top: Path, git: Callable) -> list[str]:
+    """Up to two report lines: untracked notes to commit, and session files an old `.gitignore` lets through."""
+    notes, transient = untracked_caddis(top, git)
+    lines = []
+    if notes:
+        lines.append(f"[HARNESS] untracked .caddis notes: {sum(notes.values())} ({_top_counts(notes)}). Nothing "
+                     "commits them: put the ones worth keeping in a docs PR (git add each file by name), delete the "
+                     "rest")
+    if transient:
+        lines.append(f"[HARNESS] untracked .caddis session files: {sum(transient.values())} "
+                     f"({_top_counts(transient)}). .caddis/.gitignore is out of date: run /caddis:setup-project-ai "
+                     "to add the missing ignore lines")
+    return lines
+
+
 class Jobs(NamedTuple):
     """The current repo's main checkout, the roots, and the gh and orca threads `start_jobs` started."""
     main: Path
@@ -712,6 +786,7 @@ def report_lines(top: Path | None, fresh: dict, git: Callable, remaining: Callab
         lines.append(_stale_line(here, other, home, main))
     if triage:
         lines.append(_triage_line(triage, main, ref, tips, git, time.time()))
+    lines.extend(untracked_lines(Path(top), git))
     orca_linked = sum(1 for r in records[1:] if orca_id(orca_map, r["path"])) if orca_map else 0
     swept = orca_sweep(main, orca_linked, os.environ if env is None else env, home, time.time(),
                        sweep or _start_sweep)
