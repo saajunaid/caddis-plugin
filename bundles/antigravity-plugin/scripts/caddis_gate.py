@@ -33,11 +33,17 @@ EXIT CODES
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
+import urllib.parse
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -957,10 +963,12 @@ def gate_db_review(
     print_files: bool = False,
     print_hash: bool = False,
     print_brief: bool = False,
+    config_root: Path | None = None,
 ) -> int:
     """Exit 1 unless every current DB file has a clean review from every required reviewer (stage `diff`), and, with
     a plan and phase, the current phase text has a design review. Stage `design` checks the phase text alone.
-    Any failure to read the diff or the named plan exits 1: see the block comment above."""
+    Any failure to read the diff or the named plan exits 1: see the block comment above.
+    `config_root` is where `[db_review]` is read (default `repo_root`); review-check passes the base checkout."""
     if print_brief:
         print(db_review_brief())
         return EXIT_OK
@@ -972,7 +980,8 @@ def gate_db_review(
         return _usage("--stage design and --print-hash need --plan and --phase")
     phase = str(phase).strip() if phase is not None else None
     try:
-        return _db_review(Path(repo_root), rng, plan, phase, stage, evidence, print_files, print_hash)
+        return _db_review(Path(repo_root), rng, plan, phase, stage, evidence, print_files, print_hash,
+                          Path(config_root) if config_root is not None else None)
     except Exception as exc:  # noqa: BLE001 - fail closed: an unreadable input may hide the unreviewed change
         sys.stderr.write(f"[caddis-gate] db-review: cannot evaluate ({type(exc).__name__}: {exc}); "
                          "a DB review is required\n")
@@ -980,8 +989,8 @@ def gate_db_review(
         return EXIT_BLOCKED
 
 
-def _db_review(repo_root, rng, plan, phase, stage, evidence, print_files, print_hash) -> int:
-    reviewer, etl_reviewer = db_review_config(repo_root)
+def _db_review(repo_root, rng, plan, phase, stage, evidence, print_files, print_hash, config_root=None) -> int:
+    reviewer, etl_reviewer = db_review_config(repo_root if config_root is None else config_root)
     known = frozenset({reviewer} | ({etl_reviewer} if etl_reviewer else set()))
     section = None
     if plan is not None and (stage == "design" or print_hash):
@@ -2008,39 +2017,47 @@ def area_reviewers(files: list[tuple[str, int]], phase_type: str | None = None) 
     return names
 
 
-def gate_review_tier(
-    repo_root: Path,
-    rev_range: str | None = None,
-    plan: Path | str | None = None,
-    phase: int | str | None = None,
-) -> int:
-    """Print the tier, reviewer count and area reviewers for the diff and plan phase."""
-    risk = "normal"
-    ptype = None
-    if plan and phase is None:
-        risk = "high"  # fail closed: a plan without a phase cannot give a risk
-    elif plan and phase is not None:
+class TierFacts(NamedTuple):
+    """What review-tier decides for one diff: the tier, the area reviewers (not DB), the DB reviewers and the DB line.
+
+    `readable` is False when the diff could not be read: review-tier then reports tier 2; review-check fails."""
+    tier: str
+    area: list[str]
+    db_names: list[str]
+    db_text: str
+    readable: bool = True
+
+
+def plan_risk_type(plan: Path | str | None, phase: int | str | None) -> tuple[str, str | None]:
+    """(risk, type) of a plan phase. No plan: ("normal", None). A plan without a phase, or a plan we cannot read,
+    is risk "high" (fail closed: tier 2)."""
+    if not plan:
+        return "normal", None
+    if phase is None:
+        return "high", None
+    try:
         try:
-            try:
-                import caddis_review
-            except ModuleNotFoundError:
-                sys.path.insert(0, str(Path(__file__).resolve().parent))
-                import caddis_review
-            risk = caddis_review.phase_risk(Path(plan), phase)
-            ptype = caddis_review.phase_type(Path(plan), phase)
-        except Exception:
-            # Fail closed: a plan risk we cannot read counts as high (tier 2).
-            risk = "high"
-    rng = _review_range(rev_range)  # a range that ends at HEAD also counts uncommitted and untracked work
+            import caddis_review
+        except ModuleNotFoundError:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            import caddis_review
+        return caddis_review.phase_risk(Path(plan), phase), caddis_review.phase_type(Path(plan), phase)
+    except Exception:  # noqa: BLE001 - fail closed: a plan risk we cannot read counts as high (tier 2)
+        return "high", None
+
+
+def tier_facts(repo_root: Path, rng: str | _WorkTreeDiff | None, risk: str = "normal",
+               ptype: str | None = None, config_root: Path | None = None) -> TierFacts:
+    """The one tier, area and DB decision that review-tier and review-check share, so they cannot drift.
+
+    `config_root` is where `.caddis/config.toml` ([db_review]) is read; default `repo_root`. review-check reads it
+    from the base checkout, so a PR cannot change its own DB reviewer or tier bump."""
+    config_root = repo_root if config_root is None else config_root
     try:
         files = _numstat(rng, repo_root)
     except Exception as exc:  # noqa: BLE001 - a diff we cannot read is reviewed in full, never skipped
         sys.stderr.write(f"caddis-gate: review-tier could not read the diff ({exc}); counting it as tier 2\n")
-        print("TIER: 2")
-        print("REVIEWERS: 1")
-        print("AREA: none")
-        print("DB: unknown - diff unreadable")
-        return EXIT_OK
+        return TierFacts("2", [], [], "DB: unknown - diff unreadable", readable=False)
     tier = review_tier(files, plan_risk=risk)
     area = area_reviewers(files, ptype)
     try:
@@ -2048,19 +2065,30 @@ def gate_review_tier(
         hits = db_triggers([p for p, _ in files], changed)
     except Exception as exc:  # noqa: BLE001 - content we cannot read is reported, never read as "no DB code"
         sys.stderr.write(f"caddis-gate: review-tier could not read the diff content ({exc})\n")
-        hits, db_names, db_text = [], [], "DB: unknown - diff unreadable"
-        tier = "2"  # fail closed, like an unreadable numstat: a diff we cannot read is reviewed in full
-    else:
-        risk = db_risk(hits, changed) or "high"
-        db_names = db_reviewers(hits, *db_review_config(repo_root), risk=risk)
-        db_text = db_line(hits, db_names, risk)
-        if db_names and risk == "high" and db_tier_bump(repo_root):
-            tier = "2"  # high-risk DB code is a trigger on its own: a wrong number or a lost index is born here
-    reviewers = TIER_REVIEWERS.get(tier, 1)
-    print(f"TIER: {tier}")
-    print(f"REVIEWERS: {reviewers}")
-    print(f"AREA: {', '.join(merge_area(area, db_names)) or 'none'}")
-    print(db_text)
+        # fail closed, like an unreadable numstat: a diff we cannot read is reviewed in full
+        return TierFacts("2", area, [], "DB: unknown - diff unreadable", readable=False)
+    db_risk_value = db_risk(hits, changed) or "high"
+    db_names = db_reviewers(hits, *db_review_config(config_root), risk=db_risk_value)
+    db_text = db_line(hits, db_names, db_risk_value)
+    if db_names and db_risk_value == "high" and db_tier_bump(config_root):
+        tier = "2"  # high-risk DB code is a trigger on its own: a wrong number or a lost index is born here
+    return TierFacts(tier, area, db_names, db_text)
+
+
+def gate_review_tier(
+    repo_root: Path,
+    rev_range: str | None = None,
+    plan: Path | str | None = None,
+    phase: int | str | None = None,
+) -> int:
+    """Print the tier, reviewer count and area reviewers for the diff and plan phase."""
+    risk, ptype = plan_risk_type(plan, phase)
+    rng = _review_range(rev_range)  # a range that ends at HEAD also counts uncommitted and untracked work
+    facts = tier_facts(repo_root, rng, risk, ptype)
+    print(f"TIER: {facts.tier}")
+    print(f"REVIEWERS: {TIER_REVIEWERS.get(facts.tier, 1)}")
+    print(f"AREA: {', '.join(merge_area(facts.area, facts.db_names)) or 'none'}")
+    print(facts.db_text)
     return EXIT_OK
 
 
@@ -2095,6 +2123,626 @@ def gate_docs_check(root: Path) -> int:
             print(f"{relative}: {error}")
             failures += 1
     return EXIT_BLOCKED if failures else EXIT_OK
+
+
+# ── review-check, review-record, review-rerun, main-green (setup-simplification Phase 3) ──────────────────────────
+#
+# These four commands are CI merge gates and FAIL CLOSED: every gh or git failure, and every input they cannot read,
+# exits 1 with a reason line. (The implement-loop gates above degrade open; these never do.) Every gh and git call
+# goes through one `run(argv) -> (rc, stdout, stderr)` seam, and the pollers take `sleep` and `clock`, so tests
+# use fakes.
+#
+# The review record is a PR comment (a .caddis/reviews/ file in the PR cannot name its own head: committing it moves
+# the head, so a file is a copy only and never counts). Format, read by caddis_acceptance.py too:
+#   <!-- caddis-review-record -->
+#   Reviewer: <name>
+#   Reviewed-head: <40-hex PR head SHA>
+#   <optional summary and findings>
+#   REVIEW: CLEAN | BLOCKING          (the last non-empty line)
+
+REVIEW_RECORD_MARKER = "<!-- caddis-review-record -->"
+REVIEW_VERDICTS = ("CLEAN", "BLOCKING")
+REVIEW_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+REVIEW_RERUN_WORKFLOW = "review-check.yml"
+REVIEW_RERUN_POLL_S = 30
+REVIEW_RERUN_LIMIT_S = 5 * 60
+MAIN_GREEN_GRACE_DEFAULT_S = 120
+MAIN_GREEN_NO_RUN_POLL_S = 10
+MAIN_GREEN_POLL_S = 30
+MAIN_GREEN_LIMIT_S = 60 * 60  # the job timeout
+MAIN_GREEN_WAIT_STATUSES = frozenset({"queued", "in_progress", "requested", "pending"})
+MAIN_GREEN_RED = frozenset({"failure", "cancelled", "timed_out", "startup_failure"})
+# A run with failed jobs: `gh run rerun --failed`. Any other conclusion (startup_failure has no jobs) gets a full re-run.
+RERUN_FAILED_CONCLUSIONS = frozenset({"failure", "cancelled", "timed_out"})
+GH_TIMEOUT_S = 120
+GIT_TIMEOUT_S = 300
+_REVIEWER_NAME = re.compile(r"[a-z0-9][a-z0-9:._-]{0,80}")
+_SHA40 = re.compile(r"[0-9a-fA-F]{40}")
+_RECORD_REVIEWER = re.compile(r"^[ \t]*Reviewer:[ \t]*(.*?)[ \t\r]*$", re.M)
+_RECORD_HEAD = re.compile(r"^[ \t]*Reviewed-head:[ \t]*(.*?)[ \t\r]*$", re.M)
+_RECORD_VERDICT = re.compile(r"^\s*REVIEW:[ \t]*(\S+)\s*$")
+_QUEUE_REF = re.compile(r"(?:refs/heads/)?gh-readonly-queue/(.+)/pr-(\d+)-[0-9a-fA-F]{40}")
+_REPO_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")  # no leading "-" or "."
+_BRANCH = re.compile(r"[A-Za-z0-9._/-]+")
+_NO_WINDOW_KW = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW: no console flash
+
+Runner = Callable[[list[str]], "tuple[int, str, str]"]
+
+
+def _run_cmd(argv: list[str]) -> tuple[int, str, str]:
+    """Run one gh or git command, no shell, bounded. An OS error or a timeout is rc 1 (the caller fails closed)."""
+    timeout = GIT_TIMEOUT_S if argv and argv[0] == "git" else GH_TIMEOUT_S
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout, check=False, **_NO_WINDOW_KW)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, "", f"{type(exc).__name__}: {exc}"
+    return done.returncode, done.stdout or "", done.stderr or ""
+
+
+def _run_id(value) -> int | None:
+    """A GitHub run id: a positive int (never a bool). None for anything else."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
+class _GateFail(Exception):
+    """A fail-closed stop: the message is the reason line."""
+
+
+def _call(run: Runner, argv: list[str], what: str) -> str:
+    rc, out, err = run(argv)
+    if rc != 0:
+        detail = " ".join((err or out or "").split())[:300] or f"exit {rc}"
+        raise _GateFail(f"{what} failed: {detail}")
+    return out
+
+
+def _json_call(run: Runner, argv: list[str], what: str):
+    out = _call(run, argv, what)
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise _GateFail(f"{what}: the output is not JSON") from None
+
+
+def _gitc(root: Path, *args: str) -> list[str]:
+    return ["git", "-C", str(root), *args]
+
+
+def _acceptance():
+    """caddis_acceptance.py, the PR acceptance check: one Plan-line parser and one fence stripper for both."""
+    try:
+        import caddis_acceptance
+    except ModuleNotFoundError as exc:
+        if exc.name != "caddis_acceptance":
+            raise
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import caddis_acceptance
+    return caddis_acceptance
+
+
+def _check_repo(repo: str) -> None:
+    if not _REPO_SLUG.fullmatch(repo or "") or ".." in repo.split("/"):
+        raise _GateFail(f"--repo must be owner/name, got {repo!r}")
+
+
+def _check_pr(pr) -> int:
+    if not isinstance(pr, int) or isinstance(pr, bool) or pr <= 0:
+        raise _GateFail(f"a PR number must be a positive integer, got {pr!r}")
+    return pr
+
+
+def _sha(value, what: str) -> str:
+    if not isinstance(value, str) or not _SHA40.fullmatch(value.strip()):
+        raise _GateFail(f"{what} is not a 40-character SHA: {value!r}")
+    return value.strip().lower()
+
+
+def _pr_head(run: Runner, repo: str, pr: int) -> str:
+    data = _json_call(run, ["gh", "pr", "view", str(pr), "--repo", repo, "--json", "headRefOid"], "gh pr view")
+    return _sha(data.get("headRefOid") if isinstance(data, dict) else None, "the PR headRefOid")
+
+
+class ReviewRecord(NamedTuple):
+    reviewer: str
+    head: str  # lower case
+    verdict: str  # CLEAN or BLOCKING
+    author: str
+    created_at: str
+
+
+def parse_review_records(comments) -> tuple[list[ReviewRecord], list[str]]:
+    """The review records in `gh pr view --json comments` order, and one problem line per ignored record.
+
+    A comment counts only when the marker line is outside code fences, the author association is OWNER, MEMBER or
+    COLLABORATOR, and the Reviewer, Reviewed-head and verdict lines all parse. A malformed record never counts."""
+    strip = _acceptance()._strip_fences
+    records: list[ReviewRecord] = []
+    problems: list[str] = []
+    for i, comment in enumerate(comments or []):
+        if not isinstance(comment, dict):
+            continue
+        clean = strip(str(comment.get("body") or ""))
+        if not any(line.strip() == REVIEW_RECORD_MARKER for line in clean.splitlines()):
+            continue
+        author = comment.get("author") if isinstance(comment.get("author"), dict) else {}
+        login = str(author.get("login") or "?")
+        where = f"comment {i + 1} by {login}"
+        assoc = str(comment.get("authorAssociation") or "").upper()
+        if assoc not in REVIEW_ASSOCIATIONS:
+            problems.append(f"{where}: ignored, author association {assoc or 'none'} is not OWNER, MEMBER or "
+                            "COLLABORATOR")
+            continue
+        names = _RECORD_REVIEWER.findall(clean)
+        heads = _RECORD_HEAD.findall(clean)
+        lines = [line for line in clean.splitlines() if line.strip()]
+        verdict = _RECORD_VERDICT.match(lines[-1]) if lines else None
+        why = None
+        if len(names) != 1 or not _REVIEWER_NAME.fullmatch(names[0]):
+            why = "it needs one 'Reviewer: <name>' line"
+        elif len(heads) != 1 or not _SHA40.fullmatch(heads[0]):
+            why = "it needs one 'Reviewed-head: <40-character SHA>' line"
+        elif verdict is None or verdict.group(1) not in REVIEW_VERDICTS:
+            why = "the last line must be 'REVIEW: CLEAN' or 'REVIEW: BLOCKING'"
+        if why:
+            problems.append(f"{where}: malformed record ignored ({why})")
+            continue
+        records.append(ReviewRecord(names[0], heads[0].lower(), verdict.group(1), login,
+                                    str(comment.get("createdAt") or "")))
+    return records, problems
+
+
+def review_record_body(reviewer: str, head: str, verdict: str, summary: str = "") -> str:
+    """The text of a review record comment. A summary line that reads like a record field is quoted ("> "), so the
+    record keeps exactly one Reviewer and one Reviewed-head line. Raises ValueError on a bad input."""
+    if not _REVIEWER_NAME.fullmatch(reviewer or ""):
+        raise ValueError(f"reviewer {reviewer!r} must match [a-z0-9][a-z0-9:._-]{{0,80}}")
+    if not _SHA40.fullmatch(head or ""):
+        raise ValueError(f"head {head!r} is not a 40-character SHA")
+    if verdict not in REVIEW_VERDICTS:
+        raise ValueError(f"verdict {verdict!r} must be CLEAN or BLOCKING")
+    lines = [REVIEW_RECORD_MARKER, f"Reviewer: {reviewer}", f"Reviewed-head: {head.lower()}"]
+    text = (summary or "").strip()
+    if text:
+        end = "@@caddis-end@@"
+        while end in text:  # a sentinel the summary cannot contain, so only an open fence can hide it
+            end += "@"
+        kept = [ln for ln in _acceptance()._strip_fences(text + "\n" + end).splitlines() if ln.strip()]
+        if not kept or kept[-1] != end:
+            raise ValueError("the summary has a code fence that is not closed")
+        lines.append("")
+        for line in text.splitlines():
+            if (_RECORD_REVIEWER.match(line) or _RECORD_HEAD.match(line) or _RECORD_VERDICT.match(line)
+                    or line.strip() == REVIEW_RECORD_MARKER):
+                line = "> " + line
+            lines.append(line)
+    lines += ["", f"REVIEW: {verdict}"]
+    return "\n".join(lines) + "\n"
+
+
+def review_check_decision(tier: str, area_names, db_names, records, head_oid: str) -> tuple[bool, list[str]]:
+    """Pure: do the records at `head_oid` satisfy the tier, the area reviewers and the DB reviewers?
+
+    Only records whose Reviewed-head equals the head count; per reviewer the latest record wins. A latest BLOCKING
+    fails. Cross reviews needed = TIER_REVIEWERS[tier], counted over distinct CLEAN reviewers that are not an area or
+    DB reviewer. Each area and DB name needs its own CLEAN latest record."""
+    if tier not in TIER_REVIEWERS:
+        return False, [f"unknown tier {tier!r}"]
+    head = (head_oid or "").lower()
+    latest: dict[str, str] = {}
+    for rec in records:
+        if rec.head.lower() == head:
+            latest[rec.reviewer] = rec.verdict
+    reasons = [f"open BLOCKING from {name} at {head[:12]}" for name, v in latest.items() if v == "BLOCKING"]
+    special = list(dict.fromkeys([*area_names, *db_names]))
+    clean_cross = [name for name, v in latest.items() if v == "CLEAN" and name not in special]
+    need = TIER_REVIEWERS[tier]
+    if len(clean_cross) < need:
+        reasons.append(f"tier {tier} needs {need} CLEAN cross review(s) at {head[:12]}, found {len(clean_cross)}")
+    for name in special:
+        if latest.get(name) != "CLEAN":
+            reasons.append(f"missing CLEAN review from {name} at {head[:12]}")
+    return not reasons, reasons
+
+
+def pr_from_head_ref(ref: str) -> tuple[str, int] | None:
+    """(base branch, PR number) from a merge-queue ref `(refs/heads/)?gh-readonly-queue/<base>/pr-<n>-<sha>`."""
+    m = _QUEUE_REF.fullmatch((ref or "").strip())
+    if not m:
+        return None
+    return m.group(1), int(m.group(2))
+
+
+def _worktree_safety():
+    """caddis_worktree_safety.py: the one way caddis removes a worktree (links first, so a junction target survives)."""
+    try:
+        import caddis_worktree_safety
+    except ModuleNotFoundError as exc:
+        if exc.name != "caddis_worktree_safety":
+            raise
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import caddis_worktree_safety
+    return caddis_worktree_safety
+
+
+@contextlib.contextmanager
+def _head_worktree(run: Runner, root: Path, head: str):
+    """A detached worktree of `head` in a temp folder, removed at the end on every path (pass, fail or crash)."""
+    tmp = Path(tempfile.mkdtemp(prefix="caddis-review-check-"))
+    wt = tmp / "head"
+    added = False
+    try:
+        _call(run, _gitc(root, "worktree", "add", "--detach", str(wt), head), "git worktree add")
+        added = True
+        yield wt
+    finally:
+        # Each step on its own: a cleanup error never hides the check result, and prune always runs.
+        steps = [("remove the worktree", lambda: _worktree_safety().safe_remove_worktree(root, wt) if added else None),
+                 ("remove the temp folder", lambda: _worktree_safety().remove_tree(tmp)),
+                 ("git worktree prune", lambda: None if run(_gitc(root, "worktree", "prune"))[0] == 0 else "failed")]
+        for what, step in steps:
+            try:
+                problem = step()
+            except Exception as exc:  # noqa: BLE001 - cleanup only warns
+                problem = f"{type(exc).__name__}: {exc}"
+            if problem:
+                sys.stderr.write(f"[caddis-gate] review-check: warning: temp worktree cleanup ({what}): {problem}\n")
+
+
+def _missing_records(reasons: list[str], special: list[str]) -> list[str]:
+    """The reviewer names a new record would fix: an open BLOCKING, a missing named review, a missing cross review."""
+    names = [r.removeprefix("open BLOCKING from ").split(" at ", 1)[0] for r in reasons
+             if r.startswith("open BLOCKING from ")]
+    names += [n for n in special if any(r.startswith(f"missing CLEAN review from {n} at ") for r in reasons)]
+    if any(r.startswith("tier ") and " needs " in r for r in reasons):
+        names.append("<reviewer>")
+    return list(dict.fromkeys(names))
+
+
+def _review_check(repo, event, pr, head_ref, base_sha, queue_sha, root: Path, run: Runner, st: dict):
+    _check_repo(repo)
+    queue_ref = None
+    if event == "pull_request":
+        number = _check_pr(pr)
+    elif event == "merge_group":
+        parsed = pr_from_head_ref(head_ref or "")
+        if parsed is None:
+            raise _GateFail(f"cannot read the PR number from the merge-group head ref {head_ref!r}")
+        queue_base, number = parsed
+        number = _check_pr(number)
+        queue_ref = head_ref.strip().removeprefix("refs/heads/")
+        base_sha = _sha(base_sha, "--base-sha")
+        queue_sha = _sha(queue_sha, "--queue-sha")
+    else:
+        raise _GateFail(f"unknown --event {event!r}")
+    st["pr"] = number
+    data = _json_call(run, ["gh", "pr", "view", str(number), "--repo", repo, "--json",
+                            "headRefOid,body,comments,baseRefName"], "gh pr view")
+    if not isinstance(data, dict):
+        raise _GateFail("gh pr view: the output is not a JSON object")
+    head = _sha(data.get("headRefOid"), "the PR headRefOid")
+    base = data.get("baseRefName")
+    if not isinstance(base, str) or not _BRANCH.fullmatch(base) or base.startswith("-"):
+        raise _GateFail(f"the PR base branch {base!r} cannot be read")
+    if queue_ref is not None and queue_base != base:
+        raise _GateFail(f"the merge-group ref names base {queue_base!r}, the PR base is {base!r}")
+    refspecs = [f"+refs/pull/{number}/head:refs/caddis/pr-head", f"+refs/heads/{base}:refs/caddis/base"]
+    if queue_ref is not None:
+        refspecs.append(f"+refs/heads/{queue_ref}:refs/caddis/queue")
+    _call(run, _gitc(root, "fetch", "--no-tags", "origin", *refspecs), "git fetch")
+    if queue_ref is not None:  # fetch the group's base explicitly: never rely on the checkout depth
+        _call(run, _gitc(root, "fetch", "--no-tags", "origin", base_sha), "git fetch (merge-group base)")
+    fetched = _call(run, _gitc(root, "rev-parse", "--verify", "refs/caddis/pr-head^{commit}"), "git rev-parse")
+    if fetched.strip().lower() != head:
+        raise _GateFail(f"PR head moved while checking: fetched {fetched.strip()[:12]}, headRefOid {head[:12]}")
+    if queue_ref is not None:
+        # The queue squashes: the PR head is never an ancestor of the queue commit. Compare trees instead.
+        got = _call(run, _gitc(root, "rev-parse", "--verify", "refs/caddis/queue^{commit}"), "git rev-parse")
+        if got.strip().lower() != queue_sha:
+            raise _GateFail(f"the queue ref is at {got.strip()[:12]}, not at the queue commit {queue_sha[:12]}")
+        # The queue must squash or merge (never rebase), with build concurrency 1 (plan Phase 4.1).
+        # One PR per group, built on base_sha. A stacked entry builds on the previous queue commit, and its tree
+        # holds both PRs: this gate checks one PR, so it refuses that shape instead of a confusing tree mismatch.
+        parent = _call(run, _gitc(root, "rev-parse", "--verify", f"{queue_sha}^1"), "git rev-parse").strip().lower()
+        if parent != base_sha:
+            raise _GateFail(f"stacked merge-queue entries are not supported: set build concurrency 1 (plan Phase 4.1); "
+                            f"the queue commit's parent {parent[:12]} is not the group base {base_sha[:12]}")
+        rc, out, err = run(_gitc(root, "merge-tree", "--write-tree", base_sha, head))
+        if rc != 0:
+            detail = "the base and the PR head conflict" if rc == 1 else " ".join((err or out).split())[:300]
+            raise _GateFail(f"git merge-tree {base_sha[:12]} {head[:12]} failed: {detail}")
+        merged = (out.splitlines() or [""])[0].strip().lower()
+        tree = _call(run, _gitc(root, "rev-parse", "--verify", f"{queue_sha}^{{tree}}"), "git rev-parse").strip()
+        if not merged or merged != tree.lower():
+            raise _GateFail(f"the queue commit tree {tree[:12]} is not the clean merge {merged[:12]} of the base "
+                            f"{base_sha[:12]} and the PR head {head[:12]}")
+    left = base_sha if queue_ref is not None else "refs/caddis/base"
+    mb = _sha(_call(run, _gitc(root, "merge-base", left, head), "git merge-base").strip(), "the merge base")
+    rng = f"{mb}...{head}"  # explicit SHAs: never HEAD, which would read a working tree
+    records, problems = parse_review_records(data.get("comments") or [])
+    st["notes"] += problems
+    st["found"] = [f"{r.reviewer}={r.verdict}@{r.head[:12]}" for r in records]
+    slug, phase = _acceptance().parse_plan_line(str(data.get("body") or ""))
+    with _head_worktree(run, root, head) as wt:
+        facts = tier_facts(wt, rng, config_root=root)
+        if not facts.readable:
+            raise _GateFail("cannot read the PR diff")
+        # Tier 0 passes on the diff alone, unless the body names a plan phase: then its measured and design checks
+        # run too (a docs-only PR can mark a measured phase done).
+        if facts.tier == "0" and not facts.db_names and not facts.area and slug in (None, "none"):
+            st["tier"], st["required"] = "0", "none"
+            ok, reasons = review_check_decision("0", [], [], records, head)  # an open BLOCKING still fails
+            st["missing"] = _missing_records(reasons, [])
+            return (True, ["tier 0: no review needed"]) if ok else (False, reasons)
+        plan = None
+        if slug is None:
+            raise _GateFail("the PR body has no plan line: add 'Plan: <plan> phase <N>' or 'Plan: none'")
+        if slug != "none":
+            plan = wt / ".caddis" / "plans" / f"{slug}.md"
+            if not plan.is_file():
+                raise _GateFail(f"the plan .caddis/plans/{slug}.md is not in the PR head")
+            if phase is None:
+                raise _GateFail(f"the plan line names no phase: 'Plan: {slug} phase <N>'")
+            facts = tier_facts(wt, rng, *plan_risk_type(plan, phase), config_root=root)
+            if not facts.readable:
+                raise _GateFail("cannot read the PR diff")
+        special = list(dict.fromkeys([*facts.area, *facts.db_names]))
+        st["tier"] = facts.tier
+        st["required"] = (f"cross={TIER_REVIEWERS.get(facts.tier, '?')}; area={', '.join(facts.area) or 'none'}; "
+                          f"db={', '.join(facts.db_names) or 'none'}")
+        ok, reasons = review_check_decision(facts.tier, facts.area, facts.db_names, records, head)
+        st["missing"] = _missing_records(reasons, special)
+        if plan is not None:
+            if gate_db_review(wt, rng, plan, phase, stage="design", config_root=root) != EXIT_OK:
+                ok = False
+                reasons.append("db-review --stage design is blocked (see its lines above)")
+            if gate_measured(plan) != EXIT_OK:
+                ok = False
+                reasons.append("measured-check is blocked (see its lines above)")
+        return ok, reasons
+
+
+def review_check(repo: str, event: str, *, pr: int | None = None, head_ref: str | None = None,
+                 base_sha: str | None = None, queue_sha: str | None = None, repo_root: Path = Path("."),
+                 run: Runner | None = None, env=None) -> int:
+    """The required `review-check` CI job. Exit 0 PASS, 1 FAIL; `REVIEW_CHECK_MODE=report` prints a warning and
+    exits 0 instead of failing (any other value, or none, enforces)."""
+    run = run or _run_cmd
+    env = os.environ if env is None else env
+    st: dict = {"tier": "unknown", "required": "unknown", "found": [], "notes": [], "pr": pr, "missing": []}
+    try:
+        ok, reasons = _review_check(repo, event, pr, head_ref, base_sha, queue_sha, Path(repo_root), run, st)
+    except _GateFail as exc:
+        ok, reasons = False, [str(exc)]
+    except Exception as exc:  # noqa: BLE001 - a merge gate never passes on a crash
+        ok, reasons = False, [f"cannot evaluate ({type(exc).__name__}: {exc})"]
+    print(f"REVIEW-CHECK: {'PASS' if ok else 'FAIL'}")
+    print(f"TIER: {st['tier']}")
+    print(f"REQUIRED: {st['required']}")
+    print(f"FOUND: {', '.join(st['found']) or 'none'}")
+    for note in st["notes"]:
+        print(f"NOTE: {note}")
+    for reason in reasons:
+        print(f"REASON: {reason}")
+    if ok:
+        return EXIT_OK
+    number = st["pr"] or "<n>"
+    for name in st["missing"]:  # only when a record is what is missing
+        print(f"POST A RECORD: python scripts/caddis_gate.py review-record --pr {number} --repo {repo} "
+              f"--reviewer {name} --verdict CLEAN")
+    if str(env.get("REVIEW_CHECK_MODE") or "").strip() == "report":
+        first = " ".join((reasons[0] if reasons else "unknown reason").split()).replace("::", ":")
+        print(f"::warning::review-check would fail: {first}")
+        return EXIT_OK
+    return EXIT_BLOCKED
+
+
+def review_rerun(repo: str, pr: int, *, workflow: str = REVIEW_RERUN_WORKFLOW, run: Runner | None = None,
+                 sleep=None, clock=None) -> int:
+    """Re-run the newest `pull_request` run of `workflow` at the PR head, so a new review record is seen. A green run
+    is re-run in full (a new BLOCKING record must turn it red); any other run re-runs its failed jobs. Waits (every
+    30 s, up to 5 min) while there is no run yet or it is not completed. Exit 0 when the re-run started, else 1."""
+    run, sleep, clock = run or _run_cmd, sleep or time.sleep, clock or time.monotonic
+    try:
+        _check_repo(repo)
+        _check_pr(pr)
+        head = _pr_head(run, repo, pr)
+        start = clock()
+        while True:
+            runs = _json_call(run, ["gh", "run", "list", "--repo", repo, "--workflow", workflow, "--event",
+                                    "pull_request", "--commit", head, "--json",
+                                    "databaseId,status,conclusion,createdAt", "--limit", "20"], "gh run list")
+            if not isinstance(runs, list):
+                raise _GateFail("gh run list: the output is not a JSON list")
+            runs = [r for r in runs if isinstance(r, dict)]
+            newest = max(runs, key=lambda r: (str(r.get("createdAt") or ""), _run_id(r.get("databaseId")) or 0),
+                         default=None)
+            if newest is not None and newest.get("status") == "completed":
+                rid = newest.get("databaseId")
+                if _run_id(rid) is None:
+                    raise _GateFail(f"gh run list: databaseId {rid!r} is not a run id")
+                # --failed only when the run has failed jobs; GitHub refuses it on a run with none.
+                failed = newest.get("conclusion") in RERUN_FAILED_CONCLUSIONS
+                green = not failed
+                argv = ["gh", "run", "rerun", str(rid), "--repo", repo] + (["--failed"] if failed else [])
+                rc, out, err = run(argv)
+                detail = " ".join((err or out).split())[:300]
+                what = "a full re-run of" if green else "a re-run of the failed jobs of"
+                print(f"REVIEW-RERUN: {'started' if rc == 0 else 'could not start'} {what} run {rid}"
+                      + (f" ({detail})" if rc and detail else ""))
+                return EXIT_OK if rc == 0 else EXIT_BLOCKED
+            if clock() - start >= REVIEW_RERUN_LIMIT_S:
+                state = "no run yet" if newest is None else f"run {newest.get('databaseId')} is {newest.get('status')}"
+                raise _GateFail(f"timed out after {REVIEW_RERUN_LIMIT_S} s: {state} at {head[:12]}")
+            sleep(REVIEW_RERUN_POLL_S)
+    except _GateFail as exc:
+        print(f"REVIEW-RERUN: FAIL - {exc}")
+        return EXIT_BLOCKED
+
+
+def review_record(repo: str, pr: int, reviewer: str, verdict: str, *, summary: str = "", head: str | None = None,
+                  rerun: bool = True, repo_root: Path = Path("."), run: Runner | None = None, sleep=None,
+                  clock=None, workflow: str = REVIEW_RERUN_WORKFLOW) -> int:
+    """Post a review record on the PR for the local HEAD (or `head`), then re-run review-check."""
+    run = run or _run_cmd
+    root = Path(repo_root)
+    try:
+        _check_repo(repo)
+        _check_pr(pr)
+        dirty = _call(run, _gitc(root, "status", "--porcelain", "--untracked-files=no"), "git status")
+        if dirty.strip():
+            raise _GateFail("tracked files have changes, so the review read a tree that is not the commit; "
+                            "commit or drop them, then record")
+        if head is None:
+            head = _call(run, _gitc(root, "rev-parse", "HEAD"), "git rev-parse").strip()
+        head = _sha(head, "the reviewed head")
+        pr_head = _pr_head(run, repo, pr)
+        if head != pr_head:
+            raise _GateFail(f"the reviewed head {head[:12]} is not the PR head {pr_head[:12]}: push first, then record")
+        try:
+            body = review_record_body(reviewer, head, verdict, summary)
+        except ValueError as exc:
+            raise _GateFail(str(exc)) from None
+        fd, path = tempfile.mkstemp(prefix="caddis-review-record-", suffix=".md")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(body)
+            _call(run, ["gh", "pr", "comment", str(pr), "--repo", repo, "--body-file", path], "gh pr comment")
+        finally:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+    except _GateFail as exc:
+        print(f"REVIEW-RECORD: REFUSED - {exc}")
+        return EXIT_BLOCKED
+    print(f"REVIEW-RECORD: posted {reviewer}={verdict}@{head[:12]} on PR #{pr}")
+    if not rerun:
+        return EXIT_OK
+    return review_rerun(repo, pr, workflow=workflow, run=run, sleep=sleep, clock=clock)
+
+
+def _approve_prod_wait_only(jobs) -> bool:
+    """True when the only jobs not completed are `approve_prod` jobs and every completed job is success or skipped."""
+    if not isinstance(jobs, list) or not jobs:
+        return False
+    waiting = 0
+    for job in jobs:
+        if not isinstance(job, dict):
+            return False
+        if job.get("status") != "completed":
+            if "approve_prod" not in str(job.get("name") or ""):
+                return False
+            waiting += 1
+        elif job.get("conclusion") not in ("success", "skipped"):
+            return False
+    return waiting > 0
+
+
+def _main_green(repo, run_id, base_sha, head_ref, run: Runner, sleep, clock, env) -> tuple[bool, str]:
+    _check_repo(repo)
+    if not str(run_id or "").isdigit():
+        raise _GateFail(f"--run-id must be a number, got {run_id!r}")
+    base_sha = _sha(base_sha, "--base-sha")
+    parsed = pr_from_head_ref(head_ref or "")
+    if parsed is None:
+        raise _GateFail(f"cannot read the base branch and PR from the merge-group head ref {head_ref!r}")
+    base, pr = parsed
+    pr = _check_pr(pr)
+    raw_grace = str(env.get("MAIN_GREEN_GRACE_SECONDS") or "").strip()
+    if raw_grace and not raw_grace.isdigit():
+        raise _GateFail(f"MAIN_GREEN_GRACE_SECONDS must be a whole number of seconds, got {raw_grace!r}")
+    grace = int(raw_grace) if raw_grace else MAIN_GREEN_GRACE_DEFAULT_S
+    info = _json_call(run, ["gh", "api", f"repos/{repo}/actions/runs/{run_id}"], "gh api (this run)")
+    wid = info.get("workflow_id") if isinstance(info, dict) else None
+    if not isinstance(wid, int) or isinstance(wid, bool):
+        raise _GateFail("the current run has no workflow_id")
+    query = (f"repos/{repo}/actions/workflows/{wid}/runs?event=push&branch={urllib.parse.quote(base, safe='')}"
+             f"&head_sha={base_sha}")
+    start = clock()
+    while True:
+        data = _json_call(run, ["gh", "api", query], "gh api (push runs)")
+        runs = data.get("workflow_runs") if isinstance(data, dict) else None
+        if not isinstance(runs, list):
+            raise _GateFail("gh api (push runs): no workflow_runs list")
+        mine = [r for r in runs if isinstance(r, dict) and str(r.get("head_sha") or "").lower() == base_sha]
+        elapsed = clock() - start
+        if not mine:
+            if elapsed >= grace:
+                return True, f"no workflow run for {base_sha} after {grace} s: the commit started no workflow"
+            sleep(MAIN_GREEN_NO_RUN_POLL_S)
+            continue
+        if any(_run_id(r.get("id")) is None for r in mine):
+            raise _GateFail("gh api (push runs): a run has no valid id")
+        newest = max(mine, key=lambda r: r["id"])  # ids grow: the highest id is the newest run
+        rid, status, conclusion = newest["id"], newest.get("status"), newest.get("conclusion")
+        if status == "completed":
+            if conclusion == "success":
+                return True, f"push run {rid} on {base_sha[:12]} is green"
+            if conclusion in MAIN_GREEN_RED:
+                pr_data = _json_call(run, ["gh", "pr", "view", str(pr), "--repo", repo, "--json", "title,labels"],
+                                     "gh pr view")
+                title = str(pr_data.get("title") or "") if isinstance(pr_data, dict) else ""
+                labels = pr_data.get("labels") if isinstance(pr_data, dict) else None
+                names = {str(lb.get("name")) for lb in labels if isinstance(lb, dict)} if isinstance(labels, list) else set()
+                if title.startswith("Revert ") or title.startswith("revert:"):
+                    return True, f"push run {rid} on {base_sha[:12]} is {conclusion}, and PR #{pr} is a revert"
+                if "fixes-main" in names:
+                    return True, f"push run {rid} on {base_sha[:12]} is {conclusion}, and PR #{pr} has label fixes-main"
+                raise _GateFail(f"main is red: push run {rid} on {base_sha[:12]} is {conclusion}; only a revert "
+                                "('Revert ' or 'revert:' title) or a PR labelled fixes-main may merge")
+            raise _GateFail(f"push run {rid} has an unknown conclusion {conclusion!r}")
+        if status == "waiting":
+            jobs = _json_call(run, ["gh", "api", f"repos/{repo}/actions/runs/{rid}/jobs?per_page=100"],
+                              "gh api (run jobs)")
+            if not isinstance(jobs, dict) or not isinstance(jobs.get("jobs"), list):
+                raise _GateFail(f"gh api (run jobs): no jobs list for push run {rid}")
+            job_list, total = jobs["jobs"], jobs.get("total_count")
+            if isinstance(total, int) and total > len(job_list):
+                raise _GateFail(f"push run {rid} has {total} jobs; only {len(job_list)} were read (fail closed)")
+            if _approve_prod_wait_only(job_list):
+                return True, f"push run {rid} on {base_sha[:12]} waits only at approve_prod"
+        elif status not in MAIN_GREEN_WAIT_STATUSES:
+            raise _GateFail(f"push run {rid} has an unknown status {status!r}")
+        if elapsed >= MAIN_GREEN_LIMIT_S:
+            raise _GateFail(f"poll timeout: push run {rid} on {base_sha[:12]} is still {status} after "
+                            f"{MAIN_GREEN_LIMIT_S} s")
+        sleep(MAIN_GREEN_POLL_S)
+
+
+def main_green(repo: str, run_id, base_sha: str, head_ref: str, *, run: Runner | None = None, sleep=None,
+               clock=None, env=None) -> int:
+    """The `main-green` merge-group job: the push run on the group's base commit must be green (rules (a)-(g) of
+    plan setup-simplification task 3.2). Exit 0 PASS, 1 FAIL.
+
+    It must run INSIDE the push-triggered CI workflow: it reads the push runs of the workflow that `run_id` belongs
+    to. In a merge-queue-only workflow that list is always empty, and rule (b) would pass after the grace."""
+    run, sleep, clock = run or _run_cmd, sleep or time.sleep, clock or time.monotonic
+    env = os.environ if env is None else env
+    try:
+        ok, why = _main_green(repo, run_id, base_sha, head_ref, run, sleep, clock, env)
+    except _GateFail as exc:
+        ok, why = False, str(exc)
+    except Exception as exc:  # noqa: BLE001 - a merge gate never passes on a crash
+        ok, why = False, f"cannot evaluate ({type(exc).__name__}: {exc})"
+    print(f"MAIN-GREEN: {'PASS' if ok else 'FAIL'} - {why}")
+    return EXIT_OK if ok else EXIT_BLOCKED
+
+
+def _run_ci_gate(a) -> int:
+    """The fail-closed CI gates: a crash is exit 1, never the degrade-open exit of the gates above."""
+    try:
+        if a.cmd == "review-check":
+            return review_check(a.repo, a.event, pr=a.pr, head_ref=a.head_ref, base_sha=a.base_sha,
+                                queue_sha=a.queue_sha, repo_root=Path(a.repo_root))
+        if a.cmd == "review-record":
+            summary = Path(a.summary_file).read_text(encoding="utf-8") if a.summary_file else ""
+            return review_record(a.repo, a.pr, a.reviewer, a.verdict, summary=summary, head=a.head,
+                                 rerun=not a.no_rerun, repo_root=Path(a.repo_root), workflow=a.workflow)
+        if a.cmd == "review-rerun":
+            return review_rerun(a.repo, a.pr, workflow=a.workflow)
+        return main_green(a.repo, a.run_id, a.base_sha, a.head_ref)
+    except Exception as exc:  # noqa: BLE001
+        print(f"{a.cmd.upper()}: FAIL - cannot evaluate ({type(exc).__name__}: {exc})")
+        return EXIT_BLOCKED
 
 
 # ── AI Software Factory governance gates (opt-in) ───────────────────────────
@@ -2591,8 +3239,38 @@ def main(argv: list[str] | None = None) -> int:
         if name == "gate2":
             g.add_argument("--lld", default=None, help="the LLD Markdown (default: lld: in the plan, then docs/)")
             g.add_argument("--page-id", default=None, help="the Confluence page id (default: lld_page_id:)")
+    rc = sub.add_parser("review-check", help="CI: the PR has the review records its tier, area and DB lines need "
+                        "at its current head (fails closed)")
+    rc.add_argument("--repo", required=True, help="owner/name")
+    rc.add_argument("--event", required=True, choices=("pull_request", "merge_group"))
+    rc.add_argument("--pr", type=int, default=None, help="PR number (pull_request)")
+    rc.add_argument("--head-ref", default=None, help="merge-group head ref gh-readonly-queue/<base>/pr-<n>-<sha>")
+    rc.add_argument("--base-sha", default=None, help="merge-group base SHA")
+    rc.add_argument("--queue-sha", default=None, help="merge-group head SHA (the queue commit)")
+    rc.add_argument("--repo-root", default=".", help="the checkout git runs in (the base commit in CI)")
+    rr = sub.add_parser("review-record", help="post a review record comment for the PR head, then review-rerun")
+    rr.add_argument("--pr", type=int, required=True)
+    rr.add_argument("--repo", required=True, help="owner/name")
+    rr.add_argument("--reviewer", required=True, help="provider or agent name, e.g. agy-carbon or sql-expert")
+    rr.add_argument("--verdict", required=True, choices=REVIEW_VERDICTS)
+    rr.add_argument("--summary-file", default=None, help="a text file with the summary and findings")
+    rr.add_argument("--head", default=None, help="the reviewed SHA (default: git rev-parse HEAD)")
+    rr.add_argument("--no-rerun", action="store_true", help="do not re-run review-check after posting")
+    rr.add_argument("--workflow", default=REVIEW_RERUN_WORKFLOW, help="the review-check workflow file to re-run")
+    rr.add_argument("--repo-root", default=".")
+    rn = sub.add_parser("review-rerun", help="re-run the failed review-check run at the PR head")
+    rn.add_argument("--pr", type=int, required=True)
+    rn.add_argument("--repo", required=True, help="owner/name")
+    rn.add_argument("--workflow", default=REVIEW_RERUN_WORKFLOW)
+    mg = sub.add_parser("main-green", help="CI merge_group: the push run on the group's base commit is green")
+    mg.add_argument("--repo", required=True, help="owner/name")
+    mg.add_argument("--run-id", required=True)
+    mg.add_argument("--base-sha", required=True)
+    mg.add_argument("--head-ref", required=True)
     a = ap.parse_args(argv)
 
+    if a.cmd in ("review-check", "review-record", "review-rerun", "main-green"):
+        return _run_ci_gate(a)
     plan = Path(getattr(a, "plan", "") or ".")
     if a.cmd == "gate1":
         return _run_factory_gate(a, gate1)

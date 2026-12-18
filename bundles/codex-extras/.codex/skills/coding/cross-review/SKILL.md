@@ -106,6 +106,20 @@ worse, a `REVIEW: CLEAN` with zero real engagement. If you hit this, review that
 A diff over the batch ceiling is split into batches. Each batch prompt lists every file in the
 change, so a batch does not report the others as missing.
 
+## On a PR: record the review
+
+On a PR, the required `review-check` reads review records, not `.caddis/reviews/` files. After the verdict, push, then post the record:
+
+```bash
+python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_gate.py" review-record --pr <n> --repo <owner/repo> \
+  --reviewer <provider-or-agent> --verdict CLEAN|BLOCKING [--summary-file <file>]
+```
+
+- The record names the pushed head. A push after the record makes it stale: review again and record again.
+- The command refuses a dirty tree and a head that is not the PR head. Then it re-runs `review-check`.
+- Area reviewers (`security-analyst`, `ui-design-reviewer`) and `sql-expert` record under their own names.
+- A `.caddis/reviews/` file is a copy only. It never counts.
+
 ## Rules
 - This is a **read-only second opinion** — the tool never edits, commits, or pushes. YOU apply fixes in
   the main thread after reading the findings.

@@ -1510,16 +1510,40 @@ _ROLLUP_GREEN = {"SUCCESS", "SKIPPED", "NEUTRAL"}
 _STATUS_CONTEXT_DONE = {"SUCCESS", "FAILURE", "ERROR"}  # a commit status' final states; PENDING/EXPECTED are not
 
 
+def _newest_per_check(rollup: list[dict]) -> list[dict]:
+    """One entry per check: the newest by startedAt, then completedAt (on a tie the later entry wins). A re-run, or
+    a run cancelled by a newer one, leaves an older entry of the same check on the commit; that older entry must not
+    decide. A missing time sorts OLDEST on a finished entry and NEWEST on an unfinished one: a queued re-run (no
+    startedAt yet) or a run still in progress (no completedAt) is never hidden behind an older green run.
+    A check run is keyed by workflow and name, a status by its context."""
+    newest: dict[tuple[str, str, str], tuple[tuple[str, str], int, dict]] = {}
+    for i, item in enumerate(rollup):
+        if item.get("__typename") == "StatusContext" or ("context" in item and "status" not in item):
+            key = ("status", "", str(item.get("context") or item.get("name") or "?"))
+            finished = str(item.get("state") or "").upper() in _STATUS_CONTEXT_DONE
+        else:
+            key = ("check", str(item.get("workflowName") or ""), str(item.get("name") or "?"))
+            finished = str(item.get("status") or "").upper() == "COMPLETED"
+        missing = "" if finished else "\uffff"
+        when = (str(item.get("startedAt") or missing), str(item.get("completedAt") or missing))
+        if key not in newest or (when, i) >= newest[key][:2]:
+            newest[key] = (when, i, item)
+    return [item for _, _, item in sorted(newest.values(), key=lambda v: v[1])]
+
+
 def _rollup_verdict(rollup) -> tuple[int, list[str], list[str]] | None:
     """(green count, failed names, unfinished names) from `statusCheckRollup` of the PR's head commit.
 
     A check run is green only when COMPLETED with SUCCESS, SKIPPED or NEUTRAL; a status context only on SUCCESS.
+    Only the newest entry per check counts (`_newest_per_check`).
     None when the rollup is missing, empty or not a list: nothing proves the head is green.
     """
     if not isinstance(rollup, list) or not rollup:
         return None
+    if not all(isinstance(item, dict) for item in rollup):
+        return None
     green, failed, unfinished = 0, [], []
-    for item in rollup:
+    for item in _newest_per_check(rollup):
         if not isinstance(item, dict):
             return None
         name = str(item.get("name") or item.get("context") or "?")
@@ -1544,6 +1568,9 @@ def _parse_pr_checks(output: str) -> list[tuple[str, str, str]]:
     """Read `gh pr checks` rows (tab-separated: name, state, elapsed, url) as (name, state, url).
 
     `--watch` may print the table more than once; a later row for the same name replaces an earlier one.
+    The rows carry no start time. `gh pr checks` itself shows only the newest run per check name (checked on
+    caddis PR #410, 18 Dec 2026: the rollup held a CANCELLED and a newer SUCCESS review-check; gh showed one pass
+    row), so last-row-wins keeps the newest. `_rollup_verdict` decides the pass, by time.
     """
     rows: dict[str, tuple[str, str]] = {}
     for line in output.splitlines():

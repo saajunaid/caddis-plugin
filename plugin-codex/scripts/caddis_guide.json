@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "version": "1.3.246",
- "generated": "2026-12-18 02:41 UTC",
+ "version": "1.3.247",
+ "generated": "2026-12-18 17:50 UTC",
  "commands": [
   {
    "name": "add-rules",
@@ -176,6 +176,10 @@
     [
      "",
      "Three rules: one attempt, one review"
+    ],
+    [
+     "",
+     "On a PR: record the review"
     ]
    ],
    "scripts": [

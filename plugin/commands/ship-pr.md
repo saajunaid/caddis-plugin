@@ -189,6 +189,8 @@ When `review-tier` prints a `DB:` line with reviewers, run `python "${CLAUDE_PLU
   - `both`: both `docs/<app>/<app>-hla.md` and `docs/<app>/<app>-lld.md` changed in this PR.
   - The app-ci drift check reads this exact line. When the value is not `none` and the named document did not
     change in the PR, the check fails. Update the document with `/hla` or `/lld` first; do not write `none` to pass.
+- **Plan line (any PR that is not tier 0).** Put `Plan: <plan> phase <N>` in the PR body, or `Plan: none` when no plan
+  covers the change. The required `review-check` reads this line for the tier. Without it, the check fails.
 - **Evidence, door and blast radius (below the two gated lines).** Put these three lines in every PR body, after
   the `Arch impact:` line:
   ```

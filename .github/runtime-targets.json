@@ -553,6 +553,11 @@
         },
         {
           "root": "scriptsrc",
+          "source": "caddis_acceptance.py",
+          "destination": "scripts/caddis_acceptance.py"
+        },
+        {
+          "root": "scriptsrc",
           "source": "caddis_lanes.py",
           "destination": "scripts/caddis_lanes.py"
         },
@@ -1121,6 +1126,11 @@
         },
         {
           "root": "scriptsrc",
+          "source": "caddis_acceptance.py",
+          "destination": "scripts/caddis_acceptance.py"
+        },
+        {
+          "root": "scriptsrc",
           "source": "caddis_lanes.py",
           "destination": "scripts/caddis_lanes.py"
         },
@@ -1395,7 +1405,7 @@
       },
       "plugin": {
         "name": "caddis",
-        "version": "1.3.246",
+        "version": "1.3.247",
         "description": "caddis — agent-agnostic dev harness: lean subagents, TDD commands, tiered skills, and a CLAUDE.md generator.",
         "author": {
           "name": "junaid",
@@ -1785,6 +1795,11 @@
         },
         {
           "root": "scriptsrc",
+          "source": "caddis_acceptance.py",
+          "destination": "scripts/caddis_acceptance.py"
+        },
+        {
+          "root": "scriptsrc",
           "source": "caddis_lanes.py",
           "destination": "scripts/caddis_lanes.py"
         },
@@ -2100,7 +2115,7 @@
       "workspace_root": "plugin-extras",
       "plugin": {
         "name": "caddis-extras",
-        "version": "1.3.246",
+        "version": "1.3.247",
         "description": "caddis-extras — the full caddis skill library beyond the core tier (cloud, data, the long tail of coding/frontend, media, productivity). Enable on demand to keep always-on context lean.",
         "author": {
           "name": "junaid",
