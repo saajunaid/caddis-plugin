@@ -76,3 +76,10 @@ scripts/tests/test_programme_skill.py
 # pool for local use, and the scans read the pool, so this line STAYS. Also listed in
 # INTERNAL_NAMES_EXEMPT in validate_pool.py. Guard: scripts/tests/test_mirror_privacy.py.
 skills/docs/data-lineage/SKILL.md
+
+# --- The rule-drift copy (setup-simplification 3.6 b, 19 Dec 2026). It is a copy of the live
+# org and repo rulesets, so it names the org and the repos an org ruleset excludes, by design.
+# It reaches no public place: pool.manifest.yml marks .github/rulesets local_private, release.yml
+# mirrors only the pool folders, and no runtime target copies it.
+# Guard: scripts/tests/test_caddis_rule_drift.py::test_the_rules_copy_ships_nowhere.
+.github/rulesets/

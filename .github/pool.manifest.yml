@@ -34,6 +34,11 @@ tiers:
     files:
       - copilot-instructions.md
   local_private:
+    directories:
+      # caddis source only: the copy of the live GitHub rules for the rule-drift check
+      # (scripts/caddis_rule_drift.py, setup-simplification 3.6 b). It names org repos, so it is
+      # never synced to a project and never published (release.yml mirrors only the pool folders).
+      - rulesets
     files:
       - diagrams.zip
 
