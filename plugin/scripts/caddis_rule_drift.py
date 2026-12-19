@@ -20,8 +20,14 @@ trailing newline.
 
 Commands:
   snapshot --repo <o/r> [--org <o>] --out <dir> [--gh-user <login>]
-  check --repo <o/r> [--org <o>] --copy <dir> [--gh-user <login>] [--to <address>] [--no-mail] [--log-file <path>]
-  install-task --repo <o/r> [--org <o>] --copy <dir> --to <address> --gh-user <login> [--at HH:MM] [--dry-run]
+  check --repo <o/r> [--org <o>] --copy <dir> [--copy-ref <ref>] [--gh-user <login>] [--to <address>] [--no-mail]
+        [--log-file <path>]
+  install-task --repo <o/r> [--org <o>] --copy <dir> [--copy-ref <ref>] --to <address> --gh-user <login> [--at HH:MM]
+        [--dry-run]
+
+--copy-ref <ref> reads the copy from GitHub at that branch or tag (contents API), and --copy is then the path inside
+the repo (.github/rulesets). Use it for the daily task: a local checkout can be stale or on another branch, and a
+stale copy sends a false alarm.
 
 --org defaults to the repo owner. The mail recipient is --to, else CADDIS_OWNER_EMAIL. Mail goes through the
 send-email skill script (send_email.py; settings in ~/.caddis/email.toml). CADDIS_SEND_EMAIL_SCRIPT overrides its path.
@@ -80,6 +86,9 @@ _NAME_RE = re.compile(rf"^{_SEGMENT}$")
 _LOGIN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._%+-]*@[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z]{2,}$")
 _AT_RE = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+# --copy-ref: a branch or tag name; --copy is then a path inside the repo (no "..", no leading "/").
+_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+_REPO_PATH_RE = re.compile(r"^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$")
 
 
 class DriftError(Exception):
@@ -180,6 +189,13 @@ class GH:
             return json.loads(proc.stdout)
         except ValueError as exc:
             raise DriftError(f"gh api {path} returned invalid JSON") from exc
+
+    def raw(self, path: str) -> str:
+        """A file body from the contents API (raw media type)."""
+        proc = self.runner(["gh", "api", "-H", "Accept: application/vnd.github.raw", path], env=self.env)
+        if proc.returncode != 0:
+            raise DriftError(f"gh api {path} failed: {_first_line(proc.stderr) or _first_line(proc.stdout)}")
+        return proc.stdout or ""
 
     def pages(self, path: str) -> list:
         data = self.get(path, paginate=True)
@@ -328,6 +344,21 @@ def read_copy(copy_dir: Path, names: Sequence[str]) -> dict[str, dict]:
     return docs
 
 
+def read_copy_at_ref(gh: GH, repo: str, copy_dir: str, ref: str, names: Sequence[str]) -> dict[str, dict]:
+    """The copy as it is on GitHub at <ref>, so a stale local checkout cannot raise a false alarm."""
+    docs = {}
+    for name in names:
+        rel = f"{copy_dir}/{name}"
+        where = f"{repo}@{ref}:{rel}"
+        text = gh.raw(f"repos/{repo}/contents/{urllib.parse.quote(rel)}?ref={urllib.parse.quote(ref, safe='')}")
+        try:
+            raw = json.loads(text)
+        except ValueError as exc:
+            raise DriftError(f"copy file unreadable: {where}: {type(exc).__name__}") from exc
+        docs[name] = normalise(validate_doc(raw, kind_of(name), f"copy file {where}"))
+    return docs
+
+
 def _label(kind: str, item: dict, scope: str) -> str:
     if kind == "rulesets":
         return f"ruleset {item.get('id')} {json.dumps(item.get('name'))} ({scope})"
@@ -402,9 +433,14 @@ def _recipient(flag: str | None) -> str:
     return to
 
 
+def _copy_label(a) -> str:
+    return f"{a.repo}@{a.copy_ref}:{a.copy}" if getattr(a, "copy_ref", None) else a.copy
+
+
 def _check_command(a) -> str:
     user = f" --gh-user {a.gh_user}" if a.gh_user else ""
-    return f"python {SCRIPT_NAME} check --repo {a.repo} --org {a.org} --copy \"{a.copy}\"{user} --no-mail"
+    ref = f" --copy-ref {a.copy_ref}" if getattr(a, "copy_ref", None) else ""
+    return f"python {SCRIPT_NAME} check --repo {a.repo} --org {a.org} --copy \"{a.copy}\"{ref}{user} --no-mail"
 
 
 def drift_mail(a, summary: list[str]) -> tuple[str, str]:
@@ -413,7 +449,7 @@ def drift_mail(a, summary: list[str]) -> tuple[str, str]:
         "Hi,", "",
         f"The daily rule-drift check found {len(summary)} difference(s) between the live GitHub rules and the copy in git.",
         "", f"- Repo: `{a.repo}`, org: `{a.org}`",
-        f"- Copy: `{a.copy}`", "", "**Differences:**", "",
+        f"- Copy: `{_copy_label(a)}`", "", "**Differences:**", "",
     ]
     lines += [f"- {s}" for s in summary]
     lines += ["", "The full diff is attached.", "",
@@ -444,6 +480,12 @@ def _validate(a) -> None:
         raise UsageError(f"bad --gh-user: {a.gh_user!r}")
     if getattr(a, "to", None) and not _EMAIL_RE.fullmatch(a.to):
         raise UsageError(f"bad --to: {a.to!r}")
+    if getattr(a, "copy_ref", None):
+        if not _REF_RE.fullmatch(a.copy_ref) or ".." in a.copy_ref:
+            raise UsageError(f"bad --copy-ref: {a.copy_ref!r}")
+        a.copy = (a.copy or "").strip("/")
+        if not _REPO_PATH_RE.fullmatch(a.copy) or ".." in a.copy.split("/"):
+            raise UsageError(f"with --copy-ref, --copy is a path inside the repo, like .github/rulesets: {a.copy!r}")
 
 
 def cmd_snapshot(a, runner: Runner) -> int:
@@ -472,8 +514,12 @@ def _could_not_run(a, out: Out, sender: Sender, reason: str) -> int:
 def cmd_check(a, runner: Runner, sender: Sender) -> int:
     out = Out(a.log_file)
     try:
-        live = fetch_live(GH(runner, a.gh_user), a.repo, a.org)
-        copy_docs = read_copy(Path(a.copy), list(live))
+        gh = GH(runner, a.gh_user)
+        live = fetch_live(gh, a.repo, a.org)
+        if a.copy_ref:
+            copy_docs = read_copy_at_ref(gh, a.repo, a.copy, a.copy_ref, list(live))
+        else:
+            copy_docs = read_copy(Path(a.copy), list(live))
     except DriftError as exc:
         return _could_not_run(a, out, sender, str(exc))
     summary, diff = compare(copy_docs, live)
@@ -524,13 +570,15 @@ def resolve_no_window_python(python_exe: Path | str | None = None) -> Path:
 
 def build_task_spec(*, repo: str, org: str, copy_dir: Path | str, to: str, gh_user: str, at: str = "07:00",
                     log_file: Path | str | None = None, task_name: str = TASK_NAME,
-                    python_exe: Path | str | None = None, home: Path | None = None) -> TaskSpec:
+                    python_exe: Path | str | None = None, home: Path | None = None,
+                    copy_ref: str | None = None) -> TaskSpec:
     """The daily task: pythonw runs the stable launcher, which runs this script from the installed plugin."""
     if not _AT_RE.fullmatch(at or ""):
         raise UsageError(f"--at must be HH:MM (24 h): {at!r}")
     if not _NAME_RE.fullmatch(task_name):
         raise UsageError(f"bad --task-name: {task_name!r}")
-    copy_p = Path(copy_dir).expanduser().resolve().as_posix()
+    # With copy_ref the copy is a path inside the repo on GitHub, not a local folder.
+    copy_p = str(copy_dir) if copy_ref else Path(copy_dir).expanduser().resolve().as_posix()
     log_p = (Path(log_file).expanduser().resolve() if log_file
              else _home(home) / ".caddis" / "logs" / "rule-drift.log").as_posix()
     launcher = (_home(home) / ".caddis" / "bin" / "caddis_run.py").as_posix()
@@ -538,7 +586,7 @@ def build_task_spec(*, repo: str, org: str, copy_dir: Path | str, to: str, gh_us
         if '"' in value:
             raise UsageError(f"a path holds a double quote: {value!r}")
     args = " ".join([f'"{launcher}"', SCRIPT_NAME, "check", "--repo", repo, "--org", org, "--copy", f'"{copy_p}"',
-                     "--gh-user", gh_user, "--to", to, "--log-file", f'"{log_p}"'])
+                     *(["--copy-ref", copy_ref] if copy_ref else []), "--gh-user", gh_user, "--to", to, "--log-file", f'"{log_p}"'])
     return TaskSpec(name=task_name, execute=str(resolve_no_window_python(python_exe)), arguments=args, at=at,
                     hidden=True, log_file=log_p, description=f"caddis rule-drift check for {repo}, daily at {at}")
 
@@ -577,7 +625,7 @@ def cmd_install_task(a) -> int:
     if not a.gh_user:
         raise UsageError("install-task needs --gh-user <owner login> (never the limited agent token)")
     spec = build_task_spec(repo=a.repo, org=a.org, copy_dir=a.copy, to=a.to, gh_user=a.gh_user, at=a.at,
-                           log_file=a.log_file, task_name=a.task_name, python_exe=a.python)
+                           log_file=a.log_file, task_name=a.task_name, python_exe=a.python, copy_ref=a.copy_ref)
     script = render_register_ps(spec)
     if a.dry_run:
         print(f"WOULD_INSTALL {spec.name}: daily at {spec.at} -> {spec.log_file}")
@@ -611,12 +659,14 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p = sub.add_parser("snapshot", parents=[common], help="write the normalised copy of the live rules")
     p.add_argument("--out", required=True)
     p = sub.add_parser("check", parents=[common], help="compare the live rules with the copy")
-    p.add_argument("--copy", required=True)
+    p.add_argument("--copy", required=True, help="the copy folder; with --copy-ref, its path inside the repo")
+    p.add_argument("--copy-ref", help="read the copy from GitHub at this branch or tag (e.g. main), not from disk")
     p.add_argument("--to", help="mail recipient (default: CADDIS_OWNER_EMAIL)")
     p.add_argument("--no-mail", action="store_true", help="print only; never send a mail")
     p.add_argument("--log-file", help="append the status line to this file")
     p = sub.add_parser("install-task", parents=[common], help="register the daily Windows scheduled task")
-    p.add_argument("--copy", required=True)
+    p.add_argument("--copy", required=True, help="the copy folder; with --copy-ref, its path inside the repo")
+    p.add_argument("--copy-ref", help="the task reads the copy from GitHub at this branch or tag (e.g. main)")
     p.add_argument("--to")
     p.add_argument("--at", default="07:00", help="daily start time HH:MM (default 07:00)")
     p.add_argument("--log-file", help="default ~/.caddis/logs/rule-drift.log")
