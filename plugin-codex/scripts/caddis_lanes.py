@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import threading
+import urllib.parse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1564,6 +1565,75 @@ def _rollup_verdict(rollup) -> tuple[int, list[str], list[str]] | None:
     return green, failed, unfinished
 
 
+_RUN_GREEN = {"success", "skipped", "neutral"}
+
+
+def _gh_api_json(run_gh, gh_path: str, path: str, repo: Path, timeout_s: float):
+    """One `gh api` GET. The parsed JSON, or None on any problem (403, 404, a time-out, bad JSON)."""
+    done = _ci_gh_run(run_gh, [gh_path, "api", path], repo, timeout_s)
+    if done is None or done.returncode != 0:
+        return None
+    try:
+        return json.loads(done.stdout or "")
+    except ValueError:
+        return None
+
+
+def _required_contexts(rules, protection) -> set[str]:
+    """The required status check contexts of the base branch: the rules API (rulesets, which the branch-protection API
+    does not show) united with classic branch protection. A source that could not be read (None) adds nothing."""
+    contexts: set[str] = set()
+    for rule in rules if isinstance(rules, list) else []:
+        if isinstance(rule, dict) and rule.get("type") == "required_status_checks":
+            for check in (rule.get("parameters") or {}).get("required_status_checks") or []:
+                if isinstance(check, dict) and check.get("context"):
+                    contexts.add(str(check["context"]))
+    if isinstance(protection, dict):
+        contexts.update(str(c) for c in protection.get("contexts") or [] if c)
+        contexts.update(str(c["context"]) for c in protection.get("checks") or []
+                        if isinstance(c, dict) and c.get("context"))
+    return contexts
+
+
+def _head_runs_verdict(reply) -> tuple[list[str], list[str], str | None] | None:
+    """(failed, unfinished, first failed run id) from the Actions runs at the head (`actions/runs?head_sha=`).
+
+    A workflow run exists from the moment it is queued, before it has a job, so before it has any check run in the
+    rollup: on insights#30 (19 Dec 2026) the rollup was 2/2 green while the required CI run waited 27 minutes for a
+    self-hosted runner. A run not completed is unfinished; a completed run is green only on success, skipped or
+    neutral. The list holds runs of every event (push, pull_request, workflow_dispatch, ...) and they share the
+    workflow id, so a run not completed always counts, older or newer. A failed run counts only when it is the newest
+    run (any status) of its workflow and event: a run cancelled or failed before a newer run of the same event (a PR
+    body edit starts a new review-check run) must not decide. This reads the
+    Actions API only: a fine-grained token gets 403 on check runs but 200 here. None when the reply is not a runs list.
+    """
+    runs = reply.get("workflow_runs") if isinstance(reply, dict) else None
+    if not isinstance(runs, list) or not all(isinstance(run, dict) for run in runs):
+        return None
+    newest: dict[tuple[str, str], tuple[tuple[str, int], dict]] = {}
+    for run in runs:
+        key = (str(run.get("workflow_id") or run.get("path") or run.get("name") or "?"), str(run.get("event") or ""))
+        run_id = run.get("id")
+        when = (str(run.get("created_at") or ""), run_id if isinstance(run_id, int) else 0)
+        if key not in newest or when >= newest[key][0]:
+            newest[key] = (when, run)
+    failed, unfinished, failed_id = [], [], None
+    newest_runs = [run for _, run in newest.values()]
+    for run in runs:
+        label = str(run.get("name") or "?")
+        status = str(run.get("status") or "").lower()
+        conclusion = str(run.get("conclusion") or "").lower()
+        if status != "completed":  # never hidden: any unfinished run means keep waiting
+            unfinished.append(f"run {label} ({status or 'unknown'})")
+        elif not any(run is new for new in newest_runs):
+            continue  # a newer run of the same workflow and event decides
+        elif conclusion not in _RUN_GREEN:  # failure, cancelled, timed_out, startup_failure, action_required, ...
+            failed.append(f"run {label} ({conclusion or 'unknown'})")
+            if failed_id is None and run.get("id"):
+                failed_id = str(run["id"])
+    return failed, unfinished, failed_id
+
+
 def _parse_pr_checks(output: str) -> list[tuple[str, str, str]]:
     """Read `gh pr checks` rows (tab-separated: name, state, elapsed, url) as (name, state, url).
 
@@ -1688,7 +1758,10 @@ def ci_watch(
     `gh pr checks --watch` (or `gh run watch`) does the waiting, but its exit code is not proof. On a PR,
     RESULT is `pass` only when the check rollup of the PR's head (one `gh pr view --json
     mergeStateStatus,headRefOid,statusCheckRollup`) is non-empty and every check is COMPLETED and green, and
-    the head is the one read before the watch began (a push during the watch is exit 3). When the PR head has
+    the head is the one read before the watch began (a push during the watch is exit 3). The rollup holds only check
+    runs that exist, so a pass also needs every required check of the base branch (rules API and classic protection)
+    in the rollup, and every Actions run at the head completed and green: a run queued with no job yet has no check
+    run (insights#30). When the PR head has
     no checks yet, or gh read an older head's checks (the head's rollup is empty or unfinished, or the head
     moved), ci-watch waits _CI_POLL_S and watches again, at most _CI_SETTLE_RETRIES times. On a run, `gh run
     view --json status,conclusion,headSha` must read COMPLETED and SUCCESS (a skipped run ran no job). HEAD prints
@@ -1801,8 +1874,8 @@ def ci_watch(
             if left > 0:
                 view = _ci_gh_run(
                     run_gh,
-                    [gh_path, "pr", "view", str(target_id), "--json", "mergeStateStatus,headRefOid,statusCheckRollup",
-                     *repo_args],
+                    [gh_path, "pr", "view", str(target_id), "--json",
+                     "mergeStateStatus,headRefOid,statusCheckRollup,baseRefName", *repo_args],
                     repo, min(_CI_GH_SHORT_TIMEOUT_S, left),
                 )
                 if view is not None and view.returncode == 0:
@@ -1823,14 +1896,51 @@ def ci_watch(
                         settle = "the head's checks are not reported yet"
                 else:
                     green, failed, unfinished = verdict
-                    checks = f"{green}/{green + len(failed) + len(unfinished)}"
+                    # The rollup lists only check runs that exist. A required check that has not reported yet, or a
+                    # workflow run still queued with no job (so no check run), is not in it (insights#30).
+                    missing: list[str] = []
+                    runs: tuple[list[str], list[str], str | None] | None = ([], [], None)
+                    if not failed and not unfinished:
+                        api_repo = repo_slug or "{owner}/{repo}"  # gh fills the placeholders from the checkout
+
+                        def api(path: str):
+                            return _gh_api_json(run_gh, gh_path, f"repos/{api_repo}/{path}", repo,
+                                                min(_CI_GH_SHORT_TIMEOUT_S, max(remaining(), 1)))
+
+                        base = urllib.parse.quote(str(rollup_view.get("baseRefName") or ""), safe="/")
+                        if base:  # a 403 or 404 from either source means no required check known from it
+                            required = _required_contexts(api(f"rules/branches/{base}?per_page=100"),
+                                                          api(f"branches/{base}/protection/required_status_checks"))
+                            reported = {str(item.get("name") or item.get("context") or "")
+                                        for item in rollup_view["statusCheckRollup"]}
+                            missing = sorted(required - reported)
+                        runs = _head_runs_verdict(api(f"actions/runs?head_sha={head}&per_page=100"))
+                    checks = f"{green}/{green + len(failed) + len(unfinished) + len(missing)}"
                     if failed:
                         code, result, failing = EXIT_FAIL, "fail", ", ".join(failed)
+                    elif runs is not None and runs[0]:
+                        code, result, failing = EXIT_FAIL, "fail", ", ".join(runs[0])
+                        run_id = runs[2] or run_id
                     elif unfinished:
                         print(f"[caddis-lanes] ci-watch: gh said pass, but not finished: {', '.join(unfinished)}",
                               file=sys.stderr)
                         code, result, failing = EXIT_CONFIG, "timeout", "none"
                         settle = "the head's checks are not finished"
+                    elif missing:
+                        print(f"[caddis-lanes] ci-watch: gh said pass, but required checks are not reported yet: "
+                              f"{', '.join(missing)}", file=sys.stderr)
+                        code, result, failing = EXIT_CONFIG, "timeout", "none"
+                        settle = "required checks are not reported yet"
+                    elif runs is None:
+                        print("[caddis-lanes] ci-watch: gh said pass, but the head's workflow runs could not be read",
+                              file=sys.stderr)
+                        code, result, failing = EXIT_CONFIG, "timeout", "none"
+                        settle = "the head's workflow runs could not be read"
+                    elif runs[1]:
+                        print(f"[caddis-lanes] ci-watch: gh said pass, but workflow runs are not finished: "
+                              f"{', '.join(runs[1])}", file=sys.stderr)
+                        code, result, failing = EXIT_CONFIG, "timeout", "none"
+                        settle = "the head's workflow runs are not finished"
                     elif head_before is None:
                         print("[caddis-lanes] ci-watch: the head before the watch could not be read, so a push "
                               "during the watch cannot be ruled out; watch again", file=sys.stderr)
