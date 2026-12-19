@@ -2142,7 +2142,6 @@ def gate_docs_check(root: Path) -> int:
 
 REVIEW_RECORD_MARKER = "<!-- caddis-review-record -->"
 REVIEW_VERDICTS = ("CLEAN", "BLOCKING")
-REVIEW_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 REVIEW_RERUN_WORKFLOW = "review-check.yml"
 REVIEW_RERUN_POLL_S = 30
 REVIEW_RERUN_LIMIT_S = 5 * 60
@@ -2254,8 +2253,9 @@ class ReviewRecord(NamedTuple):
 def parse_review_records(comments) -> tuple[list[ReviewRecord], list[str]]:
     """The review records in `gh pr view --json comments` order, and one problem line per ignored record.
 
-    A comment counts only when the marker line is outside code fences, the author association is OWNER, MEMBER or
-    COLLABORATOR, and the Reviewer, Reviewed-head and verdict lines all parse. A malformed record never counts."""
+    A comment counts only when the marker line is outside code fences and the Reviewer, Reviewed-head and verdict
+    lines all parse. A malformed record never counts. The author association is not checked: the CI token sees an org
+    member with private membership as CONTRIBUTOR, and in a private repo only people with access can comment."""
     strip = _acceptance()._strip_fences
     records: list[ReviewRecord] = []
     problems: list[str] = []
@@ -2268,11 +2268,6 @@ def parse_review_records(comments) -> tuple[list[ReviewRecord], list[str]]:
         author = comment.get("author") if isinstance(comment.get("author"), dict) else {}
         login = str(author.get("login") or "?")
         where = f"comment {i + 1} by {login}"
-        assoc = str(comment.get("authorAssociation") or "").upper()
-        if assoc not in REVIEW_ASSOCIATIONS:
-            problems.append(f"{where}: ignored, author association {assoc or 'none'} is not OWNER, MEMBER or "
-                            "COLLABORATOR")
-            continue
         names = _RECORD_REVIEWER.findall(clean)
         heads = _RECORD_HEAD.findall(clean)
         lines = [line for line in clean.splitlines() if line.strip()]
