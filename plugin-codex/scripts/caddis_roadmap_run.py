@@ -512,6 +512,8 @@ def _guard_items(before: "caddis_roadmap.Roadmap", after: "caddis_roadmap.Roadma
         items.append((None, "Runner host changed"))
     if after.exit_setup != before.exit_setup:  # a command rollup runs unattended, like an Exit check
         items.append((None, "Exit setup changed"))
+    if after.check_shell != before.check_shell:  # how rollup runs those commands
+        items.append((None, "Check shell changed"))
     now = {ms.id: _milestone_cells(ms) for ms in after.milestones}
     items += [(mid, f"{mid} milestone removed") for mid in rows if mid not in now]
     items += [(mid, f"{mid} milestone added") for mid in now if mid not in rows]

@@ -44,6 +44,13 @@ Rules the runner trusts unattended:
   line, the whole cell at most 200 characters; deduped and unblocked by its stable `exit check failing (exit N)`
   part). Both keep the last 64 KB of output (masked) in `.caddis/roadmaps/<slug>/.local/exit-check-<id>-<utc>.log`
   (the newest 10 per roadmap);
+- the Exit setup, Exit check and Check commands run through the platform shell: cmd.exe on Windows, /bin/sh on
+  POSIX. cmd.exe reads `^` as an escape and keeps single quotes, so `rg -q '^RBAC' f` searches for `'RBAC'`. An
+  optional roadmap line `**Check shell:** none` runs each command with no shell: the text is split with POSIX
+  quoting (shlex) and the program starts directly, so it gets the same arguments on Windows and POSIX. Then there
+  are no `&&`, pipes, redirects or variables (wrap them in `powershell -Command "..."` or `bash -c '...'`), and
+  a path uses `/`. On Windows a .cmd or .bat program (npx, npm) is refused, as cmd.exe would run it: call the .exe.
+  A program that cannot start (not found, an unclosed quote, a .cmd or .bat) is exit 127: not run, nothing written;
 - every network call has a timeout (git fetch/ls-remote/push 120 s, gh 60 s, the merge chain 1800 s) and runs with
   GIT_TERMINAL_PROMPT=0 and GCM_INTERACTIVE=never; a timeout is exit 3 (a merge-chain timeout is logged as
   "merge_exit": "timeout"); Ctrl+C kills the tree too;
@@ -100,6 +107,7 @@ import difflib
 import json
 import os
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -160,6 +168,8 @@ RECHECK_TIMEOUT = 120
 # Exit codes of a shell that could not start the command: 9009 cmd.exe "not recognized", 127 sh "command not
 # found", 126 sh "found but not executable".
 SHELL_CANNOT_RUN_CODES = (9009, 127, 126)
+CANNOT_START_RC = 127  # run_check's exit code when the program cannot start: one of SHELL_CANNOT_RUN_CODES
+CHECK_SHELLS = ("none",)  # `**Check shell:**` values; no line runs each command through the platform shell
 # Output that says the merged checkout lacks the project's environment (no venv, no node_modules, no build), not that
 # the product fails (serve-sight #301). Matched case-insensitively, only on a check that exits non-zero; a match is
 # NOT_RUN (exit 3): no blocker, no PR. Each pattern has a sample in test_caddis_roadmap.py ENV_SAMPLES.
@@ -211,6 +221,7 @@ OUTPUT_MASKS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"(?<![\w:/.~-])/(?:home|Users|tmp|root|var|etc|opt)/[^\r\n'\"]*"), "<path>"),  # a POSIX path
 ]
 EXIT_SETUP_RE = re.compile(r"^\*\*Exit setup:\*\*[ \t]*(.*?)[ \t]*$")
+CHECK_SHELL_RE = re.compile(r"^\*\*Check shell:\*\*[ \t]*(.*?)[ \t]*$")
 LOCK_TIMEOUT = 30
 LOCK_MALFORMED_STALE_S = 60  # an empty or non-JSON lock file older than this is stale
 _WINDOWS = os.name == "nt"  # a create can fail with PermissionError while a deleted lock's delete is pending
@@ -531,6 +542,7 @@ class Blocker:
 class Roadmap:
     runner_host: str = ""
     exit_setup: str = ""  # the `**Exit setup:**` command run before an Exit check; empty when there is none
+    check_shell: str = ""  # `**Check shell:**` (CHECK_SHELLS); empty: the platform shell (cmd.exe or /bin/sh)
     milestones: list[Milestone] = field(default_factory=list)
     blockers: list[Blocker] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -668,6 +680,15 @@ def parse_roadmap(text: str) -> Roadmap:
                          + ", ".join(str(i + 1) for i, _ in setups) + "); a roadmap has at most one")
     elif setups:
         rm.exit_setup = _cell_text(setups[0][1])
+    shells = [(i, _cell_text(m.group(1))) for i, m in enumerate(map(CHECK_SHELL_RE.match, view)) if m]
+    if len(shells) > 1:
+        rm.errors.append("more than one `**Check shell:**` line (lines "
+                         + ", ".join(str(i + 1) for i, _ in shells) + "); a roadmap has at most one")
+    elif shells and shells[0][1] not in CHECK_SHELLS:
+        rm.errors.append(f"line {shells[0][0] + 1}: `**Check shell:**` is {shells[0][1]!r}; want one of "
+                         + ", ".join(CHECK_SHELLS))
+    elif shells:
+        rm.check_shell = shells[0][1]
 
     table = _section(tables, "Milestones", MILESTONE_COLS, rm.errors)
     seen: set[str] = set()
@@ -1570,16 +1591,63 @@ def _drain(pipe, out, guard: threading.Lock) -> None:
                 out.write(tail)
 
 
-def run_check(cwd: Path, cmd: str, timeout: float) -> tuple[int | None, str]:
+def _program_file(base: str, env: dict) -> str | None:
+    """`base` as a program file: on Windows `base` when it ends in a PATHEXT suffix, else `base` plus the first
+    PATHEXT suffix that is a file; on POSIX `base` when it is an executable file. None when there is none."""
+    if WINDOWS:
+        exts = [e for e in (env.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if e]
+        names = [base] if any(base.lower().endswith(e.lower()) for e in exts) else [base + e for e in exts]
+        return next((n for n in names if os.path.isfile(n)), None)
+    return base if os.path.isfile(base) and os.access(base, os.X_OK) else None
+
+
+def _direct_argv(cmd: str, cwd: Path, env: dict) -> list[str]:
+    """`**Check shell:** none`: split `cmd` with POSIX quoting (shlex) and find the program, with no shell. The same
+    text gives the same argv on Windows and POSIX: no cmd.exe `^` or `%` rules, no MSYS path conversion. A program
+    with a folder part is found from `cwd` (write `/`, not `\\`); a bare name is found only in the PATH folders,
+    never in the runner's own folder (shutil.which on Windows looks there first). On Windows a .cmd or .bat program
+    is refused: CreateProcess runs it through cmd.exe, which mangles the arguments again; call the .exe (node,
+    python, rg, powershell). Raise FileNotFoundError when the program is not found, ValueError for an empty
+    command, an unclosed quote or a .cmd or .bat program."""
+    argv = shlex.split(cmd)
+    if not argv:
+        raise ValueError("empty command")
+    prog = argv[0]
+    if os.path.dirname(prog):
+        found = _program_file(prog if os.path.isabs(prog) else str(Path(cwd).resolve() / prog), env)
+    else:
+        folders = [f for f in (env.get("PATH") or "").split(os.pathsep) if f]
+        found = next((p for p in (_program_file(os.path.join(f, prog), env) for f in folders) if p), None)
+    if found is None:
+        raise FileNotFoundError(f"{prog}: no such program" + ("" if os.path.dirname(prog) else " on PATH"))
+    if WINDOWS and found.lower().endswith((".cmd", ".bat")):
+        raise ValueError(f"{found} is a .cmd or .bat file, which Windows runs through cmd.exe; with "
+                         "`**Check shell:** none` call the .exe directly (node, python, rg, powershell)")
+    argv[0] = found
+    return argv
+
+
+def run_check(cwd: Path, cmd: str, timeout: float, shell: str = "") -> tuple[int | None, str]:
     """Run one command: (exit code, or None on timeout; the last 64 KB of output). It cannot hang the caller.
 
+    `shell` is the roadmap's `**Check shell:**`: "" runs `cmd` through the platform shell (cmd.exe on Windows,
+    /bin/sh on POSIX); "none" runs it with no shell (_direct_argv). A program that cannot start is CANNOT_START_RC
+    with a `cannot start` line, so env_failure reports it as not run, never as a failed check.
     The child runs headless (`CADDIS_HEADLESS=1`). The process tree is killed on every exit, not only on timeout
     (Ctrl+C too, which is then re-raised), and the output file never passes 1 MB.
     """
+    if shell not in ("", *CHECK_SHELLS):
+        raise ValueError(f"unknown check shell {shell!r}; want '' or one of {', '.join(CHECK_SHELLS)}")
     guard = threading.Lock()
     env = {**os.environ, "CADDIS_HEADLESS": "1"}
+    direct = shell == "none"
     with tempfile.TemporaryFile() as out:
-        proc, job = _start(cmd, shell=True, cwd=str(cwd), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try:  # FileNotFoundError is an OSError: a missing program is not run, like exit 9009 or 127
+            argv = _direct_argv(cmd, cwd, env) if direct else cmd
+            proc, job = _start(argv, shell=not direct, cwd=str(cwd), env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT)
+        except (OSError, ValueError) as exc:  # the runner could not start it: not a check result
+            return CANNOT_START_RC, f"caddis: cannot start the command: {exc}\n"
         with _owned(proc, job):
             reader = threading.Thread(target=_drain, args=(proc.stdout, out, guard), daemon=True)
             reader.start()
@@ -2483,10 +2551,10 @@ def run_exit_check(root: Path, snap: Snapshot, ms: Milestone,
     setup_rc: int | None = 0
     with merged_checkout(root, snap.branch) as cwd:
         if setup:  # installs fresh into this worktree; never a link to a shared venv or node_modules
-            setup_rc, setup_output = run_check(cwd, setup, EXIT_SETUP_TIMEOUT)
+            setup_rc, setup_output = run_check(cwd, setup, EXIT_SETUP_TIMEOUT, shell=snap.roadmap.check_shell)
             runs.append(("Exit setup", setup, setup_rc, setup_output))
         if setup_rc == 0:
-            rc, output = run_check(cwd, ms.exit_check, EXIT_CHECK_TIMEOUT)
+            rc, output = run_check(cwd, ms.exit_check, EXIT_CHECK_TIMEOUT, shell=snap.roadmap.check_shell)
             runs.append(("Exit check", ms.exit_check, rc, output))
     if setup_rc != 0:  # the check never ran: an environment problem, never a blocker
         log = keep_check_output(root, snap.slug, mid, runs, secrets)
@@ -2861,7 +2929,7 @@ def recheck(root: Path, slug: str, dry_run: bool = False, out=print, today: date
         with merged_checkout(root, snap.branch) as cwd:
             for b in rows:
                 try:
-                    rc, _output = run_check(cwd, b.check, RECHECK_TIMEOUT)
+                    rc, _output = run_check(cwd, b.check, RECHECK_TIMEOUT, shell=snap.roadmap.check_shell)
                 except Exception as exc:  # one bad row must not stop the others
                     detail = str(exc).splitlines()[0] if str(exc) else ""
                     out(f"{b.milestone}: check not run: {type(exc).__name__}: {detail}")
@@ -3174,10 +3242,12 @@ def _apply_reconcile_edits(root: Path, snap: Snapshot, ready: list[Milestone], d
             setup_rc: int | None = 0
             with merged_checkout(root, snap.branch) as cwd:
                 if setup:
-                    setup_rc, setup_output = run_check(cwd, setup, EXIT_SETUP_TIMEOUT)
+                    setup_rc, setup_output = run_check(cwd, setup, EXIT_SETUP_TIMEOUT,
+                                                       shell=snap.roadmap.check_shell)
                     runs.append(("Exit setup", setup, setup_rc, setup_output))
                 if setup_rc == 0:
-                    rc, output = run_check(cwd, ms.exit_check, EXIT_CHECK_TIMEOUT)
+                    rc, output = run_check(cwd, ms.exit_check, EXIT_CHECK_TIMEOUT,
+                                           shell=snap.roadmap.check_shell)
                     runs.append(("Exit check", ms.exit_check, rc, output))
             if setup_rc != 0:
                 log = keep_check_output(root, snap.slug, ms.id, runs, secrets)
