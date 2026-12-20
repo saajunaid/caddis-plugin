@@ -1235,7 +1235,7 @@ def _rows_from_items(items: object) -> list[tuple[str, str, str]]:
     """(#, status, task) rows from a harness-neutral item list: [{subject, status?, executor?}].
 
     A harness with no session-state file (agy, Codex) saves its open tasks this way. The executor
-    is chosen per item (`bot:wave`, `session`, a named worker) and rides in the subject as
+    is chosen per item (`session`, a named worker) and rides in the subject as
     `[executor: <who>]`, so the table keeps the three columns every reader already knows."""
     if not isinstance(items, list):
         raise ValueError("items must be a JSON list")

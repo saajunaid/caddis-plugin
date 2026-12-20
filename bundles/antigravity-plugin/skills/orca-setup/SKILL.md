@@ -1,19 +1,21 @@
 ---
 name: orca-setup
-description: Rebuild the wave Orca bots (wave plus the four executors) on this machine from the templates in caddis
+description: Rebuild the Orca bots (core, the merge-queue coordinator) on this machine from the templates in caddis
 ---
 
-# /orca-setup — rebuild the wave bots in Orca
+# /orca-setup — rebuild the Orca bots
 
-Set up the wave bots on a new machine, or bring their files back to the templates in caddis. `wave` is the
-orchestrator. Four executor bots do the phases: `wave-opus` (Claude Opus), `wave-sonnet` (Claude Sonnet),
-`wave-carbon` (agy Carbon) and `wave-neon` (agy Neon). They are in the Orca group `wave-bots`.
+Set up the Orca bots on a new machine, or bring their files back to the templates in caddis. Only `core` (the
+merge-queue coordinator) is deployed. The `wave` orchestrator and the four executor bots (`wave-opus`,
+`wave-sonnet`, `wave-carbon`, `wave-neon`) were retired on 20 Dec 2026: their templates are in
+`claude-harness/archive/orca/`, and this command never recreates them. A session that needs more hands uses a
+one-off agy run (`caddis_spend.py run`) or a subagent.
 
 The script `scripts/caddis_orca_setup.py` does the work. This command only runs it and explains what is left.
 
-## Wave freeze
+## Freeze while a bot is busy
 
-Do not run this command or the script while any wave bot has a live item. Do not edit a SOUL, a MEMORY file or a
+Do not run this command or the script while any bot in `wave-bots.json` has a live item. Do not edit a SOUL, a MEMORY file or a
 global rule in that time either. The script checks `orca bot item list` for every bot in `wave-bots.json` and
 exits 3 with no file changed when one has an open item, or when the check fails. Only the owner uses `--force`.
 
@@ -69,7 +71,6 @@ Pass `--worktrees-root DIR` when this machine keeps worktrees in a fixed folder.
 Read the `CHECK BY HAND` lines to the user. These need the Orca window or a bot's chat:
 - the bot's agent, model, effort and permission in its settings;
 - GitHub connected for each bot (in that bot's chat: `orca bot connectors --offer github`);
-- the members of the group `wave-bots`;
 - the sign-ins: Orca, Claude Code and agy.
 
 ## Step 6 — verify each bot
@@ -82,7 +83,4 @@ answer in a few minutes may wait on a permission prompt or a sign-in: tell the u
 
 - Change a bot's rules in the templates, in git, then run this command again. An edit made only in
   `~/.orca/bots/<name>/SOUL.md` is lost at the next run (it is in the backup folder).
-- The rules shared by every wave bot are in one file, `orca/partials/shared-rules.md`. Executor rules are in
-  `orca/partials/executor-rules.md`.
-- Executors run tests in a heavy slot (`caddis_heavy_slot.py run --slots 2 -- <command>`), so at most 2 test
-  runs go at once on a shared machine.
+- Text shared by several bots goes in `orca/partials/` and is pulled in with `{{include:<name>}}`. The folder is empty now: the wave partials are in `claude-harness/archive/orca/partials/`.

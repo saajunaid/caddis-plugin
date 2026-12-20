@@ -23,7 +23,7 @@ function findOrcaTemplatesDir(): string {
 const TEMPLATES_DIR = findOrcaTemplatesDir();
 const MANIFEST = JSON.parse(readFileSync(path.join(TEMPLATES_DIR, 'wave-bots.json'), 'utf8')) as {
   bots: Array<{ name: string; agent: string }>;
-  groups: Array<{ name: string; members: string[] }>;
+  groups?: Array<{ name: string; members: string[] }>;
 };
 
 const FAKE_ORCA_PY = `
@@ -86,7 +86,7 @@ describe('caddis update — Orca bot sync and wave freeze (Phase 2.3)', { timeou
       writeFileSync(path.join(folder, 'bot.json'), JSON.stringify({ name: bot.name }), 'utf8');
       writeFileSync(path.join(folder, 'AGENTS.md'), `# ${bot.name}\n`, 'utf8');
     }
-    for (const group of MANIFEST.groups) {
+    for (const group of MANIFEST.groups ?? []) {
       mkdirSync(path.join(orcaHome, 'bots', `group-${group.name}`), { recursive: true });
     }
 
@@ -122,10 +122,10 @@ describe('caddis update — Orca bot sync and wave freeze (Phase 2.3)', { timeou
     const out = capture.output();
     expect(code).toBe(0);
     expect(claude.drive).toHaveBeenCalledWith('update', { dryRun: false, extras: false });
-    const waveSoul = readFileSync(path.join(orcaHome, 'bots', 'wave', 'SOUL.md'), 'utf8');
-    expect(waveSoul).toContain('Orchestrator');
-    expect(waveSoul).not.toContain('stale soul');
-    expect(readFileSync(path.join(backupDir, 'wave', 'SOUL.md'), 'utf8')).toContain('stale soul');
+    const coreSoul = readFileSync(path.join(orcaHome, 'bots', 'core', 'SOUL.md'), 'utf8');
+    expect(coreSoul).toContain('Coordinator');
+    expect(coreSoul).not.toContain('stale soul');
+    expect(readFileSync(path.join(backupDir, 'core', 'SOUL.md'), 'utf8')).toContain('stale soul');
     expect(out).toContain('Orca bots');
   });
 
@@ -153,8 +153,8 @@ describe('caddis update — Orca bot sync and wave freeze (Phase 2.3)', { timeou
 
     expect(code).toBe(0);
     expect(claude.drive).not.toHaveBeenCalled();
-    const waveSoul = readFileSync(path.join(orcaHome, 'bots', 'wave', 'SOUL.md'), 'utf8');
-    expect(waveSoul).toContain('Orchestrator');
+    const coreSoul = readFileSync(path.join(orcaHome, 'bots', 'core', 'SOUL.md'), 'utf8');
+    expect(coreSoul).toContain('Coordinator');
   });
 
   it('skips writing bot files on a second run when no bot files changed', async () => {
@@ -175,7 +175,7 @@ describe('caddis update — Orca bot sync and wave freeze (Phase 2.3)', { timeou
         orcaWorktreesRoot: 'W:/wt',
       }),
     ).toBe(0);
-    expect(readFileSync(path.join(orcaHome, 'bots', 'wave', 'SOUL.md'), 'utf8')).toContain('Orchestrator');
+    expect(readFileSync(path.join(orcaHome, 'bots', 'core', 'SOUL.md'), 'utf8')).toContain('Coordinator');
     rmSync(backupDir, { recursive: true, force: true });
     capture.restore();
     capture = captureStdout();
@@ -197,7 +197,7 @@ describe('caddis update — Orca bot sync and wave freeze (Phase 2.3)', { timeou
   });
 
   it('refuses during a live wave using Phase 0.4 check and changes nothing', async () => {
-    vi.stubEnv('FAKE_ORCA_ITEMS', JSON.stringify({ 'wave-opus': 1 }));
+    vi.stubEnv('FAKE_ORCA_ITEMS', JSON.stringify({ core: 1 }));
     const claude = fakeAdapter({
       id: 'claude',
       name: 'Claude Code',
@@ -217,9 +217,9 @@ describe('caddis update — Orca bot sync and wave freeze (Phase 2.3)', { timeou
     const out = capture.output();
     expect(code).toBe(3);
     expect(out).toContain('REFUSED');
-    expect(out).toContain('wave-opus');
+    expect(out).toContain('core');
     expect(claude.drive).not.toHaveBeenCalled();
-    expect(readFileSync(path.join(orcaHome, 'bots', 'wave', 'SOUL.md'), 'utf8')).toContain('stale soul');
+    expect(readFileSync(path.join(orcaHome, 'bots', 'core', 'SOUL.md'), 'utf8')).toContain('stale soul');
   });
 
   it('fails closed when orca bot item list exits non-zero, and allows --force override', async () => {
@@ -258,7 +258,7 @@ describe('caddis update — Orca bot sync and wave freeze (Phase 2.3)', { timeou
     });
     expect(forced).toBe(0);
     expect(claude.drive).toHaveBeenCalled();
-    expect(readFileSync(path.join(orcaHome, 'bots', 'wave', 'SOUL.md'), 'utf8')).toContain('Orchestrator');
+    expect(readFileSync(path.join(orcaHome, 'bots', 'core', 'SOUL.md'), 'utf8')).toContain('Coordinator');
   });
 
   it('--dry-run previews changed bot files and writes nothing', async () => {
@@ -280,8 +280,8 @@ describe('caddis update — Orca bot sync and wave freeze (Phase 2.3)', { timeou
 
     const out = capture.output();
     expect(code).toBe(0);
-    expect(out).toContain('WOULD update wave/SOUL.md');
-    expect(readFileSync(path.join(orcaHome, 'bots', 'wave', 'SOUL.md'), 'utf8')).toContain('stale soul');
+    expect(out).toContain('WOULD update core/SOUL.md');
+    expect(readFileSync(path.join(orcaHome, 'bots', 'core', 'SOUL.md'), 'utf8')).toContain('stale soul');
   });
 
   it('skips Orca cleanly when Orca bot folders do not exist on this machine', async () => {

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""caddis_orca_setup.py: rebuild the wave Orca bots on a machine from the templates in git.
+"""caddis_orca_setup.py: rebuild the Orca bots on a machine from the templates in git. Only `core` is deployed:
+the wave orchestrator and the four executor bots were retired on 20 Dec 2026 (templates in claude-harness/archive/orca/).
 
 Usage:
-    python "<home>/.caddis/bin/caddis_run.py" caddis_orca_setup.py [--dry-run] [--bots wave,wave-opus]
+    python "<home>/.caddis/bin/caddis_run.py" caddis_orca_setup.py [--dry-run] [--bots core]
         [--orca-home DIR] [--templates DIR] [--worktrees-root DIR] [--backup-dir DIR] [--orca CMD]
 
 What it does, in order:
@@ -21,11 +22,12 @@ Orca writes AGENTS.md, CLAUDE.md and bot.json itself; this script never writes t
 Idempotent: a second run with the same templates writes nothing and backs up nothing.
 --dry-run prints what it would write and changes nothing.
 
-Templates: `wave-bots.json` (the bots and groups), `bots/<name>/...` (the files of each bot) and `partials/*.md`
+Templates: `wave-bots.json` (the bots and groups; the file name is kept from the wave days), `bots/<name>/...` (the files of each bot) and `partials/*.md`
 (text shared by several bots, pulled in with {{include:<name>}}). Variables: {{WORKTREES_ROOT}}, {{BOT_NAME}},
 {{AGENT}}, {{MODEL}}, {{EFFORT}}. An unknown variable or include stops the run before it writes anything.
 
-Wave freeze: when Orca is installed and any bot in the manifest has an open item (`orca bot item list`), or that
+Wave freeze: when Orca is installed and any bot in the manifest has an open item (a manifest bot that Orca does not know,
+such as a retired wave bot, counts as idle) (`orca bot item list`), or that
 check fails, the script exits 3 and changes no file. `--force` (owner only) skips the check.
 
 Exit codes: 0 done (manual steps may remain), 2 bad usage or a broken template, 3 Orca or its bot folders not found,
@@ -368,7 +370,7 @@ def manual_checks(report: Report, manifest: dict, wanted: list[dict]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="caddis_orca_setup.py", description="Rebuild the wave Orca bots from templates.")
+    ap = argparse.ArgumentParser(prog="caddis_orca_setup.py", description="Rebuild the Orca bots (core) from templates.")
     ap.add_argument("--dry-run", action="store_true", help="print what would change; write nothing")
     ap.add_argument("--bots", default="", help="comma-separated bot names (default: every bot in the manifest)")
     ap.add_argument("--orca-home", default=None, help="Orca's home folder (default: ~/.orca)")
@@ -377,7 +379,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="worktree root written into the bot files (default: CADDIS_WORKTREE_ROOT, else the root "
                          "caddis_worktree_root.py finds, else a generic path)")
     ap.add_argument("--backup-dir", default=None, help="where old files go (default: ~/.caddis/backups/orca/<UTC time>)")
-    ap.add_argument("--force", action="store_true", help="owner only: skip the wave freeze check (open bot items)")
+    ap.add_argument("--force", action="store_true", help="owner only: skip the freeze check (open bot items)")
     ap.add_argument("--orca", default=None, help="the Orca CLI command (default: ORCA_CLI_COMMAND, else orca)")
     a = ap.parse_args(argv)
 
@@ -413,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
     backup_dir = Path(a.backup_dir) if a.backup_dir else Path.home() / ".caddis" / "backups" / "orca" / stamp
 
     live = orca_bots(cmd)
-    if not a.force:  # wave freeze: no setup run while a wave bot has a live item (plan setup-simplification 0.4)
+    if not a.force:  # freeze: no setup run while a manifest bot has a live item (plan setup-simplification 0.4)
         freeze = check_wave_freeze(cmd, [b["name"] for b in bots], live=live, live_queried=True, in_orca_setup=True)
         if freeze is not None:
             print(f"REFUSED: {freeze}")

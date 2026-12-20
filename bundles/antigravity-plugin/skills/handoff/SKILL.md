@@ -337,7 +337,7 @@ generated:
 
 ## Next step (exact)
 <The single next action. Include the command/phase. Add a fallback if blocked.>
-Executor: <chosen per item, never one fixed worker: `session` (this session does it) or `bot:wave` (dispatch it) or a named worker, e.g. `PP5 -> bot:wave; PP6 -> session`. Never leave it out: "dispatch via bot:wave" was once lost in a handoff.>
+Executor: <chosen per item, never one fixed worker: `session` (this session does it) or a named worker (a one-off agy run, a subagent or a named session), e.g. `PP5 -> agy run; PP6 -> session`. `bot:wave` is retired (20 Dec 2026). Never leave it out: "dispatch via a worker" was once lost in a handoff.>
 
 ## Read first on resume
 Paths are relative to the repo root.
@@ -418,7 +418,7 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_tasks.py" --repo . --workstream <na
 Each call writes `.caddis/relay/<name>.tasks.md` at once (a 9-column table), so the file is complete at handoff,
 and a session that ends without a handoff loses nothing. `tasks-file` counts the live list as saved
 (`[TASKS] caddis_task_* list <path>: <n> open, kept live; nothing to merge`, `[TASKS-COUNT] ... source=list`).
-Add an open item for another worker with `[executor: bot:wave]` at the start of its subject. (agy's Stop hook
+Add an open item for another worker with `[executor: <worker>]` at the start of its subject. (agy's Stop hook
 cannot rebuild the list from its transcript, and Codex has no Stop hook.)
 
 **A Claude Code session that resumed such a list** runs `tasks-file` as usual. It sees the `caddis_task_*` list and
@@ -436,7 +436,7 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_tasks.py" --repo . --workstream <na
 (or `caddis_tasks.py --repo . --workstream <name> list`) so you do not create duplicates.
 
 **Fallback (`--items`) — only when neither `TaskCreate` nor `caddis_task_*` / `caddis_tasks.py` can run.** Write
-the open items to a JSON file in your scratch folder (`{"subject": "...", "status": "pending|in_progress|blocked|done", "executor": "session|bot:wave|<worker>"}`; the executor is chosen per item, and `done` items are dropped):
+the open items to a JSON file in your scratch folder (`{"subject": "...", "status": "pending|in_progress|blocked|done", "executor": "session|<worker>"}`; the executor is chosen per item, and `done` items are dropped):
 ```
 python "${CLAUDE_PLUGIN_ROOT}/scripts/session_state.py" tasks-file --relay <name> --root . --items <json file>
 ```

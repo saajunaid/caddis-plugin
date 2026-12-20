@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "version": "1.3.253",
- "generated": "2026-12-20 01:30 UTC",
+ "version": "1.3.254",
+ "generated": "2026-12-20 14:16 UTC",
  "commands": [
   {
    "name": "add-rules",
@@ -905,12 +905,12 @@
   },
   {
    "name": "orca-setup",
-   "description": "Rebuild the wave Orca bots (wave plus the four executors) on this machine from the templates in caddis",
+   "description": "Rebuild the Orca bots (core, the merge-queue coordinator) on this machine from the templates in caddis",
    "hint": "[--dry-run] [--bots NAME,NAME] [--worktrees-root DIR]",
    "steps": [
     [
      "",
-     "Wave freeze"
+     "Freeze while a bot is busy"
     ],
     [
      "",
