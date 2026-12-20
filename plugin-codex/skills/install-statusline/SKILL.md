@@ -15,7 +15,7 @@ Claude Code:
 
 ```
 ⌂ claudster-source | saajunaid/caddis ⎇ main +2 ●1 ?3 ↑1 | ◆ Opus 5 (1M context) v2.1.239 |
-◉ 412k/1M [███░░░░░]  41%  | ⚡ 386k cached | effort:high | style:Plain | thinking |
+◉ 412k/1M [███░░░░░]  41%  | ⚡ 386k cached (last) | effort:high | style:Plain | thinking |
 5h:12% 7d:40% | 💻 57% (37 GB) | ⏺ relay | ◷ 07:58
 ```
 
@@ -23,7 +23,7 @@ agy (Antigravity):
 
 ```
 ▛▜ agy | ● idle | 🧠 Gemini 3.6 Flash (High) (high) | 📁 claudster-source | ⎇ main ?3 |
-◉ 48.5k/1M [░░░░░░░░]  5%  | ⚡ 40k cached | q 62% | 💻 57% (37 GB) | ⏺ relay | ◷ 08:01
+◉ 48.5k/1M [░░░░░░░░]  5%  | ⚡ 40k cached (last) | q 62% | 💻 57% (37 GB) | ⏺ relay | ◷ 08:01
 ```
 
 Both lines come from `caddis_statusline.py`. It has two profiles, because the two hosts send
@@ -33,16 +33,16 @@ different field names — agy's payload is a sibling of Claude Code's, not a cop
 
 Find the renderer in this install and run it. Try these paths in order and use the first that exists:
 
-- `${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.254/scripts/caddis_statusline.py`
+- `${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.255/scripts/caddis_statusline.py`
 - `claude-harness/scripts/caddis_statusline.py` (working inside the caddis source repo)
 
 Then:
 
 ```bash
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.254/scripts/caddis_statusline.py" --install          # both hosts
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.254/scripts/caddis_statusline.py" --install --host claude
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.254/scripts/caddis_statusline.py" --install --host agy
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.254/scripts/caddis_statusline.py" --install --dry-run # print, write nothing
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.255/scripts/caddis_statusline.py" --install          # both hosts
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.255/scripts/caddis_statusline.py" --install --host claude
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.255/scripts/caddis_statusline.py" --install --host agy
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.255/scripts/caddis_statusline.py" --install --dry-run # print, write nothing
 ```
 
 `--install` does four things:
@@ -79,7 +79,7 @@ Edit `~/.caddis/statusline.json`. Every key is optional; a missing file means de
 | `progress_bar` | `true` | the `[███░░░░░]` context bar |
 | `bar_width` | `8` | bar cells |
 | `token_counts` | `true` | `◉ 412k/1M` |
-| `cached_tokens` | `true` | `⚡ 386k cached` — bold and bright by design, never width-gated |
+| `cached_tokens` | `true` | `⚡ 386k cached (last)` — the last call's cache read; bold and bright by design, never width-gated |
 | `ram` | `true` | `💻 57% (37 GB)` |
 | `ram_min_width` | `0` | hide RAM below this terminal width; `0` always shows it |
 | `clock` | `true` | `◷ 07:58` |

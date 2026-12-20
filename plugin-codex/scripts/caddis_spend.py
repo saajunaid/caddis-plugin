@@ -218,11 +218,9 @@ def _price_pair(table) -> tuple[float, float] | None:
     return numbers[0], numbers[1]
 
 
-def load_prices(home: Path, model: str | None = None) -> tuple[float, float] | None:
-    """(EUR per million input tokens, EUR per million output tokens) for `model` from the optional price file: its
-    `[agy.models."<id>"]` table (the exact id, then the id without its effort ending), else the `[agy]` table. None
-    when the file is missing or unreadable, or the chosen prices are not finite numbers above 0. A model table with
-    bad prices is not skipped for the `[agy]` ones: it gives None, so a typo shows as EUR 0 estimated."""
+def _price_table(home: Path, model: str | None = None):
+    """The price table for `model`: its `[agy.models."<id>"]` table (the exact id, then the id without its effort
+    ending), else the `[agy]` table. None when the file is missing or unreadable."""
     import tomllib
 
     try:
@@ -235,8 +233,31 @@ def load_prices(home: Path, model: str | None = None) -> tuple[float, float] | N
     if model and isinstance(models, dict):
         for key in (model, model_family(model)):
             if key and key in models:
-                return _price_pair(models[key])
-    return _price_pair(data)
+                return models[key]
+    return data
+
+
+def load_prices(home: Path, model: str | None = None) -> tuple[float, float] | None:
+    """(EUR per million input tokens, EUR per million output tokens) for `model` from the optional price file: its
+    `[agy.models."<id>"]` table (the exact id, then the id without its effort ending), else the `[agy]` table. None
+    when the file is missing or unreadable, or the chosen prices are not finite numbers above 0. A model table with
+    bad prices is not skipped for the `[agy]` ones: it gives None, so a typo shows as EUR 0 estimated."""
+    table = _price_table(home, model)
+    return None if table is None else _price_pair(table)
+
+
+def load_cached_price(home: Path, model: str | None = None) -> float | None:
+    """EUR per million cached input tokens: the optional `eur_per_million_cached_tokens` key of the same table
+    `load_prices` uses (never the `[agy]` one for a model that has its own table). None when it is not set or
+    not a finite number above 0. Cached tokens are never priced at the input price."""
+    table = _price_table(home, model)
+    try:
+        value = table["eur_per_million_cached_tokens"]
+    except (KeyError, TypeError):
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        return None
+    return float(value)
 
 
 @contextmanager
@@ -603,10 +624,38 @@ def advise(home: Path, now: datetime) -> None:
         print(advisory_line(committed, level), file=sys.stderr)
 
 
-def status_line(home: Path, now: datetime) -> str:
+def agy_cli_24h(home: Path, now: datetime, env: Mapping[str, str] | None = None) -> dict | None:
+    """Interactive agy CLI sessions of the last 24 h, from the conversation databases (read-only, priced per model).
+    None when there is nothing to show or it cannot be read. Only databases written in the last 48 h are opened."""
+    try:
+        buckets = _collect_orca_buckets(home, now, env, sources=frozenset({"agy-cli"}),
+                                        mtime_since=(now - timedelta(hours=48)).timestamp())[0]
+    except Exception:
+        return None
+    bucket = buckets.get("agy-cli")
+    if bucket is None:
+        return None
+    if not bucket.valid:
+        return {"valid": False}
+    return {"valid": True, "eur": bucket.eur.eur_24h, "tokens": bucket.tokens_24h,
+            "unpriced": bucket.eur.unpriced_24h, "cached_unpriced": bucket.eur.cached_unpriced_24h}
+
+
+def status_line(home: Path, now: datetime, with_cli: bool = True) -> str:
+    """The status text. With `with_cli` a second line shows the agy CLI sessions of the last 24 h (EUR and tokens),
+    and the advisory counts wrapper EUR plus that CLI EUR."""
     committed, level = committed_last_24h(home, now), advise_eur()
+    cli = agy_cli_24h(home, now) if with_cli else None
+    total = committed + (cli["eur"] if cli and cli["valid"] else 0.0)
     line = f"agy: EUR {committed:.2f} in the last 24 h on this machine (no cap)"
-    return line + (f" - ADVISORY (>= EUR {level:g})" if committed >= level else "")
+    line += f" - ADVISORY (>= EUR {level:g})" if total >= level else ""
+    if cli is None:
+        return line
+    if not cli["valid"]:
+        return line + "\nagy CLI sessions: unknown (a conversation database could not be read; run status --orca)"
+    notes = _eur_notes(cli["unpriced"], cli["cached_unpriced"])
+    return (line + f"\nagy CLI sessions: EUR {cli['eur']:.2f}, {cli['tokens']:,} tokens in the last 24 h "
+            f"(not in the line above)" + (f" [{notes}]" if notes else ""))
 
 
 def spend_json(home: Path, now: datetime | None = None) -> dict:
@@ -1153,8 +1202,49 @@ class _ModelBucket:
 
 
 @dataclass
+class _Eur:
+    """EUR of a window, priced per model. Cached tokens without a cached price and tokens without any price are
+    counted, never priced: `cached_unpriced` and `unpriced` (uncached input + output)."""
+    eur_24h: float = 0.0
+    eur_7d: float = 0.0
+    unpriced_24h: int = 0
+    unpriced_7d: int = 0
+    cached_unpriced_24h: int = 0
+    cached_unpriced_7d: int = 0
+
+    def add(self, eur: float, unpriced: int, cached_unpriced: int, in_24h: bool) -> None:
+        self.eur_7d += eur
+        self.unpriced_7d += unpriced
+        self.cached_unpriced_7d += cached_unpriced
+        if in_24h:
+            self.eur_24h += eur
+            self.unpriced_24h += unpriced
+            self.cached_unpriced_24h += cached_unpriced
+
+    def as_keys(self) -> dict:
+        return {
+            "eur_24h": round(self.eur_24h, 6), "eur_7d": round(self.eur_7d, 6),
+            "tokens_unpriced_24h": self.unpriced_24h, "tokens_unpriced_7d": self.unpriced_7d,
+            "cached_tokens_unpriced_24h": self.cached_unpriced_24h,
+            "cached_tokens_unpriced_7d": self.cached_unpriced_7d,
+        }
+
+
+@dataclass
+class _Session:
+    conv_id: str
+    tokens_24h: int = 0
+    tokens_7d: int = 0
+    uncached_7d: int = 0
+    cached_7d: int = 0
+    max_prompt_7d: int = 0
+    eur: _Eur = field(default_factory=_Eur)
+
+
+@dataclass
 class _BotBucket:
     databases: int = 0
+    eur: _Eur = field(default_factory=_Eur)
     valid: bool = True
     had_lock_error: bool = False
     had_parse_error: bool = False
@@ -1326,11 +1416,48 @@ def _resolve_model_codes(home: Path, now: datetime, conv_records: list[_DbRecord
     return resolved
 
 
+def _event_eur(prices: tuple[float, float] | None, cached_price: float | None,
+               u: int, c: int, o: int) -> tuple[float, int, int]:
+    """(EUR, unpriced uncached+output tokens, unpriced cached tokens) of one model call."""
+    eur = 0.0
+    unpriced = 0
+    cached_unpriced = 0
+    if prices is None:
+        unpriced = u + o
+    else:
+        eur += (u * prices[0] + o * prices[1]) / 1e6
+    if cached_price is None:
+        cached_unpriced = c
+    else:
+        eur += c * cached_price / 1e6
+    return eur, unpriced, cached_unpriced
+
+
+def _recent_enough(db: Path, since_ts: float | None) -> bool:
+    """False when neither the database nor its WAL file was written since `since_ts` (None keeps every file)."""
+    if since_ts is None:
+        return True
+    newest = 0.0
+    for path in (db, db.with_name(db.name + "-wal")):
+        try:
+            newest = max(newest, path.stat().st_mtime)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+    return newest >= since_ts
+
+
 def _collect_orca_buckets(
     home: Path,
     now: datetime,
     env: Mapping[str, str] | None = None,
-) -> tuple[dict[str, _BotBucket], list[str], list[dict], dict[str, str], dict[str, dict], dict[str, tuple[int, int]]]:
+    sources: frozenset[str] = frozenset({"orca", "agy-cli", "agy-app"}),
+    mtime_since: float | None = None,
+) -> tuple[dict[str, _BotBucket], list[str], list[dict], dict[str, str], dict[str, dict], dict[str, tuple[int, int]],
+           list[_Session]]:
+    """Scan the conversation databases of `sources`. `mtime_since` (a timestamp) skips databases not written since;
+    callers that only need the last 24 h or 7 d pass it to avoid reading hundreds of old files."""
     now_ts = now.timestamp()
     since_24h = (now - timedelta(hours=24)).timestamp()
     since_7d = (now - timedelta(days=7)).timestamp()
@@ -1339,9 +1466,11 @@ def _collect_orca_buckets(
     listing_failed = False
     all_records: list[_DbRecord] = []
     cli_records: list[_DbRecord] = []
+    rec_bot: list[tuple[str, _DbRecord]] = []
 
     def apply_record(bot: str, rec: _DbRecord) -> None:
         all_records.append(rec)
+        rec_bot.append((bot, rec))
         bucket = buckets.setdefault(bot, _BotBucket())
         bucket.databases += 1
         if rec.error is not None:
@@ -1370,7 +1499,7 @@ def _collect_orca_buckets(
     orca_exists = False
     orca_db_count = 0
     try:
-        orca_exists = orca_root.is_dir()
+        orca_exists = "orca" in sources and orca_root.is_dir()
     except OSError as exc:
         warnings.append(f"METER_PARSE_WARN {orca_root}: {exc}")
         listing_failed = True
@@ -1394,6 +1523,7 @@ def _collect_orca_buckets(
                 listing_failed = True
                 continue
             dbs, had_err = _list_db_files(conv_dir, warnings)
+            dbs = [db for db in dbs if _recent_enough(db, mtime_since)]
             if had_err:
                 listing_failed = True
             if not dbs:
@@ -1409,13 +1539,14 @@ def _collect_orca_buckets(
     cli_exists = False
     cli_db_count = 0
     try:
-        cli_exists = cli_root.is_dir()
+        cli_exists = "agy-cli" in sources and cli_root.is_dir()
     except OSError as exc:
         warnings.append(f"METER_PARSE_WARN {cli_root}: {exc}")
         listing_failed = True
 
     if cli_exists:
         cli_dbs, had_err = _list_db_files(cli_root, warnings)
+        cli_dbs = [db for db in cli_dbs if _recent_enough(db, mtime_since)]
         if had_err:
             listing_failed = True
         cli_db_count = len(cli_dbs)
@@ -1424,7 +1555,7 @@ def _collect_orca_buckets(
             cli_records.append(rec)
             apply_record("agy-cli", rec)
 
-    app_roots = agy_app_conversations_dirs(home, env)
+    app_roots = agy_app_conversations_dirs(home, env) if "agy-app" in sources else []
     app_scanned_entries: list[dict] = []
     app_total_db_count = 0
     for app_root in app_roots:
@@ -1440,6 +1571,7 @@ def _collect_orca_buckets(
         root_t7d = 0
         if app_exists:
             app_dbs, had_err = _list_db_files(app_root, warnings)
+            app_dbs = [db for db in app_dbs if _recent_enough(db, mtime_since)]
             if had_err:
                 listing_failed = True
                 root_valid = False
@@ -1521,7 +1653,34 @@ def _collect_orca_buckets(
         }
     cli_by_model_out = {disp: (vals[0], vals[1]) for disp, vals in sorted(cli_model_totals.items()) if vals[1] > 0}
 
-    return buckets, warnings, scanned_roots, model_codes, by_model_out, cli_by_model_out
+    # EUR per model call: uncached input and output at the model's prices, cached input at its cached price only.
+    price_cache: dict[str, tuple[tuple[float, float] | None, float | None]] = {}
+    sessions: list[_Session] = []
+    for bot, rec in rec_bot:
+        if rec.error is not None:
+            continue
+        session = _Session(conv_id=Path(rec.db_name).stem) if rec.source_kind == "agy-cli" else None
+        for ts, u, c, o, _is_comp, raw_code in rec.events:
+            if not since_7d <= ts <= now_ts:
+                continue
+            disp = model_codes.get(raw_code, raw_code)
+            if disp not in price_cache:
+                price_cache[disp] = (load_prices(home, disp), load_cached_price(home, disp))
+            in_24h = ts >= since_24h
+            eur, unpriced, cached_unpriced = _event_eur(*price_cache[disp], u, c, o)
+            buckets[bot].eur.add(eur, unpriced, cached_unpriced, in_24h)
+            if session is not None:
+                session.tokens_7d += u + c + o
+                session.uncached_7d += u
+                session.cached_7d += c
+                session.max_prompt_7d = max(session.max_prompt_7d, u + c)
+                session.eur.add(eur, unpriced, cached_unpriced, in_24h)
+                if in_24h:
+                    session.tokens_24h += u + c + o
+        if session is not None and session.tokens_7d > 0:
+            sessions.append(session)
+
+    return buckets, warnings, scanned_roots, model_codes, by_model_out, cli_by_model_out, sessions
 
 
 def _build_orca_report(
@@ -1530,7 +1689,8 @@ def _build_orca_report(
     env: Mapping[str, str] | None = None,
 ) -> tuple[dict, set[str], dict[str, tuple[int, int]]]:
     now = now or datetime.now(timezone.utc)
-    buckets, warnings, scanned_roots, model_codes, by_model_out, cli_by_model = _collect_orca_buckets(home, now, env)
+    buckets, warnings, scanned_roots, model_codes, by_model_out, cli_by_model, _sessions = _collect_orca_buckets(
+        home, now, env)
     all_valid = len(warnings) == 0
     known_24h = sum(b.tokens_24h for b in buckets.values() if b.valid)
     known_7d = sum(b.tokens_7d for b in buckets.values() if b.valid)
@@ -1559,6 +1719,7 @@ def _build_orca_report(
                 "output_7d": b.output_7d,
                 "compactions_24h": b.compactions_24h,
                 "compactions_7d": b.compactions_7d,
+                **b.eur.as_keys(),
             }
         else:
             if b.had_lock_error and not b.had_parse_error:
@@ -1576,6 +1737,7 @@ def _build_orca_report(
                 "output_7d": None,
                 "compactions_24h": None,
                 "compactions_7d": None,
+                **{key: None for key in _Eur().as_keys()},
             }
 
     payload = {
@@ -1608,13 +1770,26 @@ def orca_spend_json(
     return payload
 
 
+def _eur_notes(unpriced: int, cached_unpriced: int) -> str:
+    """The text that says which tokens got no EUR. Empty when all tokens are priced."""
+    notes = []
+    if unpriced:
+        notes.append(f"{unpriced:,} tokens not priced (no prices for the model in spend-cap.toml)")
+    if cached_unpriced:
+        notes.append(f"{cached_unpriced:,} cached tokens not priced (set eur_per_million_cached_tokens)")
+    return "; ".join(notes)
+
+
 def _format_bot_row(name: str, b: dict, locked_only_bots: set[str], indent: str = "") -> str:
     if b["valid"]:
-        return (
+        row = (
             f"{indent}{name}: 24h={b['tokens_24h']:,}  7d={b['tokens_7d']:,} "
             f"(uncached={b['uncached_input_7d']:,}, cached={b['cached_input_7d']:,}, out={b['output_7d']:,})  "
             f"compactions={b['compactions_7d']} (24h={b['compactions_24h']})"
+            f"  EUR 24h={b['eur_24h']:.2f} 7d={b['eur_7d']:.2f}"
         )
+        notes = _eur_notes(b["tokens_unpriced_7d"], b["cached_tokens_unpriced_7d"])
+        return f"{row}  [{notes}]" if notes else row
     if name in locked_only_bots:
         return f"{indent}{name}: unknown (database locked; see METER_PARSE_WARN)"
     return f"{indent}{name}: unknown (parse error; see METER_PARSE_WARN)"
@@ -1692,6 +1867,72 @@ def orca_status_text(
     return "\n".join(lines)
 
 
+def _conversation_titles(cli_root: Path) -> dict[str, tuple[str, str]]:
+    """{conversation id: (title, workspace folder name)} from the agy CLI metadata cache next to the conversations
+    folder. Empty when the file is missing or not in the known layout: callers fall back to the id."""
+    from urllib.parse import unquote, urlparse
+
+    try:
+        data = json.loads((cli_root.parent / "cache" / "conversation_metadata.json").read_text(encoding="utf-8"))
+        entries = data.get("conversations", data)
+    except (OSError, ValueError, AttributeError):
+        return {}
+    out: dict[str, tuple[str, str]] = {}
+    for conv_id, entry in entries.items() if isinstance(entries, dict) else ():
+        summary = entry.get("summary") if isinstance(entry, dict) else None
+        if not isinstance(summary, dict):
+            continue
+        title = summary.get("Title")
+        uris = summary.get("WorkspaceURIs")
+        uri = uris[0] if isinstance(uris, list) and uris and isinstance(uris[0], str) else ""
+        workspace = unquote(urlparse(uri).path).rstrip("/").rsplit("/", 1)[-1] if uri else ""
+        out[str(conv_id)] = (" ".join(title.split()) if isinstance(title, str) else "", workspace)
+    return out
+
+
+def _by_session_report(home: Path, now: datetime, env: Mapping[str, str] | None, top: int) -> tuple[list[dict], list[str], int]:
+    """(rows of the `top` agy CLI conversations by 7 d tokens, parse warnings, count of conversations with 7 d activity)."""
+    _b, warnings, _roots, _codes, _bm, _cm, sessions = _collect_orca_buckets(
+        home, now, env, sources=frozenset({"agy-cli"}), mtime_since=(now - timedelta(days=8)).timestamp())
+    warnings = [w for w in warnings if "no conversation databases found" not in w]
+    titles = _conversation_titles(agy_cli_conversations_dir(home, env))
+    rows = []
+    for s in sorted(sessions, key=lambda s: (-s.tokens_7d, s.conv_id))[:max(top, 0)]:
+        title, workspace = titles.get(s.conv_id, ("", ""))
+        input_7d = s.uncached_7d + s.cached_7d
+        rows.append({
+            "id": s.conv_id, "title": title or s.conv_id[:8], "workspace": workspace,
+            "tokens_24h": s.tokens_24h, "tokens_7d": s.tokens_7d,
+            "cached_share_7d": (s.cached_7d / input_7d) if input_7d else 0.0,
+            "max_prompt_7d": s.max_prompt_7d, **s.eur.as_keys(),
+        })
+    return rows, warnings, len(sessions)
+
+
+def orca_by_session(home: Path, now: datetime | None = None, env: Mapping[str, str] | None = None,
+                    top: int = 10) -> list[dict]:
+    """One dict per agy CLI conversation with activity in the last 7 d, biggest 7 d tokens first, at most `top`."""
+    return _by_session_report(home, now or datetime.now(timezone.utc), env, top)[0]
+
+
+def orca_by_session_text(home: Path, now: datetime | None = None, env: Mapping[str, str] | None = None,
+                         top: int = 10) -> str:
+    rows, warnings, total = _by_session_report(home, now or datetime.now(timezone.utc), env, top)
+    lines = list(warnings)
+    for r in rows:
+        lines.append(
+            f"{r['title'][:44]:<44}  {r['workspace'][:22]:<22}  24h={r['tokens_24h']:>12,}  7d={r['tokens_7d']:>13,}  "
+            f"cached={r['cached_share_7d'] * 100:>3.0f}%  max-prompt={r['max_prompt_7d']:>9,}  EUR {r['eur_7d']:.2f}")
+    if not rows:
+        lines.append("no agy CLI conversation with activity in the last 7 d")
+    else:
+        lines.append(f"top {len(rows)} of {total} agy CLI conversations active in the last 7 d (EUR is 7 d)")
+        notes = _eur_notes(sum(r["tokens_unpriced_7d"] for r in rows), sum(r["cached_tokens_unpriced_7d"] for r in rows))
+        if notes:
+            lines.append(f"EUR is low: {notes}")
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -1707,6 +1948,9 @@ def main(argv: list[str] | None = None) -> int:
     p_status.add_argument("--json", action="store_true", help="print the status as one JSON object")
     p_status.add_argument("--orca", action="store_true",
                           help="read-only scan of Orca agy bot and agy CLI conversation SQLite files")
+    p_status.add_argument("--by-session", action="store_true",
+                          help="with --orca: one line per agy CLI conversation active in the last 7 d")
+    p_status.add_argument("--top", type=int, default=10, help="with --by-session: how many conversations (default 10)")
     p_run = sub.add_parser("run")
     p_run.add_argument("--caller", required=True)
     p_run.add_argument("--timeout-s", type=float, default=None,
@@ -1720,6 +1964,23 @@ def main(argv: list[str] | None = None) -> int:
     home = Path.home()
     now = _utcnow()
     if args.cmd == "status":
+        if args.by_session and not args.orca:
+            parser.error("--by-session needs --orca")
+        if args.top < 1:
+            parser.error("--top must be 1 or more")
+        if args.orca and args.by_session:
+            try:
+                if args.json:
+                    rows, warnings, _total = _by_session_report(home, now, None, args.top)
+                    for warn in warnings:
+                        print(warn, file=sys.stderr)
+                    print(json.dumps({"schema": 1, "mode": "orca-by-session", "sessions": rows}))
+                else:
+                    print(orca_by_session_text(home, now, top=args.top))
+            except Exception as exc:
+                print(f"caddis_spend: could not read agy CLI sessions: {exc!r}", file=sys.stderr)
+                return EXIT_LOG_ERROR
+            return EXIT_OK
         if args.orca:
             try:
                 if args.json:
@@ -1741,7 +2002,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_OK
     if args.cmd == "check":  # there is no cap: always 0, so no caller is blocked by it
         try:
-            print(f"ok: {status_line(home, now)}")
+            print(f"ok: {status_line(home, now, with_cli=False)}")
         except Exception as exc:
             print(f"ok: caddis_spend: could not read the spend log: {exc!r}")
         return EXIT_OK

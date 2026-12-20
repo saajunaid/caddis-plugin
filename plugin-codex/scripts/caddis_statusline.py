@@ -491,15 +491,18 @@ def git_segment(c: C, cfg: dict, git: dict, repo: str, worktree: str, base_color
     return base_color + body + c.reset
 
 
-def context_segment(c: C, cfg: dict, used_tokens: int, max_tokens: int, pct: float) -> str:
+def context_segment(c: C, cfg: dict, used_tokens: int, max_tokens: int, pct: float, show_max: bool = True) -> str:
     """`◉ 412k/1M [████░░░░] 41%` — the token counts and the bar are what Example 2 had
-    and the Claude line did not."""
+    and the Claude line did not. With `show_max` False the `/1M` is left out: the percentage is then against
+    a ceiling other than `max_tokens` (agy's auto-compaction point), and `used/window` next to it would mislead."""
     parts = []
     label = icon(cfg, "ctx") if cfg.get("icons", True) else "ctx "
     color = ctx_color(c, pct)
     if cfg.get("token_counts", True) and max_tokens > 0:
-        parts.append(c.white + c.bold + fmt_tokens(used_tokens) + c.reset +
-                     c.dim + "/" + fmt_tokens(max_tokens) + c.reset)
+        text = c.white + c.bold + fmt_tokens(used_tokens) + c.reset
+        if show_max:
+            text += c.dim + "/" + fmt_tokens(max_tokens) + c.reset
+        parts.append(text)
     if cfg.get("progress_bar", True):
         parts.append("[" + color + progress_bar(pct, as_int(cfg.get("bar_width"), 8), cfg) + c.reset + "]")
     parts.append(color + " %d%% " % as_int(pct) + c.reset)
@@ -509,10 +512,11 @@ def context_segment(c: C, cfg: dict, used_tokens: int, max_tokens: int, pct: flo
 def cached_segment(c: C, cfg: dict, cached: int) -> str:
     """LOUD by design. The old PowerShell line hid this behind `termWidth >= 130` and
     dimmed it, so the one number that tells you the prompt cache is working was the
-    first thing to disappear. Here it is bold, bright, and never width-gated."""
+    first thing to disappear. Here it is bold, bright, and never width-gated. The figure is the last call's
+    `cache_read_input_tokens`, not a session total, so the label says `(last)`."""
     if not cfg.get("cached_tokens", True) or cached <= 0:
         return ""
-    return c.bold + c.cyan + icon(cfg, "bolt") + fmt_tokens(cached) + " cached" + c.reset
+    return c.bold + c.cyan + icon(cfg, "bolt") + fmt_tokens(cached) + " cached (last)" + c.reset
 
 
 def ram_segment(c: C, cfg: dict) -> str:
@@ -704,7 +708,10 @@ def render_agy(data: dict, cfg: dict) -> str:
             used = as_int(cw.get("total_input_tokens"))
         max_tokens = as_int(cw.get("context_window_size")) or 1_048_576
         pct = float(as_int(cw.get("used_percentage")))
-        parts.append(context_segment(c, cfg, used, max_tokens, pct))
+        # agy's used_percentage is against its auto-compaction ceiling while context_window_size stays the raw model
+        # window, so "520k/1M ... 83%" would not add up. With a percentage, show used tokens and the percentage only.
+        has_pct = cw.get("used_percentage") is not None
+        parts.append(context_segment(c, cfg, used, max_tokens, pct, show_max=not has_pct))
         loud = cached_segment(c, cfg, cached)
         if loud:
             parts.append(loud)
@@ -1071,6 +1078,8 @@ def main(argv=None) -> int:
             _debug_log(f"stdin.read exception: {e}")
             raw = ""
         _debug_log(f"stdin read: {len(raw)} bytes in {time.time()-t0:.3f}s")
+        # Capture a live payload (one line, first 20 KB) to see which fields a host really sends.
+        _debug_log("stdin json: " + raw.replace("\r", " ").replace("\n", " ")[:20 * 1024])
         start = raw.find("{")  # strip a UTF-8 BOM or any leading noise
         try:
             data = json.loads(raw[start:]) if start >= 0 else {}
