@@ -19,11 +19,16 @@ Every repo path (relay, session state, plan, sub-tool `--root`) is under the git
 where the next session's inject_relay hook reads it. Every sibling runs with that root as its cwd. A relative `--plan`
 is relative to the root; a relative `--relay-file` is relative to the cwd.
 
+PREPARE without `--name` uses `caddis_workstreams.py resolve`, then the one `.caddis/relay/*.md` whose frontmatter
+`session_id` is this session's (as inject_relay.py matches it); with none or two, it refuses. FINISH never refuses on
+a dropped open item or the size: `put --carry-dropped` appends each dropped item under `## Carried from the previous
+relay` (before the size check) and `put --budget-warn` writes a relay over the 4,000-character budget; each prints
+a WARNING. `--allow-dropped` still drops on purpose.
+
 Refusals (exit 1): a headless session (`CADDIS_HEADLESS`), the coordinator's relay, a coordinator check that
 cannot run or cannot be read (the safe side is to refuse), FINISH without `--idle`, a missing or invalid `--kt`,
-a relay draft without a valid capture decision (`## Learnings captured`), a failed relay write, and a
-relay over the 4,000-character budget. After the relay is written, a late error (no resume block, an exception)
-exits 1 with the last line `ERROR after relay write: ...`; FINISH still prints the resume block when it can. Any
+a relay draft without a valid capture decision (`## Learnings captured`), and a failed relay write. After the
+relay is written, a late error (no resume block, an exception) exits 1 with the last line `ERROR after relay write: ...`; FINISH still prints the resume block when it can. Any
 other internal error exits 1 with `CHECKPOINT: internal error: ...` on stderr. In a shared checkout the checkpoint changes
 no tracked file (the Tracker row and `kb-index` are skipped; card state goes in the local relay). Siblings run as subprocesses
 with `sys.executable`, found in this script's dir, then `<dir>/../claude-harness/scripts` (source tree).
@@ -127,9 +132,29 @@ def _resolve_name(args: argparse.Namespace) -> str | None:
         head = _git(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") or ""
         extra = ["--branch", branch, "--default-branch", head.split("/", 1)[-1] if head else "main"]
     res = _run(root, "caddis_workstreams.py", "resolve", *extra)
-    if res is None or res.returncode != 0:
+    name = res.stdout.strip() if res is not None and res.returncode == 0 else ""
+    return name or _session_relay(root, args.session_id)
+
+
+def _session_relay(root: Path, session_id: str) -> str | None:
+    """The name of the one relay whose frontmatter `session_id` is this session's (inject_relay.py matches the
+    same field); None for no match or two."""
+    helper = _sibling("caddis_frontmatter.py")
+    if helper is None or not session_id:
         return None
-    return res.stdout.strip() or None
+    if str(helper.parent) not in sys.path:
+        sys.path.insert(0, str(helper.parent))
+    from caddis_frontmatter import parse
+
+    found = []
+    for path in sorted((root / ".caddis" / "relay").glob("*.md")):
+        try:
+            meta = parse(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if str(meta.get("session_id") or "") == session_id:
+            found.append(path.stem)
+    return found[0] if len(found) == 1 else None
 
 
 _NO_COORDINATOR = "no coordinator config"
@@ -406,8 +431,10 @@ def finish(args: argparse.Namespace) -> int:
         # The sibling runs in the root: a relative --relay-file is made absolute against the caller's cwd first.
         # `=` form: a reason that starts with `-` must not read as an option.
         dropped = [] if args.allow_dropped is None else [f"--allow-dropped={args.allow_dropped}"]
+        # The checkpoint never refuses on a dropped item or the size: put carries and warns instead.
         put = _run(root, "caddis_workstreams.py", "put", name, os.path.abspath(args.relay_file), "--require-status",
-                   "--expected-hash", expected, "--session-id", args.session_id, "--root", str(root), *dropped)
+                   "--carry-dropped", "--budget-warn", "--expected-hash", expected, "--session-id", args.session_id,
+                   "--root", str(root), *dropped)
     except Exception as exc:  # no traceback: the next step must be a clear line, and nothing was written
         print(f"CHECKPOINT: error before the relay write: {type(exc).__name__}: {exc}; the relay was not written")
         return 1
@@ -492,14 +519,14 @@ def _after_put(args: argparse.Namespace, name: str, rows: dict[str, str], state:
     rows["tasks-file"], _tasks = _tasks_file(root, args.session_id, name, task_warnings, task_counts)
 
     gate = _run(root, "caddis_gate.py", "handover-check", "--doc", str(root / ".caddis" / "relay" / f"{name}.md"),
-                "--repo-root", str(root), "--max-chars", str(BUDGET))
+                "--repo-root", str(root))  # no --max-chars: put already warned on the size budget
     if gate is None:
         rows["handover-check"] = "skipped: caddis_gate.py not installed"
     elif gate.returncode != 0:
         rows["handover-check"] = "failed: " + (_output(gate)[:200] or f"exit {gate.returncode}")
         print(_output(gate))
         _checklist(rows)
-        print(f"CHECKPOINT: handover-check failed: fix .caddis/relay/{name}.md (budget {BUDGET}), then run "
+        print(f"CHECKPOINT: handover-check failed: fix .caddis/relay/{name}.md, then run "
               "the hash and the finish again")
         return 1
     else:
@@ -770,7 +797,8 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("--root", type=Path, help="the checkout tidy runs in (default: the git top level of the cwd)")
     p = sub.add_parser("checkpoint", help="prepare (no --relay-file) or finish (--relay-file) a checkpoint")
     p.add_argument("--session-id", required=True)
-    p.add_argument("--name", help="workstream name (default: caddis_workstreams.py resolve)")
+    p.add_argument("--name", help="workstream name (default: caddis_workstreams.py resolve, then the one relay "
+                                  "whose frontmatter session_id is --session-id)")
     p.add_argument("--plan")
     p.add_argument("--phase")
     p.add_argument("--relay-file", help="FINISH: the new relay text, written by the Write tool")
@@ -780,8 +808,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="FINISH: the owner asked for a new session name; passed to resume-block")
     p.add_argument("--idle", action="store_true", help="FINISH: no agent or background command runs")
     p.add_argument("--allow-dropped", metavar="REASON",
-                   help="FINISH: write the relay even when it drops an open item of the stored one; REASON says "
-                        "why (passed to caddis_workstreams.py put, which prints it with the dropped lines)")
+                   help="FINISH: drop open items of the stored relay on purpose instead of carrying them; REASON "
+                        "says why (passed to caddis_workstreams.py put, which prints it with the dropped lines)")
     t.add_argument("--movable", action="store_true",
                    help="print only what tidy would move now (no held plan, no collision): the set to carry")
     c = sub.add_parser("carry", help="copy own artifacts with their edits into the Step 4 docs-PR worktree")

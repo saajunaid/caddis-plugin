@@ -261,7 +261,7 @@ def _open_items(text: str) -> list[str]:
     items: list[str] = []
     for heading, body in _SECTION.findall(text):
         heading = heading.strip().lower()
-        if heading.startswith("open questions"):
+        if heading.startswith(("open questions", "carried from")):  # a carried item stays open
             anchored_only = False
         elif heading.startswith("next"):  # `## Next`, `## Next steps`, `## Next step (exact)` (9 Dec 2026 RCA)
             anchored_only = True
@@ -342,6 +342,21 @@ def _vanished_refusal(items: list[str]) -> str:
             "with /caddis:park and name the slug in ## Open questions / blockers; if it moved, say where. "
             "To drop it on purpose, run `put` again with --allow-dropped \"<reason>\" (the reason is printed "
             "with the dropped lines).")
+
+
+_CARRIED_HEADING = "## Carried from the previous relay"
+
+
+def _carry_items(text: str, items: list[str]) -> str:
+    """``text`` with ``items`` (one line each, unchanged) under `_CARRIED_HEADING`, before a last STATUS line,
+    which must stay last."""
+    lines = text.rstrip().split("\n")  # rstrip(): a trailing blank or whitespace-only line must not hide STATUS
+    tail = []
+    if lines and lines[-1].strip().startswith("STATUS:"):
+        tail = ["", lines.pop()]
+        while lines and not lines[-1].strip():
+            lines.pop()
+    return "\n".join([*lines, "", _CARRIED_HEADING, *(f"- {item}" for item in items), *tail]) + "\n"
 
 
 def _pointer_body(name: str, backup: str) -> str:
@@ -932,6 +947,12 @@ def main(argv: list[str] | None = None) -> int:
     put_p.add_argument("--allow-dropped", metavar="REASON",
                        help="write even when an open item of the stored relay is gone from the new one; "
                             "REASON says why, and is printed with the dropped lines")
+    put_p.add_argument("--carry-dropped", action="store_true",
+                       help="instead of refusing, carry each dropped open item under "
+                            f"'{_CARRIED_HEADING}' and warn (the checkpoint path)")
+    put_p.add_argument("--budget-warn", action="store_true",
+                       help="write a relay over the size budget with a WARNING instead of refusing "
+                            "(the checkpoint path)")
     put_p.add_argument("--session-id")
     put_p.add_argument("--branch")
     put_p.add_argument("--root", type=Path, default=Path("."))
@@ -1029,7 +1050,7 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stderr.write(f"cannot read existing relay: {exc}\n")
                 return 1
         refusal = _over_budget(args.name, content)
-        if refusal:
+        if refusal and not (args.carry_dropped or args.budget_warn):  # plain put: the size check comes first
             sys.stderr.write(refusal + "\n")
             return 1
         reason = None if args.allow_dropped is None else " ".join(args.allow_dropped.split())
@@ -1046,9 +1067,21 @@ def main(argv: list[str] | None = None) -> int:
         # write_relay refuses it and prints the diff, so do not answer with a dropped-item list first.
         stale = expected != stored_hash
         gone = vanished_items(stored, content) if stored and not stale else []
+        warnings: list[str] = []
         if gone and reason is None:
-            sys.stderr.write(_vanished_refusal(gone) + "\n")
-            return 1
+            if not args.carry_dropped:
+                sys.stderr.write(_vanished_refusal(gone) + "\n")
+                return 1
+            content = _carry_items(content, gone)  # before the size check: a carried item counts in the budget
+            warnings.append(f"WARNING: carried {len(gone)} open item(s) from the previous relay")
+            gone = []
+        refusal = _over_budget(args.name, content)
+        if refusal:
+            if not args.budget_warn:
+                sys.stderr.write(refusal + "\n")
+                return 1
+            warnings.append(f"WARNING: relay is {len(content)} chars, over the {_RELAY_BUDGET_CHARS}-char budget; "
+                            "shorten it at the next checkpoint")
         try:
             res = write_relay(args.root, args.name, content, expected)
         except ValueError as exc:
@@ -1058,6 +1091,8 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout.write(res.diff + ("\n" if not res.diff.endswith("\n") else ""))
             sys.stderr.write("relay not written: the stored relay changed since you read it (diff above)\n")
             return 1
+        for line in warnings:  # only once the relay is written: a refused write must not claim a carry
+            sys.stderr.write(line + "\n")
         try:
             render_index(args.root, args.session_id, args.branch)
         except (OSError, ValueError) as exc:
