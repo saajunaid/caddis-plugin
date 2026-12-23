@@ -236,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         if (target / OLD_DIR).is_dir():
-            print(f"  legacy {OLD_DIR}/ present — run /caddis:migrate-dir to convert it.")
+            print(f"  legacy {OLD_DIR}/ present — run caddis_migrate_dir.py --apply to convert it.")
             return 1
         print(f"No legacy {OLD_DIR}/ — this repo is on {NEW_DIR}/.")
         return 0

@@ -8,6 +8,8 @@ description: Create, edit and improve skills, run evals and benchmarks, and opti
 
 A skill for creating new skills and iteratively improving them.
 
+**Add a new skill only after the same mistake happened more than twice, and only when a script check cannot catch it.**
+
 At a high level, the process of creating a skill goes like this:
 
 - Decide what you want the skill to do and how it should work at a high level (key functions and general approach)

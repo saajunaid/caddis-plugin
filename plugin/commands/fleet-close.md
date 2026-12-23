@@ -2,6 +2,7 @@
 description: Close a fleet of sessions — every session writes its handoff and acks, then print one restart sheet for the owner
 argument-hint: (no arguments — run it in the session that coordinates the close)
 stage: continuity
+disable-model-invocation: true
 ---
 
 # /caddis:fleet-close — close every session, collect acks, print the restart sheet

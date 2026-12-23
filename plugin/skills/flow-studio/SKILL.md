@@ -22,10 +22,10 @@ Use it for:
 See `references/patterns.md` for scenario recipes.
 
 Do not use it for:
-- Static UI layouts or component screen variants (use `mockup` or `sketch`).
-- Manual whiteboard architectural diagrams (use `draw-io`).
-- Simple text-based markdown diagrams (use `mermaid-diagrams`).
-- Pure data schema specs without flow visualization (use `data-lineage`).
+- Static UI layouts or component screen variants (use `mockup` or `sketch`, both in the optional caddis-extras plugin).
+- Manual whiteboard architectural diagrams (use `draw-io`, in the optional caddis-extras plugin).
+- Simple text-based markdown diagrams (use `mermaid-diagrams`, in the optional caddis-extras plugin).
+- Pure data schema specs without flow visualization (use `/caddis:lld`).
 
 ## What works today
 

@@ -2,6 +2,7 @@
 description: Report the installed caddis version
 argument-hint: (no arguments — prints the installed caddis version)
 stage: setup
+disable-model-invocation: true
 ---
 
 # /version — what caddis am I running?

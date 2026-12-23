@@ -1861,7 +1861,7 @@ def _claude_agents() -> list[dict]:
 
 # --- stake test (design 7.3a) --------------------------------------------------------------------------------------
 
-_SESSION_ENV_VARS = ("CADDIS_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")  # as caddis_adhoc
+_SESSION_ENV_VARS = ("CADDIS_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")  # as caddis_created
 _WIN_ABS = re.compile(r"^(?:[A-Za-z]:[\\/]|[\\/]{2})")  # E:\ or E:/ or a UNC path
 
 

@@ -1,7 +1,7 @@
 ---
 name: db-diagram
 context: fork
-description: Diagram SQL artifacts (procs, views, queries, tables) as Mermaid or Excalidraw. Use when the user says "diagram this SQL", "draw the ER diagram", "/mermaid-db", or "/excalidraw-db".
+description: Diagram SQL artifacts (procs, views, queries, tables) as Mermaid or Excalidraw. Use when the user says "diagram this SQL", "draw the ER diagram", or "make an Excalidraw of this SQL".
 ---
 
 # db-diagram — explain SQL as a diagram
@@ -91,13 +91,13 @@ Malformed Mermaid renders as an error block — worse than no diagram. Before wr
   if you hand-edited or hand-built the diagram, re-check).
 - Common breakages: unescaped parentheses, quotes, and square brackets inside node labels.
 
-## Output rules — `/mermaid-db` (the default)
+## Output rules — Mermaid (the default)
 
 - Save as a **`.md`** file. Default path `docs/diagrams/<object-name>.md`, overridable by an argument.
 - **If the file already exists**, diff against it and tell the user *what changed* — don't silently
   overwrite. (Regenerating on a schema change and showing the delta is the point of Mermaid-as-text.)
 
-## Output rules — `/excalidraw-db` (for human conversation)
+## Output rules — Excalidraw (for human conversation)
 
 Use for a design review / ARB / slide deck. **The extractor emits the `.excalidraw` JSON directly** — run
 `--format excalidraw` and save the output as a `.excalidraw` file. No separate drawing skill, no MCP server.
@@ -137,7 +137,7 @@ attribute-driven**: an inline head script seeds light/dark from the OS once, bot
 so the toggle always applies cleanly (no half-applied / black-page state). Zero external requests.
 
 - **Do not maintain both formats for the same artifact.** If a Mermaid diagram already exists for an
-  object and the user runs `/excalidraw-db` on it, say so and ask: a one-off review copy, or a replacement?
+  object and the user asks for Excalidraw, say so and ask: a one-off review copy, or a replacement?
 
 ## The read-only, never-guess discipline (restated because it matters)
 

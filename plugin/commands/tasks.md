@@ -2,6 +2,7 @@
 description: Print this session's task list (name, id, every task with its status)
 argument-hint: [--open]
 stage: continuity
+disable-model-invocation: true
 ---
 
 # /caddis:tasks — print this session's task list

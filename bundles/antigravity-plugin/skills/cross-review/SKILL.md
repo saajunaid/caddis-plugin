@@ -8,7 +8,7 @@ description: Cross-vendor code review of the current diff — a second-vendor mo
 Run a cross-vendor review of the current changes with a DIFFERENT model family than the one that wrote them
 (default **agy Carbon** since 2026-10-21 — it needs no key; DeepSeek and GLM are fallbacks). Use after a phase
 is green and before you commit, or for a second opinion on a risky diff. This is the *cross-vendor*
-complement to `/caddis:code-review`, not a replacement.
+complement to the `code-review` skill (in the optional caddis-extras plugin), not a replacement.
 
 ## Step 0 — check the key BEFORE reading the diff
 

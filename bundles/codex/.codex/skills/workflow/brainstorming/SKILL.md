@@ -154,7 +154,7 @@ This is for how it gets built. For what they want, get them describing first.
 
 **Show, do not tell.** When seeing would help more than reading, sketch it in text: a few lines of what
 they would see. When the look itself is theirs to decide (a screen, a page, a layout, a flow, options
-that look different from each other), offer a mockup through the `mockup` skill or an HTML artifact.
+that look different from each other), offer a mockup as an HTML artifact, or through the `mockup` skill (in the optional caddis-extras plugin).
 Offer it once, as its own short message. If the user declines, stay in text.
 
 **Spike to feel things out.** Agentic work is waterfall, but very fast. A quick throwaway build is

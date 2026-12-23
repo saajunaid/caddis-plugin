@@ -2,6 +2,7 @@
 description: Rebuild the Orca bots (core, the merge-queue coordinator) on this machine from the templates in caddis
 argument-hint: [--dry-run] [--bots NAME,NAME] [--worktrees-root DIR]
 stage: setup
+disable-model-invocation: true
 ---
 
 # /orca-setup — rebuild the Orca bots

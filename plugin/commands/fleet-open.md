@@ -2,6 +2,7 @@
 description: Restore one role from the fleet restart sheet in a new session — name check, relay, tasks, peer greeting, watchers
 argument-hint: <role> (the Role column of the restart sheet, e.g. containment-build)
 stage: continuity
+disable-model-invocation: true
 ---
 
 # /caddis:fleet-open — restore a role from the restart sheet

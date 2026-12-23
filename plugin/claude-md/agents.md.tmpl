@@ -96,8 +96,9 @@ these files are the truth.
 accordingly — never scatter these to the repo root or `.github/` (the latter is often a published/
 synced tree in harness-authoring repos).
 
-> **A repo created before the rename uses `.claudster/` instead.** Run `/caddis:migrate-dir` to
-> convert it — everything under `.caddis/` above is invisible to caddis until you do.
+> **A repo created before the rename uses `.claudster/` instead.** Run
+> `python "<home>/.caddis/bin/caddis_run.py" caddis_migrate_dir.py` (dry run; add `--apply`)
+> to convert it — everything under `.caddis/` above is invisible to caddis until you do.
 
 ### Future work goes in ONE place
 **`.caddis/parking-lot/` is the whole backlog. One item, one file.** If it is not there, it is not
@@ -142,7 +143,7 @@ route or a dangling doc-map link.
 ## Conventions & resources (plain files — read whatever the agent)
 - Per-area detail: `src/AGENTS.md`, `frontend/AGENTS.md`, `tests/AGENTS.md` (as present). Each folder's
   `CLAUDE.md` is a shim that imports its `AGENTS.md`.
-- Reusable how-to: the caddis plugin's skills, invoked by name (e.g. `fastapi-dev`) — auto-triggered
+- Reusable how-to: the caddis plugin's skills, invoked by name (e.g. `safe-cleanup`; `fastapi-dev` is in the optional caddis-extras plugin) — auto-triggered
   when a task matches; not a project file. Codex/agy read the skill markdown directly.
 - Subagent briefs reusable as checklists: `.claude/agents/{tester,code-reviewer,preflight}.md`
   (if vendored under `.claude/`, else provided by the caddis plugin).

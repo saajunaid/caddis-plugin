@@ -13,7 +13,7 @@ Two jobs:
 
 The per-repo artifact dir is always ``.caddis`` — use :func:`artifact_root` / :func:`artifact_read` /
 :func:`artifact_write`. A repo still carrying a pre-rename ``.claudster/`` (there should be none left
-in this fleet) can be converted with ``/caddis:migrate-dir`` (``scripts/caddis_migrate_dir.py``);
+in this fleet) can be converted with ``scripts/caddis_migrate_dir.py``;
 nothing renames a repo's dir behind its back.
 
 Config schema (see ``.caddis/config.toml.example``)::

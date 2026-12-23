@@ -8,12 +8,12 @@ description: Review someone else's OPEN pull request end to end — what changed
 Review pull request **$ARGUMENTS** and walk the operator to an approve-or-not decision.
 
 > **This is the only caddis review surface aimed at a PULL REQUEST.** The others review a local
-> diff: `/caddis:gate-review` (adversarial, same vendor), `/caddis:cross-review` (a different
+> diff: the `code-reviewer` agent (same vendor), `/caddis:cross-review` (a different
 > vendor's model). `/caddis:ship-pr` and `/caddis:ship-merge` create and merge PRs. This one is for
 > the case none of those covers — somebody else has opened a PR and you have to decide about it.
 >
 > Do not reimplement the review itself. Gather the context, then hand the diff to
-> `/caddis:gate-review` (or Claude Code's native `/code-review`, which is better where it exists).
+> the `code-reviewer` agent (or Claude Code's native `/code-review`, which is better where it exists).
 
 ## Absolute rule
 
@@ -58,7 +58,7 @@ that disagree is a finding; two that agree is worth stating once, not twice.
 
 ## 3. Review the diff
 
-Hand it to `/caddis:gate-review` — or the native `/code-review` on Claude Code. Then, on top of its
+Hand it to the `code-reviewer` agent — or the native `/code-review` on Claude Code. Then, on top of its
 verdict, check the things that have actually cost this fleet time, because a generic reviewer will
 not know to look:
 
@@ -96,7 +96,7 @@ default branch is in progress.
 # approve
 gh pr review <n> --repo <owner/repo> --approve
 # wait for CI; merge only on RESULT: pass. HEAD: is the watched head
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.257/scripts/caddis_lanes.py" ci-watch --pr <n> --repo <owner/repo>
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.258/scripts/caddis_lanes.py" ci-watch --pr <n> --repo <owner/repo>
 # no in_progress or queued run may be listed
 gh run list --repo <owner/repo> --branch <default branch> --json status
 gh pr merge  <n> --repo <owner/repo> --squash --delete-branch --match-head-commit <watched head>

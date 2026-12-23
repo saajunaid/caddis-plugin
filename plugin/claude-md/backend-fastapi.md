@@ -12,4 +12,4 @@
 - **Dependencies are injectable and overrideable** — design checks/clients as FastAPI dependencies so
   tests can `app.dependency_overrides` them (keeps the suite free of real external services).
 
-Skills (caddis plugin, by name): `fastapi-dev`, `api-design`.
+Skills (in the optional caddis-extras plugin, by name): `fastapi-dev`, `api-design`.

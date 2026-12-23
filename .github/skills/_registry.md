@@ -56,7 +56,7 @@
 | Data Loader | `data/data-loader/` | Load Excel, JSON or CSV files into any database (SQL Server, PostgreSQL, MySQL, SQLite and others). Use when importing data files into a database. |
 | Data Validation | `data/data-validation/` | Data quality and validation for ETL, API inputs and pipelines: validation rules, schema validation, data contracts, Pydantic, Great Expectations, SQL constraints. |
 | Database Design | `data/database-design/` | Database schema design, migrations and query optimization for PostgreSQL, MySQL and NoSQL. |
-| DB Diagram | `data/db-diagram/` | Diagram SQL artifacts (procs, views, queries, tables) as Mermaid or Excalidraw. Use when the user says "diagram this SQL", "draw the ER diagram", "/mermaid-db", or "/excalidraw-db". |
+| DB Diagram | `data/db-diagram/` | Diagram SQL artifacts (procs, views, queries, tables) as Mermaid or Excalidraw. Use when the user says "diagram this SQL", "draw the ER diagram", or "make an Excalidraw of this SQL". |
 | DB Testing | `data/db-testing/` | Test, debug, and validate database connectivity and queries. Use when diagnosing connection errors, testing configurations, or validating queries before deployment. |
 | Schema Migration | `data/schema-migration/` | Migrate an app's data access layer when tables or columns are renamed, merged or split: update queries, mappings and abstractions without data loss. Read-only against the database. |
 
@@ -85,7 +85,6 @@
 |-------|------|-------------|
 | Architecture Document | `docs/architecture-document/` | Generate enterprise HLD and LLD documents from the living Architecture.md, as DOCX (editable) or PPTX (executive summary). |
 | Code Documentation | `docs/code-documentation/` | Write code documentation: API docs, README files, inline comments and developer guides. |
-| Confluence Hla | `docs/confluence-hla/` | Deprecated: use /hla. Redirects to the /hla skill, which publishes through caddis_confluence.py |
 | Doc Coauthoring | `docs/doc-coauthoring/` | Structured workflow for co-authoring documentation: transfer context, refine by iteration, test it on readers. Use when the user is writing docs, proposals, technical specs or decision docs. |
 | Documentation Analyzer | `docs/documentation-analyzer/` | Analyze a codebase, explain what the code does, and generate documentation such as README files. |
 | Explainer Doc | `docs/explainer-doc/` | Write a self-contained hand-off spec for an external team or vendor. Use when the user says "write a spec for the X team", "explainer doc", "spec for a vendor", or "hand this off to Y". |

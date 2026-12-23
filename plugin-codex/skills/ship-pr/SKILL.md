@@ -10,8 +10,6 @@ after. This command does the mechanics only: push safely, open (or update) the P
 and **stop at green** with a mergeability verdict. It **never merges and never deploys** — on these
 repos merge == deploy, so the merge stays a separate, deliberate act: `/ship-merge`.
 
-For a quick commit and push of a feature branch, use `/ship` (the express lane). It never pushes the default branch.
-
 Optional argument: **$ARGUMENTS** (PR title override; default = derived from the branch's
 conventional-commit summary).
 
@@ -22,14 +20,15 @@ conventional-commit summary).
 - **GitHub lane** — `.github/workflows/` exists (and no `.gitea/`). PR + monitoring via the `gh` CLI
   (`gh pr create`, `gh pr checks` — see the `gh-cli` skill).
 - **Local-only lane** — neither exists, or there is no push remote. There is no PR concept here:
-  **refuse early**, tell the user to use `/ship`, and stop. Do not fabricate a PR flow.
+  **refuse early**: tell the user to commit the named files (and push, if a remote exists), and stop. Do not
+  fabricate a PR flow.
 
 Read `AGENTS.md` + the detected workflow file(s) first for the repo's real gate names, default
 branch, and merge conventions — never assume `main`, never assume job names.
 
 ## Step 0b — Is this checkout safe to move?
 
-<!-- checkout-safety: keep byte-identical in pr-merge, ship-pr, ship-merge and cloud-phases; a test pins it -->
+<!-- checkout-safety: keep byte-identical in ship-pr and ship-merge; a test pins it -->
 Some steps below move the files of this checkout (`git rebase`, `switch`, `checkout <branch>`, `pull`, `merge`,
 `stash`, `reset --hard`). Before the first of them, run:
 ```
@@ -69,8 +68,8 @@ d=$(git rev-parse --abbrev-ref origin/HEAD 2>/dev/null) && d=${d#origin/}   # pr
 git branch --show-current                                                  # compare with "$d"
 ```
 If HEAD **is** the default branch, stop: there is nothing to open a PR from. Offer to move the
-uncommitted work to a feature branch (`git switch -c <branch>`), or run `/ship`, which does that and
-hands back here.
+uncommitted work to a feature branch (`git switch -c <branch>`), commit the named files there (see Rules), and
+continue at Step 2. Never push the default branch: a direct push skips the PR and the CI pass on the watched head.
 
 ## Step 2 — Preflight (local gates mirroring CI)
 
@@ -85,7 +84,7 @@ Finished plans close in the PR that finishes them (`/caddis:implement` step 4b).
 PR did, on the files it touches only:
 
 ```bash
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.257/scripts/caddis_tidy.py" --repo-root . --check --commit-range origin/<default>..HEAD
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.258/scripts/caddis_tidy.py" --repo-root . --check --commit-range origin/<default>..HEAD
 ```
 
 (`<default>` is the default branch from Step 0. Falls back to `scripts/caddis_tidy.py` from a
@@ -122,20 +121,18 @@ source checkout; skip this step if the script is missing or the repo has no `.ca
 
 ## Step 3b — Cross-review trigger (before anything is pushed)
 
-<!-- shared:cross-review-trigger — keep byte-identical across commands; a test pins it -->
 Run `python "<home>/.caddis/bin/caddis_run.py" caddis_gate.py review-tier --range <base>...HEAD` and review by its tier (rule 3).
 `<base>` is `origin/<default branch>` (on the default branch itself, the commit before this change). Tier 0 or 1-small: no model review. Tier 1: one `/caddis:cross-review`. Tier 2: one `/caddis:cross-review` by one other vendor (two only when the owner asks). No `TIER:` line means tier 2.
-<!-- /shared:cross-review-trigger -->
 When `review-tier` prints `AREA: security-analyst`, also dispatch `security-analyst` on the diff. `ui-design-reviewer` never runs per PR.
-When `review-tier` prints a `DB:` line with reviewers, run `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.257/scripts/caddis_gate.py" db-review --range <base>...HEAD`. On exit 1:
-1. Run `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.257/scripts/caddis_gate.py" db-review --stage diff --print-brief` and paste its output (the SQL Server load checklist) into each reviewer's prompt.
-2. Run `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.257/scripts/caddis_gate.py" db-review --range <base>...HEAD --print-files`. It prints `FILES: <path>@<blob>,...`.
+When `review-tier` prints a `DB:` line with reviewers, run `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.258/scripts/caddis_gate.py" db-review --range <base>...HEAD`. On exit 1:
+1. Run `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.258/scripts/caddis_gate.py" db-review --stage diff --print-brief` and paste its output (the SQL Server load checklist) into each reviewer's prompt.
+2. Run `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.258/scripts/caddis_gate.py" db-review --range <base>...HEAD --print-files`. It prints `FILES: <path>@<blob>,...`.
 3. Dispatch each reviewer on `git diff <base>...HEAD`. Tell it to read the tests of each file too.
 4. If a reviewer returns `blocking` above 0, fix the code, run its tests and commit the fix. Run `--print-files` again and review the fix diff. Do this at most 3 rounds, then stop and ask the owner.
 5. Write `DB-DIFF <reviewer> <approved|changes-suggested> blocking=<n> files=<FILES>` and the reviewer's full return block into the evidence file. The gate reads `.caddis/reviews/db-<branch>.md`, where the branch name has every `/` replaced with `-` (branch `feat/x` gives `db-feat-x.md`). It also reads every `.caddis/reviews/*.md` file that the PR changes. A plan's evidence file `<plan-stem>-db.md` is read only with `--plan <plan> --phase <N>` or `--evidence <path>`. Give the file the frontmatter `type: review`.
 6. Commit the evidence file and run the gate again. It must exit 0.
 
-`measured-check` has no `--phase` option and checks every `done` row of the plan. For each plan file the PR changes, run `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.257/scripts/caddis_gate.py" measured-check --plan <plan>`. Either gate at exit 1 stops the PR.
+`measured-check` has no `--phase` option and checks every `done` row of the plan. For each plan file the PR changes, run `python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.258/scripts/caddis_gate.py" measured-check --plan <plan>`. Either gate at exit 1 stops the PR.
 
 > **Why this is mechanical and not "consider a review here".** a fleet app shipped four
 > production releases in one day — sixteen fixes across SQL, caches, refresh jobs and React — and
@@ -214,7 +211,7 @@ scope-guard check when present:
 - Gitea lane: poll the run for the PR's head SHA via the API (`deploy-local` skill procedure).
 - GitHub lane: wait for PR checks outside the Claude session via `ci-watch`:
   ```bash
-  python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.257/scripts/caddis_lanes.py" ci-watch --pr <pr>
+  python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.258/scripts/caddis_lanes.py" ci-watch --pr <pr>
   ```
   `RESULT: pass` means every check of the PR's head commit is complete and green; `HEAD:` names that commit.
   Exit codes: **0** pass → continue; **1** fail → read `FAILING:` and the gh output, classify, apply the minimum source fix, then re-push (through Step 4's safety if history must change); **3** could not tell (also: a check still unfinished, or the head's checks unreadable) → watch the queued or unfinished run once with `ci-watch --run <id>` (never a new `--pr` watch); if it stays 3, stop and report, do not merge. One `ci-watch` per PR head; write no "still waiting" turns.
@@ -236,10 +233,10 @@ human-confirmed door.
 
 ## Rules
 - **Never merges, never deploys** — no merge action exists in this command, by design.
-- Never `git add -A`, `git add .` or `git add <dir>`, even after reading `git status`: stage named files only (the guard denies all three, and `git add -u` and `git commit -a`). Commit with `git commit -m "..." -- <files>`, after `git diff --cached --name-only` shows only those files.
+- Never `git add -A`, `git add .` or `git add <dir>`, even after reading `git status`: stage named files only (the guard denies all three, and `git add -u` and `git commit -a`). Commit with `git commit -m "..." -- <files>`, after `git diff --cached --name-only` shows only those files. If it lists a path you did not change, stop and report it: a peer staged it.
 - Never force-push without a `backup/*-preship` recovery ref; force pushes are `--force-with-lease` only.
 - Never edit a workflow file (`.gitea/workflows/`, `.github/workflows/`) to make a gate pass — fix the source.
-- Local-only lane: refuse + point at `/ship`. On the default branch: stop + point at `/ship`.
+- Local-only lane: refuse. On the default branch: stop, and move the work to a feature branch (Step 1).
 
 ## Skill reference
 Gitea API monitoring + failure triage: the `deploy-local` skill (ships in the optional `caddis-extras` plugin — enable it with `claude plugin enable caddis-extras`). GitHub `gh pr` / `gh run`

@@ -153,16 +153,11 @@ backends reject (400). Keep the seam **optional, default-off**, same posture as 
   `if ListAgents is available` so it degraded to the portable file-based flow on agy/Codex, which have no cross-session messaging at
   all. Check the harness's own primitives before adding a caddis-side mechanism that duplicates one.
 - **Before deleting an apparent duplicate command/skill, check what non-Claude export targets depend
-  on it.** `/caddis:gate-review` and the `code-review`/`security-review` skills looked like pure
-  duplicates of Claude Code's native `/code-review` and were nearly deleted. Both assumptions behind
-  that were wrong: the skills ship in the CORE plugin (not `caddis-extras`), and `/gate-review` is also
-  exported to the `antigravity-plugin` target. agy ships exactly 5 built-in skills
-  (`agy-customizations`, `antigravity_guide`, `generative_ui`, `migrate-workflows`,
-  `permissioned-github`) and none of them reviews code — deleting the caddis-native reviewer would have
-  removed review capability from every agy (and Codex/Copilot) install. `gate-review.md` now carries an
-  explicit note: prefer the native command on Claude Code, but the surface stays because other targets
-  have no equivalent. Defer to a native capability where one exists; never delete what a
-  non-Claude-Code consumer still depends on.
+  on it.** The old `gate-review` command looked like a duplicate of Claude Code's native `/code-review`.
+  It was kept at that time, because agy and Codex had no native reviewer and it was their only one. It was
+  archived on 23 Dec 2026 (no use in 60 days); those hosts still have the `code-reviewer` agent, and the
+  `code-review` skill is in the optional caddis-extras plugin. Never delete what a non-Claude-Code consumer
+  still depends on without such a replacement.
 - **One exit-code scale, and one verdict vocabulary per QUESTION** (settled 2026-09-09).
 
   | Code | Means | `caddis_gate` | `oss_review` |
@@ -184,7 +179,7 @@ backends reject (400). Keep the seam **optional, default-off**, same posture as 
 
   | Question | Vocabulary | Used by |
   |---|---|---|
-  | Is this change safe? | `CLEAN` / `BLOCKING` | `gate-review`, `code-reviewer` |
+  | Is this change safe? | `CLEAN` / `BLOCKING` | `code-reviewer`, the `code-review` skill |
   | Does the plan match reality? | `PASS` / `FAIL` | `preflight` |
   | Did the claim hold? | `VERIFIED` / `REGRESSED` / `INCOMPLETE` | `anchor` |
   | Is the successor ready to start? | `ACCEPT` / `ACCEPT-WITH-CORRECTION` / `REJECT` | `spawn-session` |

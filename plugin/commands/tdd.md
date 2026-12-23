@@ -31,7 +31,7 @@ layer, dispatch the **tester** subagent.
 
 ## Rules
 - **Iron Law:** no production code without a failing test first. Code written before its test is deleted,
-  not adapted or kept as reference. The `tdd-workflow` skill has the rationalizations and red flags.
+  not adapted or kept as reference. The `tdd-workflow` skill (in the optional caddis-extras plugin) has the rationalizations and red flags.
 - Test behavior, not internals. Assert what a caller observes.
 - Each test independent; shared setup in fixtures.
 - Show real command output at RED and GREEN — don't claim a state you didn't run.

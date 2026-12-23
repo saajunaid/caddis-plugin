@@ -2,6 +2,7 @@
 description: Show what loads before the first prompt in every repo (rules, memory index, skills, MCP names) and list what to shorten
 argument-hint: [--root PATH]
 stage: setup
+disable-model-invocation: true
 ---
 
 # /preload-review — what loads before the first prompt

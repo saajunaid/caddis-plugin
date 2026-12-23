@@ -312,7 +312,8 @@ budget covers every `*.md` file there); put a longer note elsewhere, for example
 > 6. **Refresh the index:** `caddis_workstreams.py render-index --session-id <id> --branch <branch>`.
 >
 > (Source checkout: `scripts/caddis_workstreams.py`.) A repo still on the pre-rename `.claudster/`
-> won't see this relay until it's converted — `/caddis:migrate-dir` does that.
+> won't see this relay until it's converted — `python "<home>/.caddis/bin/caddis_run.py" caddis_migrate_dir.py` does that
+> (dry run; add `--apply` to convert).
 
 ```markdown
 ---

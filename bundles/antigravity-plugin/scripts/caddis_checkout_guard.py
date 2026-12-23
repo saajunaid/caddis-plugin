@@ -6,7 +6,7 @@ shared checkout handoff writes no tracked file there; it uses `caddis_docs_pr.py
 
 `checkout_is_shared` and `foreign_changes` (robustness #11) are the two halves of that test. `caddis_lanes.py accept`
 calls them before it fast-forwards the session checkout, and the commands that switch, rebase or pull run
-`shared` first (pr-merge, ship-pr, ship-merge, cloud-phases). A linked worktree is never shared: AGENTS.md is
+`shared` first (ship-pr, ship-merge). A linked worktree is never shared: AGENTS.md is
 tracked, so a worktree carries the line too, but the worktree is the safe place the rule sends the work to.
 """
 

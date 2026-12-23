@@ -2563,7 +2563,7 @@ def relocate_legacy(target: Path, dry: bool) -> list[str]:
     public caddis-plugin mirror and must stay put (migration decision 5).
 
     The destination is always `.caddis/` — this relocation is about the OLD `.claude/`+root
-    layout, not about renaming a repo's artifact dir (that is `/caddis:migrate-dir`, opt-in).
+    layout, not about renaming a repo's artifact dir (that is `caddis_migrate_dir.py`, opt-in).
     """
     art = artifact_root(target).name
     moves = [

@@ -22,7 +22,7 @@ strategy word (`squash` | `merge` | `rebase`) overrides the detected merge strat
   monitoring via the `deploy-local` skill.
 - **GitHub lane** — `.github/workflows/` (no `.gitea/`): `gh pr view/merge`, `gh run watch`
   (the `gh-cli` skill).
-- **Local-only lane** — no forge, no PR concept: **refuse** and point at `/ship`. Stop.
+- **Local-only lane** — no forge, no PR concept: **refuse** and stop. There is nothing to merge.
 
 Resolve the target PR from `$ARGUMENTS`, else the current branch's open PR. No open PR → report
 that and point at `/ship-pr`. Read `AGENTS.md` + the workflow file(s) for the repo's real deploy
@@ -30,7 +30,7 @@ job names and default branch — never assume.
 
 ## Step 0b — Is this checkout safe to move?
 
-<!-- checkout-safety: keep byte-identical in pr-merge, ship-pr, ship-merge and cloud-phases; a test pins it -->
+<!-- checkout-safety: keep byte-identical in ship-pr and ship-merge; a test pins it -->
 Some steps below move the files of this checkout (`git rebase`, `switch`, `checkout <branch>`, `pull`, `merge`,
 `stash`, `reset --hard`). Before the first of them, run:
 ```
@@ -89,7 +89,23 @@ Small work that does not meet a trigger skips its block.
 
 **Trigger: Always, when the repo deploys on push.** No merge while a push run on the default branch is in progress. Check `gh run list --branch <default> --event push --status in_progress`; if a run is listed, wait for it. `python "<home>/.caddis/bin/caddis_run.py" caddis_merge_chain.py` does this check.
 
+**Trigger: A peer session is known.** A relay or a SessionStart warning names another session on this repo. Before the merge, send each named peer session a message (SendMessage or the peer channel). It is a notice, never a request for permission.
+
+**Trigger: Always, when the repo deploys on push.** After the merge, run `python "<home>/.caddis/bin/caddis_run.py" caddis_prod_check.py <sha>` with the repo's profile, `.caddis/prod-check.toml`. The script resolves a short SHA to the full SHA first, or refuses with exit 4. A repo with no profile gets items 1 and 2 only, and the script says so.
+
+**Trigger: Two or more reviewed green PRs wait to merge.** Each separate merge costs update-branch, CI and deploy, and puts every other open PR behind the default branch (measured on one fleet repo, 10 Oct 2026: about 15 to 20 minutes per PR, about 2 hours for six). Combine them into one release PR:
+1. Merge their branches into one release branch made from `origin/<default>`. Resolve overlaps once.
+2. Run the full gates once, in an environment that matches CI's install.
+3. Open ONE release PR that links each component PR (their review and test evidence stays on them).
+4. After it merges, close each component PR with a link to the release PR.
+
+Keep separate: work that needs its own owner approval, a schema or DDL change that may need its own revert, and docs-only PRs. Still one merge at a time.
+
 ## Step 3 — Merge
+
+`<head-sha>` is also the commit that CI passed: GitHub lane, the `HEAD:` line of a `ci-watch --pr <pr>` run that printed
+`RESULT: pass`. With no such run for this head, run `python "<home>/.caddis/bin/caddis_run.py" caddis_lanes.py ci-watch --pr <pr>`
+first. A cancelled, failed or unfinished check is never a pass. If the head moved, run `ci-watch` again.
 
 Re-read PR head and merge state before merging (GitHub lane):
 ```bash
@@ -129,7 +145,7 @@ The merge lands on the default branch and triggers the pipeline. Watch it via th
 - Prod/target checkout **SHA matches the merge commit**.
 - Services (NSSM or equivalent) **Running**; **health** endpoint green.
 - Version endpoint shows the expected SHA/CalVer, when exposed.
-(Same checklist as `/ship` Step 5 — reuse it.) If validation is red, report immediately; do not
+If validation is red, report immediately; do not
 attempt a silent re-deploy — and **skip cleanup** (Step 6).
 
 ## Step 5b — Tracker page sync
@@ -158,6 +174,7 @@ It syncs only the opted-in roadmaps and plans whose files changed since their la
   ```bash
   python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py reconcile --roadmap <slug> --apply --stories
   ```
+  To inspect it in the hub: `caddis hub open`, repo, Roadmap tab.
 
 If deploy validation failed: **skip cleanup** entirely and say so — never delete a branch whose
 work may need re-work.
@@ -194,7 +211,8 @@ This step never fails the merge: if it prints `FAILED`, say so in one line and s
 - Never merge without: green required checks **and** the explicit human deploy-confirm.
 - Never delete a branch before its deploy is validated green.
 - Never `git add -A`, `git add .` or `git add <dir>`, even after reading `git status`: stage named files only (the guard denies all three, and `git add -u` and `git commit -a`). Commit with `git commit -m "..." -- <files>`, after `git diff --cached --name-only` shows only those files. Never edit a workflow file to make a gate pass.
-- Local-only lane: no PR, no merge — refuse and point at `/ship`.
+- Local-only lane: no PR, no merge — refuse.
+- Gitea lane: tag-triggered runs after `release_metadata` are expected; verify `deploy_prod` is **skipped** in them.
 
 ## Skill reference
 Gitea deploy monitoring, prod validation, failure triage: the `deploy-local` skill (ships in the optional `caddis-extras` plugin — enable it with `claude plugin enable caddis-extras`).

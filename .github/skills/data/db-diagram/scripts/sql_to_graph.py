@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic SQL -> typed-graph + multi-format renderer (the db-diagram skill).
 
-This is the DETERMINISTIC half of /mermaid-db and /excalidraw-db. It parses SQL with sqlglot
+This is the DETERMINISTIC half of the db-diagram skill. It parses SQL with sqlglot
 (a proper AST, dialect-aware) into a stable node/edge model, then renders it four ways — all from
 ONE deterministic layout so the geometry is reproducible, never luck:
 
