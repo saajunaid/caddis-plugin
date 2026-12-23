@@ -20,7 +20,7 @@ The request is **$ARGUMENTS**.
 
 | `$ARGUMENTS` | Do this |
 |---|---|
-| starts with `--harness` | Go to **Harness mode** — the item is about caddis, not this repo |
+| has `--harness` (first or last) | Go to **Harness mode** — the item is about caddis, not this repo |
 | empty or `list` | Go to **List mode** |
 | `done <slug>` or `drop <slug>` | Go to **Close mode** |
 | anything else | Go to **File mode** — the text is what to park |
