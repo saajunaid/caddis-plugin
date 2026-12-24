@@ -43,6 +43,7 @@
     "trigger_dep_any": ["vitest"],
     "require_dep_any": ["jsdom", "happy-dom"],
     "ensure_dev_deps": ["jsdom", "@testing-library/jest-dom"],
+    "dev_dep_versions": {"jsdom": "^26.0.0", "@testing-library/jest-dom": "^6.6.0"},
     "setup_file": "src/test/setup.ts"
   }
 }

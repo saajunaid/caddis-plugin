@@ -375,7 +375,7 @@ def ensure_frontend_test_harness(target: Path, stack: dict, dry: bool) -> list[s
         data = json.loads(pj.read_text(encoding="utf-8"))
         dev = data.setdefault("devDependencies", {})
         for dep in cfg.get("ensure_dev_deps", []):
-            dev.setdefault(dep, "latest")
+            dev.setdefault(dep, cfg["dev_dep_versions"][dep])
         pj.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     notes.append(f"frontend test harness: added {cfg.get('ensure_dev_deps')} to devDependencies (run npm install)")
     setup_rel = cfg.get("setup_file", "src/test/setup.ts")
