@@ -452,13 +452,14 @@ def autocompact_backstop_line(settings: dict, environ: Mapping[str, str]) -> str
 
 
 IDLE_COMPACT_KEY = "CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS"
-IDLE_COMPACT_MIN = 200000
+IDLE_COMPACT_MIN = 100000
 
 
 def idle_compact_line(settings: dict, environ: Mapping[str, str]) -> str | None:
-    """A warning when the idle-compaction floor is set below 200000 or is not a whole number.
+    """A warning when the idle-compaction floor is set below 100000 or is not a whole number.
 
-    Unset is fine: Claude Code's default is 200000 (docs, 2026-12-08), which is the context warn line.
+    Unset is fine: Claude Code's default is 200000, and it raises lower values to 100000 (docs, 2026-12-24).
+    precompact.py saves the session state before every compaction, so 100000 is safe.
     The process environment wins over the settings.json env block.
     """
     env = settings.get("env") if isinstance(settings, dict) else None
@@ -467,7 +468,7 @@ def idle_compact_line(settings: dict, environ: Mapping[str, str]) -> str | None:
         return None
     fix = (
         f"[caddis] Set {IDLE_COMPACT_KEY}={IDLE_COMPACT_MIN} in ~/.claude/settings.json env, "
-        "so idle compaction comes only after the 200k context warn."
+        "the lowest value Claude Code uses."
     )
     try:
         value = int(str(raw).strip())

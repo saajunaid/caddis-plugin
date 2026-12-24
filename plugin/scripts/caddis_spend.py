@@ -404,11 +404,12 @@ def reserve(home: Path, caller: str, now: datetime, model: str | None = None, ex
 
 
 def settle(home: Path, rid: str, tokens: tuple[int, int] | None, now: datetime,
-           duration_s: float | None = None, timeout: tuple[str, int] | None = None) -> float:
+           duration_s: float | None = None, timeout: tuple[str, int] | None = None, cached: int = 0) -> float:
     """Write the `settled` line of a call. With token counts and valid prices: the EUR from the counts. With counts
     but no prices: the counts and EUR 0, estimated. With no counts: the pending line's reserve (0 for new lines),
     estimated. The duration is recorded when given. The prices are the ones of the pending line's model. The pending
-    line's telemetry fields are copied; `timeout` (kind, bytes) adds `timeout_kind` and `output_bytes`."""
+    line's telemetry fields are copied; `timeout` (kind, bytes) adds `timeout_kind` and `output_bytes`. `cached` (cached
+    input tokens, not part of `tokens`) is recorded as `tokens_cached` and priced when the model has a cached price."""
     pending = next((r for r in _read(home) if r.get("kind") == "pending" and r.get("id") == rid), {})
     model = pending.get("model") if isinstance(pending.get("model"), str) else None
     prices = load_prices(home, model)
@@ -421,10 +422,11 @@ def settle(home: Path, rid: str, tokens: tuple[int, int] | None, now: datetime,
         record.update({"tokens_in": 0, "tokens_out": 0, "eur": round(eur, 4), "estimated": True})
     else:
         t_in, t_out = tokens
-        eur = 0.0 if prices is None else t_in / 1e6 * prices[0] + t_out / 1e6 * prices[1]
+        eur, _unpriced, _cached_unpriced = _event_eur(prices, load_cached_price(home, model), t_in, cached, t_out)
         # Zero tokens cost exactly 0 (nothing ran); other counts with no prices are an estimate.
         estimated = prices is None and (t_in, t_out) != (0, 0)
-        record.update({"tokens_in": t_in, "tokens_out": t_out, "eur": round(eur, 4), "estimated": estimated})
+        record.update({"tokens_in": t_in, "tokens_cached": cached, "tokens_out": t_out, "eur": round(eur, 4),
+                       "estimated": estimated})
     if duration_s is not None:
         record["duration_s"] = round(duration_s, 1)
     if timeout is not None:
@@ -479,6 +481,12 @@ def tokens_from_output(stdout: str) -> tuple[int, int] | None:
         return None
     t_in, t_out = _count(usage.get("input_tokens")), _count(usage.get("output_tokens"))
     return (t_in, t_out) if t_in is not None and t_out is not None else None
+
+
+def cached_from_output(stdout: str) -> int:
+    """usage.cache_read_tokens from agy's JSON document (agy does not count them in input_tokens), else 0."""
+    usage = (_agy_document(stdout) or {}).get("usage")
+    return (_count(usage.get("cache_read_tokens")) or 0) if isinstance(usage, dict) else 0
 
 
 def result_text(stdout: str) -> str:
@@ -581,6 +589,7 @@ def run(argv: list[str], caller: str, home: Path, timeout_s: float | None = None
     advise(home, now())  # already at the level before the launch: say so, then start anyway
     out = ""
     counts: tuple[int, int] | None = None
+    cached = 0
     timed_out: tuple[str, int] | None = None
     started = time.monotonic()
     try:
@@ -597,7 +606,7 @@ def run(argv: list[str], caller: str, home: Path, timeout_s: float | None = None
             return RUN_TIMEOUT
         # Tokens only from JSON mode: in text mode the model's own lines could pose as a usage document.
         if json_mode(argv):
-            counts = tokens_from_output(out)
+            counts, cached = tokens_from_output(out), cached_from_output(out)
         sys.stdout.write(out)
         sys.stderr.write(err)
         return returncode
@@ -607,7 +616,7 @@ def run(argv: list[str], caller: str, home: Path, timeout_s: float | None = None
         return 127
     finally:
         try:
-            settle(home, rid, counts, now(), duration_s=time.monotonic() - started, timeout=timed_out)
+            settle(home, rid, counts, now(), duration_s=time.monotonic() - started, timeout=timed_out, cached=cached)
         except Exception as exc:  # the pending line stays unsettled; never lose agy's own result
             print(f"caddis_spend: could not settle {rid}: {exc}", file=sys.stderr)
         advise(home, now())
@@ -617,7 +626,7 @@ def advise(home: Path, now: datetime) -> None:
     """Print the ADVISORY line to stderr when the committed EUR of the last 24 h is at or above the advise level.
     Advice only: it never changes an exit code, and a log it cannot read prints nothing."""
     try:
-        committed, level = committed_last_24h(home, now), advise_eur()
+        committed, level = total_last_24h(home, now)[0], advise_eur()
     except Exception:
         return
     if committed >= level:
@@ -625,7 +634,8 @@ def advise(home: Path, now: datetime) -> None:
 
 
 def agy_cli_24h(home: Path, now: datetime, env: Mapping[str, str] | None = None) -> dict | None:
-    """Interactive agy CLI sessions of the last 24 h, from the conversation databases (read-only, priced per model).
+    """All agy CLI sessions of the last 24 h, from the conversation databases (read-only, priced per model). Wrapper
+    runs are in there too, timed-out ones included.
     None when there is nothing to show or it cannot be read. Only databases written in the last 48 h are opened."""
     try:
         buckets = _collect_orca_buckets(home, now, env, sources=frozenset({"agy-cli"}),
@@ -641,21 +651,30 @@ def agy_cli_24h(home: Path, now: datetime, env: Mapping[str, str] | None = None)
             "unpriced": bucket.eur.unpriced_24h, "cached_unpriced": bucket.eur.cached_unpriced_24h}
 
 
+def total_last_24h(home: Path, now: datetime) -> tuple[float, float, dict | None]:
+    """(total EUR, logged wrapper EUR, agy_cli_24h()). Each wrapper run is a CLI session too, so the two are never
+    added: the total is the higher one (the log wins when conversations were deleted or cannot be read)."""
+    committed, cli = committed_last_24h(home, now), agy_cli_24h(home, now)
+    return max(committed, cli["eur"] if cli and cli["valid"] else 0.0), committed, cli
+
+
 def status_line(home: Path, now: datetime, with_cli: bool = True) -> str:
-    """The status text. With `with_cli` a second line shows the agy CLI sessions of the last 24 h (EUR and tokens),
-    and the advisory counts wrapper EUR plus that CLI EUR."""
-    committed, level = committed_last_24h(home, now), advise_eur()
-    cli = agy_cli_24h(home, now) if with_cli else None
-    total = committed + (cli["eur"] if cli and cli["valid"] else 0.0)
-    line = f"agy: EUR {committed:.2f} in the last 24 h on this machine (no cap)"
+    """The status text: the total of the last 24 h. With `with_cli` the total covers all agy CLI sessions, and a
+    second line shows the part that caddis logged."""
+    level = advise_eur()
+    if with_cli:
+        total, committed, cli = total_last_24h(home, now)
+    else:
+        total, cli = committed_last_24h(home, now), None
+    line = f"agy: EUR {total:.2f} in the last 24 h on this machine (no cap)"
     line += f" - ADVISORY (>= EUR {level:g})" if total >= level else ""
     if cli is None:
         return line
     if not cli["valid"]:
         return line + "\nagy CLI sessions: unknown (a conversation database could not be read; run status --orca)"
     notes = _eur_notes(cli["unpriced"], cli["cached_unpriced"])
-    return (line + f"\nagy CLI sessions: EUR {cli['eur']:.2f}, {cli['tokens']:,} tokens in the last 24 h "
-            f"(not in the line above)" + (f" [{notes}]" if notes else ""))
+    return (line + f"\nof this, logged caddis runs: EUR {committed:.2f}; all agy CLI sessions: {cli['tokens']:,} tokens"
+            + (f" [{notes}]" if notes else ""))
 
 
 def spend_json(home: Path, now: datetime | None = None) -> dict:
@@ -664,7 +683,7 @@ def spend_json(home: Path, now: datetime | None = None) -> dict:
     the hub schema, scripts/schemas/hub-spend.schema.json). `advise_eur` is the advise level and `advisory` is True at
     or above it."""
     now = now or datetime.now(timezone.utc)
-    committed, level = committed_last_24h(home, now), advise_eur()
+    committed, level = total_last_24h(home, now)[0], advise_eur()
     return {"schema": 1, "configured": False, "cap_eur": None,
             "committed_eur": round(committed, 6), "reserve_eur": None,
             "window_h": 24, "advise_eur": level, "advisory": committed >= level}

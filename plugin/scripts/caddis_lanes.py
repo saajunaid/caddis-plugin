@@ -773,13 +773,14 @@ def run_lane(
             counts = (0, 0)  # the governor found no agy binary: nothing ran, nothing was spent
         else:
             counts = caddis_spend.tokens_from_output(output) if caddis_spend.json_mode(argv) else None
+        cached = caddis_spend.cached_from_output(output) if counts else 0
         try:
             caddis_spend.settle(spend_home, spend_id, counts, datetime.now(timezone.utc),
-                                duration_s=clock() - monotonic_started)
+                                duration_s=clock() - monotonic_started, cached=cached)
         except Exception as exc:  # the pending line stays unsettled; never lose the lane's result
             output += f"\ncaddis_spend: could not settle {spend_id}: {exc!r}\n"
         try:  # advice only: at or above the advise level the lane's output says so; nothing is refused
-            committed = caddis_spend.committed_last_24h(spend_home, datetime.now(timezone.utc))
+            committed = caddis_spend.total_last_24h(spend_home, datetime.now(timezone.utc))[0]
             level = caddis_spend.advise_eur()
             if committed >= level:
                 output += "\n" + caddis_spend.advisory_line(committed, level) + "\n"

@@ -2963,7 +2963,8 @@ def _spend_settle(home: Path, rid: str, cmd: Sequence[str], outcome: "_Outcome |
             usage_counts = caddis_spend.tokens_from_output(outcome.stdout)
         else:
             usage_counts = None
-        caddis_spend.settle(home, rid, usage_counts, moment, duration_s=duration_s)
+        cached = caddis_spend.cached_from_output(outcome.stdout) if usage_counts and outcome else 0
+        caddis_spend.settle(home, rid, usage_counts, moment, duration_s=duration_s, cached=cached)
     except Exception as exc:  # the pending line stays unsettled; never lose the session's result
         print(f"caddis_roadmap_run: could not settle spend {rid}: {exc}", file=sys.stderr)
 
