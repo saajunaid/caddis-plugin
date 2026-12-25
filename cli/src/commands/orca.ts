@@ -92,13 +92,7 @@ export async function probeOrcaSetup(options: OrcaSyncOptions): Promise<OrcaProb
   if (!orcaBin) return { status: 'absent' };
 
   const script = findOrcaSetupScript();
-  if (!script) {
-    return {
-      status: 'failed',
-      exitCode: 1,
-      message: 'caddis_orca_setup.py is missing from this package — reinstall @caddis/cli',
-    };
-  }
+  if (!script) return { status: 'absent' }; // a package without the Orca bots must still update
 
   const python = (await findBin('python')) ?? (await findBin('python3'));
   if (!python) {

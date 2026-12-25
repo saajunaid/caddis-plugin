@@ -71,12 +71,12 @@ _SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 if _SCRIPTS not in sys.path:
     sys.path.insert(0, _SCRIPTS)
 
+import caddis_run  # noqa: E402
 from caddis_roadmap import BoundedTimeout, run_bounded  # noqa: E402
 
 SCRIPT_PATH = Path(__file__).resolve()
 GIT: list[str] = ["git"]            # tests point this at a fake git
 CLAUDE: list[str] | None = None     # None -> CLAUDE_CLI_COMMAND or `claude` on PATH; [] -> disabled (tests)
-ORCA: str | None = None             # passed to caddis_orca_setup.wave_freeze_status(ORCA)
 CLAUDE_MARKETPLACE = "caddis"
 CLAUDE_PLUGIN = "caddis@caddis"
 AGY_PLUGIN = "caddis@agy"
@@ -476,37 +476,16 @@ def _claude_command() -> list[str] | None:
     return [found] if found else None
 
 
-def _wave_freeze_reason() -> str | None:
-    """Return a reason string when a wave bot is busy or the wave check cannot run; None when safe."""
-    try:  # lazy import: a missing or broken caddis_orca_setup.py must never stop the repo sweep
-        import caddis_orca_setup  # noqa: PLC0415
-    except Exception as exc:  # noqa: BLE001 - fail closed for the plugin update only
-        return f"wave check unavailable ({type(exc).__name__}); plugin not updated"
-    try:  # fail closed: an Orca CLI or JSON error must not crash the sweep (review of 2.6)
-        return caddis_orca_setup.wave_freeze_status(ORCA)
-    except Exception as exc:  # noqa: BLE001
-        return f"wave check failed ({type(exc).__name__}); plugin not updated"
+def update_claude_plugin(dry_run: bool = False, timeout: float = DEFAULT_TIMEOUT_S) -> PluginResult:
+    """Refresh the `caddis` marketplace and update `caddis@caddis`.
 
-
-def update_claude_plugin(
-    dry_run: bool = False,
-    timeout: float = DEFAULT_TIMEOUT_S,
-    *,
-    wave_freeze: str | None | object = _UNSET,
-) -> PluginResult:
-    """Refresh the `caddis` marketplace and update `caddis@caddis` unless a wave bot has a live item (Phase 0.4).
-
-    Never raises: a skip or non-zero exit is logged and the next sweep retries.
+    Never raises: a non-zero exit is logged and the next sweep retries.
     """
     result = PluginResult(dry_run=dry_run)
     try:
         cmd = _claude_command()
         if cmd is None:
             result.status, result.reason = "ABSENT", "claude CLI not found"
-            return result
-        freeze = _wave_freeze_reason() if wave_freeze is _UNSET else wave_freeze
-        if freeze is not None:
-            result.status, result.reason = "SKIP", str(freeze)
             return result
         if dry_run:
             result.status, result.reason = "OK", "dry run: not updated"
@@ -803,11 +782,10 @@ def update_agy_plugin(
     after_version: str | None | object = _UNSET,
     dry_run: bool = False,
     home: Path | None = None,
-    wave_freeze: str | None | object = _UNSET,
 ) -> PluginResult:
     """Refresh `~/.gemini/config/plugins/caddis` from the marketplace bundle when agy's version differs from the Claude plugin's.
 
-    Skips during a live wave and in `--dry-run`. File operations only; never raises.
+    Skips in `--dry-run`. File operations only; never raises.
     """
     result = PluginResult(plugin=AGY_PLUGIN, dry_run=dry_run)
     try:
@@ -815,10 +793,6 @@ def update_agy_plugin(
         stage_dir = agy_stage_dir(home)
         if not os.path.lexists(plugin_dir) and not _list_old_agy_backups(stage_dir):
             result.status, result.reason = "ABSENT", "agy plugin not installed"
-            return result
-        freeze = _wave_freeze_reason() if wave_freeze is _UNSET else wave_freeze
-        if freeze is not None:
-            result.status, result.reason = "SKIP", str(freeze)
             return result
         if dry_run:
             result.status, result.reason = "OK", "dry run: not updated"
@@ -1330,6 +1304,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"caddis_local_sync: {exc}", file=sys.stderr)
             return EXIT_USAGE
         try:
+            if _is_windows() and not a.dry_run and not default_launcher_path().is_file():  # the task runs through it
+                caddis_run.install_launcher(SCRIPT_PATH.with_name("caddis_run.py"))
             res = install_task(spec, dry_run=a.dry_run)
         except _UnsupportedPlatformError as exc:
             print(f"caddis_local_sync: {exc}", file=sys.stderr)
@@ -1376,13 +1352,11 @@ def main(argv: list[str] | None = None) -> int:
         results.append(r)
         if not a.json:
             _emit([r], False, quiet=a.no_window)
-    wave_freeze = _wave_freeze_reason() if _claude_command() is not None else _UNSET
-    plugin = update_claude_plugin(dry_run=a.dry_run, timeout=a.timeout, wave_freeze=wave_freeze)
+    plugin = update_claude_plugin(dry_run=a.dry_run, timeout=a.timeout)
     after_version = read_claude_plugin_version()
     agy_plugin = update_agy_plugin(
         after_version=after_version,
         dry_run=a.dry_run,
-        wave_freeze=wave_freeze,
     )
     if a.json:
         _emit(results, True, quiet=a.no_window, plugin=plugin, agy_plugin=agy_plugin)

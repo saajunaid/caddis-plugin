@@ -5,11 +5,11 @@
 .DESCRIPTION
   The ORDER matters, and it is the only thing this script really encodes:
 
-    1. Agents first.  caddis is a META-installer — `caddis init` detects which agents are
+    1. Agents first.  caddis is a META-installer — `caddis setup` detects which agents are
        present and installs into each. An agent installed AFTER it is simply not seen,
        and you get a silent no-op rather than an error.
 
-       Note the rule is about `caddis init`, NOT about installing the CLI. The npm package
+       Note the rule is about `caddis setup`, NOT about installing the CLI. The npm package
        has no postinstall step; it only puts binaries on PATH. Installing it early is safe.
     2. caddis CLI second, which brings the model-lane binaries with it.
     3. Keys and status line last. Both depend on the CLI being on PATH.
@@ -71,7 +71,7 @@ if ($script:Problems.Count -gt 0) {
 
 # ── 1. the agents — BEFORE caddis, or caddis cannot see them ────────────────────────────
 Step 1 'Agents (install these BEFORE caddis)'
-Note 'caddis installs INTO an agent. One added later needs a re-run of `caddis init`.'
+Note 'caddis installs INTO an agent. One added later needs a re-run of `caddis setup`.'
 
 $agents = @(
     @{ bin = 'claude'; name = 'Claude Code'; get = 'npm i -g @anthropic-ai/claude-code'; login = 'claude  (log in on first run)' },
@@ -108,9 +108,10 @@ if (Test-Bin 'caddis') {
 }
 
 # ── 3. drive each agent ─────────────────────────────────────────────────────────────────
-Step 3 'Install caddis into every detected agent'
-if ($PSCmdlet.ShouldProcess('agents', 'caddis init')) {
-    caddis init
+Step 3 'caddis setup: config check, plugins and hooks, sync task, agy rules'
+if ($PSCmdlet.ShouldProcess('this machine', 'caddis setup')) {
+    caddis setup
+    if ($LASTEXITCODE -ne 0) { Bad 'caddis setup failed (an old CLI has no `setup`: npm i -g @caddis/cli)' }
 }
 
 # ── 4. provider keys ────────────────────────────────────────────────────────────────────

@@ -40,110 +40,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import caddis_finished as cf
+from caddis_orca import orca_lookup, orca_remove, orca_terminals  # noqa: E402
 
-ORCA_TIMEOUT_S = 10.0
-ORCA_RM_TIMEOUT_S = 120.0
-# CREATE_NO_WINDOW: orca.exe is a console program. Started from a windowless parent (pythonw in the
-# 15-min sync sweep task), it opens a visible console window on the desktop (owner report, 18 Dec 2026).
-_NO_WINDOW_KW = {"creationflags": 0x08000000} if os.name == "nt" else {}
 _ACTIONS = ("REMOVE", "REMOVED", "KEPT", "TRIAGE", "GONE", "FAILED")
 
 
 def _key(path: str | Path) -> str:
     return os.path.normcase(os.path.realpath(path))
-
-
-def orca_lookup(run: Callable = subprocess.run, which: Callable = shutil.which,
-                timeout_s: float = ORCA_TIMEOUT_S) -> tuple[dict[str, str] | None, str]:
-    """({normcase(realpath(path)): id}, "") from `orca worktree list`, or (None, why) when the list cannot be trusted.
-
-    None (not on PATH, non-zero exit, timeout, bad JSON, `ok` false, `truncated` true) means NO worktree counts as
-    Orca-managed; the caller prints the reason every run (plan decision 7).
-    """
-    result, why = _orca_json(["orca", "worktree", "list", "--limit", "10000", "--json"], "worktrees", run, which,
-                             timeout_s)
-    if result is None:
-        return None, why
-    ids: dict[str, str] = {}
-    for wt in result["worktrees"]:
-        if isinstance(wt, dict) and wt.get("path") and wt.get("id"):
-            ids[_key(str(wt["path"]))] = str(wt["id"])
-    return ids, ""
-
-
-def _orca_json(cmd: list[str], what: str, run: Callable, which: Callable,
-               timeout_s: float) -> tuple[dict | None, str]:
-    """(result dict, "") from an `orca ... --json` list command whose result holds the list `what`, or (None, why)."""
-    if not which("orca"):
-        return None, "orca not on PATH"
-    try:
-        proc = run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                   stdin=subprocess.DEVNULL, timeout=timeout_s, check=False, **_NO_WINDOW_KW)
-    except subprocess.TimeoutExpired:
-        return None, f"orca took longer than {timeout_s:g} s"
-    except OSError as exc:
-        return None, f"orca could not start: {exc}"
-    if proc.returncode != 0:
-        text = (proc.stderr or proc.stdout or "").strip()
-        return None, f"orca failed: {text.splitlines()[-1] if text else f'exit {proc.returncode}'}"
-    try:
-        data = json.loads(proc.stdout or "null")
-    except ValueError:
-        return None, "orca printed bad JSON"
-    if not isinstance(data, dict) or not data.get("ok"):
-        return None, "orca answered not ok"
-    result = data.get("result")
-    if not isinstance(result, dict) or not isinstance(result.get(what), list):
-        return None, "orca printed an unexpected shape"
-    if result.get("truncated"):
-        return None, "orca terminal list is truncated" if what == "terminals" else "orca list is truncated"
-    return result, ""
-
-
-def orca_terminals(run: Callable = subprocess.run, which: Callable = shutil.which,
-                   timeout_s: float = ORCA_TIMEOUT_S) -> tuple[dict[str, set[str]] | None, str]:
-    """({normcase(realpath(worktree path)): {terminal handle}}, "") for every live Orca terminal, or (None, why).
-
-    None means "unknown": the caller keeps every Orca-managed worktree, because `orca worktree rm` stops them.
-    """
-    result, why = _orca_json(["orca", "terminal", "list", "--limit", "10000", "--json"], "terminals", run, which,
-                             timeout_s)
-    if result is None:
-        return None, why
-    out: dict[str, set[str]] = {}
-    for t in result["terminals"]:
-        if isinstance(t, dict) and t.get("worktreePath"):
-            out.setdefault(_key(str(t["worktreePath"])), set()).add(str(t.get("handle") or ""))
-    return out, ""
-
-
-def orca_remove(orca_id: str, repo: Path, run: Callable = subprocess.run,
-                timeout_s: float = ORCA_RM_TIMEOUT_S) -> str | None:
-    """`orca worktree rm --worktree id:<id>`, run from the main checkout: None when Orca says ok, else the problem.
-
-    No --force (a dirty worktree must stay), no --run-hooks (a repo archive hook is not ours to run), no
-    --delete-branch (the caller deletes the branches with its own tip checks, which also prove a squash merge).
-    """
-    cmd = ["orca", "worktree", "rm", "--worktree", f"id:{orca_id}", "--json"]
-    try:
-        proc = run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(repo),
-                   stdin=subprocess.DEVNULL, timeout=timeout_s, check=False, **_NO_WINDOW_KW)
-    except subprocess.TimeoutExpired:
-        return f"orca worktree rm took longer than {timeout_s:g} s"
-    except OSError as exc:
-        return f"orca could not start: {exc}"
-    if proc.returncode != 0:
-        text = (proc.stderr or proc.stdout or "").strip()
-        return f"orca worktree rm failed: {text.splitlines()[-1] if text else f'exit {proc.returncode}'}"
-    try:
-        data = json.loads(proc.stdout or "null")
-    except ValueError:
-        return "orca worktree rm printed bad JSON"
-    if not isinstance(data, dict) or not data.get("ok"):
-        err = data.get("error") if isinstance(data, dict) else None
-        code = err.get("code") if isinstance(err, dict) else err
-        return f"orca worktree rm answered not ok: {code or 'no error code'}"
-    return None
 
 
 def _row(kind: str, name: str, path: str | None, action: str, reason: str) -> dict:

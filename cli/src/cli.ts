@@ -55,8 +55,8 @@ withGlobalFlags(program)
   .version(pkg.version, '-v, --version', 'print the CLI version')
   .showHelpAfterError();
 
-withGlobalFlags(program.command('init'))
-  .description('first run: detect your agents, confirm, install caddis into each')
+withGlobalFlags(program.command('setup').alias('init'))
+  .description('set up this machine: config check, plugin install, sync task, agy rules (safe to run again)')
   .option('--extras', 'also install the optional caddis-extras long-tail skills', false)
   .action(async (options: GlobalFlags & { extras?: boolean }) => {
     const flags = mergeFlags(options);
@@ -262,7 +262,7 @@ program.addHelpText(
   'after',
   `
 ${color.bold('Examples')}
-  $ npx @caddis/cli init            detect your agents and install caddis into each
+  $ npx @caddis/cli setup           set up this machine (alias: init)
   $ caddis doctor                   what is installed where, and what to do about it
   $ caddis update --dry-run         preview the exact vendor commands
   $ caddis update --agent agy       update just one agent
