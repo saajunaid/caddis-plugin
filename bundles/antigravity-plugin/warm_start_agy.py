@@ -82,11 +82,11 @@ except Exception:
 
 
 def freshness_lines(root: str) -> list[str]:
-    """Where `root` stands against the remote default branch; [] on any problem."""
+    """Where `root` stands against the remote default branch, once a day; [] on any problem."""
     if repo_freshness is None:
         return []
     try:
-        return repo_freshness.report(root)
+        return repo_freshness.daily_report(root)
     except Exception:
         return []
 

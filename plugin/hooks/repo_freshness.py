@@ -1,4 +1,7 @@
-"""SessionStart: where this checkout stands against the remote default branch.
+"""Where this checkout stands against the remote default branch: once a day, and on demand.
+
+On demand: `python <this file>` in the checkout. Once a day: `--daily`, an async UserPromptSubmit hook in Claude Code
+and the first agy call (warm_start_agy.py). It left SessionStart on 25 Dec 2026: it made every start 1 to 5 s slower.
 
 WHY IT FETCHES. Nobody runs git by hand before opening an agent — so without a fetch,
 `origin/main` is whatever it was last time. The agent then branches from a stale ref and
@@ -75,9 +78,10 @@ if _reconfig:
 
 FETCH_TIMEOUT_S = 15        # ceiling: a slow or unreachable remote must not stall a session
 TOTAL_BUDGET_S = 18         # all git calls together; the hook timeout in hooks.json is 25 s
-FETCH_MAX_AGE_S = 600       # a restart within 10 minutes reuses the last fetch
+FETCH_MAX_AGE_S = 600       # a second report within 10 minutes reuses the last fetch
 PEER_FRESH_S = 1800         # live peer session-state threshold (30 minutes, matches inject_relay)
 STAMP_NAME = "caddis-freshness-stamp"
+DAY_STAMP_NAME = "caddis-freshness-day"     # holds the local date of the last --daily report of this checkout
 
 # No git child opens a console window on Windows (a hook is not a place for flashing windows).
 _NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -457,6 +461,21 @@ def report(cwd: str, own_session_id: str = "") -> list[str]:
         _deadline = None
 
 
+def daily_report(cwd: str, own_session_id: str = "") -> list[str]:
+    """report(), once per local day for each checkout. The stamp goes first, so two sessions do not both report."""
+    git_dir = _git(cwd, "rev-parse", "--absolute-git-dir")[1]
+    if not git_dir:
+        return []
+    stamp, today = Path(git_dir, DAY_STAMP_NAME), time.strftime("%Y-%m-%d")
+    try:
+        if stamp.is_file() and stamp.read_text(encoding="utf-8") == today:
+            return []
+        stamp.write_text(today, encoding="utf-8")
+    except OSError:
+        return []          # no stamp: silence, not a fetch on every prompt
+    return report(cwd, own_session_id)
+
+
 def _report(cwd: str, own_session_id: str = "") -> list[str]:
     if _git(cwd, "rev-parse", "--is-inside-work-tree")[0] != 0:
         return []                                   # not a git repository
@@ -540,17 +559,24 @@ def _report(cwd: str, own_session_id: str = "") -> list[str]:
 def main() -> int:
     # The session's cwd, not the hook process's: a session launched in one repo but working
     # in another must be reported on the repo it is actually in (same rule as inject_relay).
+    daily = "--daily" in sys.argv[1:]
+    if daily and os.environ.get("CADDIS_HEADLESS", "").strip():
+        return 0          # nobody reads it, and it would use up the report of the day
     try:
-        payload = json.load(sys.stdin)
+        payload = {} if sys.stdin.isatty() else json.load(sys.stdin)
     except Exception:
         payload = {}
     cwd = (payload.get("cwd") if isinstance(payload, dict) else None) or os.getcwd()
     session_id = (payload.get("session_id") if isinstance(payload, dict) else None) or ""
     try:
-        for line in report(cwd, own_session_id=str(session_id)):
+        lines = (daily_report if daily else report)(cwd, own_session_id=str(session_id))
+        if daily and lines:      # an async hook reaches the session only as one JSON object
+            lines = [json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                        "additionalContext": "\n".join(lines)}})]
+        for line in lines:
             print(line)
     except Exception:
-        pass          # fail open: a freshness report must never break a session start
+        pass          # fail open: a freshness report must never break a session
     return 0
 
 

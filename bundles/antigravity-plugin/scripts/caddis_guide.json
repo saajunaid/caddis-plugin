@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "version": "1.3.266",
- "generated": "2026-12-25 04:19 UTC",
+ "version": "1.3.267",
+ "generated": "2026-12-25 04:31 UTC",
  "commands": [
   {
    "name": "add-rules",
@@ -2081,11 +2081,6 @@
   {
    "event": "SessionStart",
    "matcher": "(every)",
-   "handler": "repo_freshness.py"
-  },
-  {
-   "event": "SessionStart",
-   "matcher": "(every)",
    "handler": "caddis_statusline.py"
   },
   {
@@ -2142,6 +2137,11 @@
    "event": "UserPromptSubmit",
    "matcher": "(every)",
    "handler": "session_waiting.py"
+  },
+  {
+   "event": "UserPromptSubmit",
+   "matcher": "(every)",
+   "handler": "repo_freshness.py"
   },
   {
    "event": "UserPromptSubmit",
