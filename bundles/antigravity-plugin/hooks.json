@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "*",
+        "matcher": "^(?:.{0,8}|(?:[^r]|r[^e]|re[^a]|rea[^d]|read[^_]|read_[^f]|read_f[^i]|read_fi[^l]|read_fil[^e]|read_file.).*)$",
         "hooks": [
           {
             "type": "command",

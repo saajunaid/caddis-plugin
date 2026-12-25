@@ -31,10 +31,10 @@ exits 3 with no file changed when one has an open item, or when the check fails.
 ## Step 1 — find the script
 
 Resolve the script path:
-- Plugin install: `${CLAUDE_PLUGIN_ROOT}/scripts/caddis_orca_setup.py`
+- Plugin install: `${HOME}/.gemini/config/plugins/caddis/scripts/caddis_orca_setup.py`
 - harness (caddis) checkout: `scripts/caddis_orca_setup.py`
 
-The templates ship beside it: `${CLAUDE_PLUGIN_ROOT}/orca/` in the plugin, `claude-harness/orca/` in a checkout.
+The templates ship beside it: `${HOME}/.gemini/config/plugins/caddis/orca/` in the plugin, `claude-harness/orca/` in a checkout.
 
 ## Step 2 — dry run first
 

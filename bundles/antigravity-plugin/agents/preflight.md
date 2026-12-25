@@ -1,4 +1,5 @@
 ---
+tools: [read_file, run_command, manage_task]
 name: preflight
 description: Use this agent to validate an implementation plan (or a phase of it) against the ACTUAL codebase before writing code. Use proactively right after a plan is drafted and before starting a phase. Checks that every technical claim in the plan — file paths, symbol names, API shapes, data fields, dependencies — matches reality. Read-only; returns a PASS/FAIL report. Does not fix anything.
 ---

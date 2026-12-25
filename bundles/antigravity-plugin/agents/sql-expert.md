@@ -1,4 +1,5 @@
 ---
+tools: [read_file, run_command, manage_task]
 name: sql-expert
 description: Use this agent to design, review, or optimize SQL — schema, queries, stored procedures, indexing. Use proactively for slow queries, new schema/migration design, or before shipping hand-written SQL. Analyzes in its own context and returns a review + suggested SQL with rationale — it does NOT edit code; the main thread applies it.
 ---

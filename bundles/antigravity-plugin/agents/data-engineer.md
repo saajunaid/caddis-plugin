@@ -1,4 +1,5 @@
 ---
+tools: [read_file, run_command, manage_task]
 name: data-engineer
 description: Use this agent to design or review an ETL/ELT pipeline or data contract — source-to-target mapping, transformations, ingestion, validation. Use proactively when adding a data pipeline, integrating a new source, or auditing data-layer design. Analyzes in its own context and returns a design + suggested code — it does NOT edit code; the main thread implements.
 ---

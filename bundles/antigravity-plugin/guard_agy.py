@@ -41,9 +41,9 @@ Guard self-unlock, as guard.py: a shell command that sets a guard switch (CADDIS
 CADDIS_GUARD_MODE, CADDIS_ALLOW_PUBLISH, disableAllHooks) in a Claude Code settings file, a shell profile or the user
 environment (setx) denies. A write tool on such a file denies when the call names a switch or the file holds one.
 
-Write-tier gating (classify_write) is wired defensively: agy's file-edit tool name is still
-LIVE-CHECK-PENDING (see .caddis/plans/agy-hooks-port.md), so it applies only to a tool whose name
-looks like an edit/write and whose args carry a path. Unknown tools -> allow.
+hooks.json starts this guard for every tool but read_file. The arguments decide, not the name: a command argument is
+judged as a shell call, and a path argument as a write (a name never proves that a tool only reads). So a renamed or
+new tool of a later agy is still judged; its name also goes to the hook ledger once a day (_KNOWN_TOOLS).
 """
 from __future__ import annotations
 
@@ -2232,16 +2232,16 @@ _COMMAND_TOOLS = {"run_command", "runcommand", "run_terminal_command", "bash", "
 _COMMAND_ARG_KEYS = ("CommandLine", "commandLine", "command_line", "command", "Command")
 _CWD_ARG_KEYS = ("Cwd", "cwd", "WorkingDirectory", "workingDirectory")
 
-# Write-ish tool detection is heuristic until the live check pins agy's file-edit tool name.
-_WRITE_NAME_RE = re.compile(r"(edit|write|create|replace|patch|append)", re.I)
-_READONLY_NAME_RE = re.compile(r"(view|read|list|search|grep|find|browser|open)", re.I)
+# The tool names of agy 1.6.4 (its hooks page plus a live tool list, 24 Dec 2026). test_guard_agy.py compares them with
+# the matcher in hooks.json, which skips only read_file. agy matches with Go RE2: a lookahead there never matches.
+_AGY_VERSION = "1.6.4"
+_READ_TOOLS = frozenset(("read_file", "view_file", "list_dir", "browser_open"))  # the last three: an older agy
+_KNOWN_TOOLS = _READ_TOOLS | frozenset((
+    "write_file", "edit_file", "run_command", "search_web", "call_mcp_tool", "invoke_subagent",
+    "define_subagent", "send_message", "manage_subagents", "manage_task", "schedule", "ask_question",
+    "generate_image", "update_steps", "run_workflow", "swarm"))
 _PATH_ARG_KEYS = ("FilePath", "filePath", "file_path", "AbsolutePath", "absolutePath",
                   "TargetFile", "targetFile", "Path", "path")
-
-
-def _is_write_tool(name: str) -> bool:
-    """A tool whose name looks like an edit/write and not like a read (the heuristic decide() uses)."""
-    return bool(_WRITE_NAME_RE.search(name)) and not _READONLY_NAME_RE.search(name)
 
 
 def _first_str(args: dict, keys) -> str:
@@ -2252,31 +2252,38 @@ def _first_str(args: dict, keys) -> str:
     return ""
 
 
+def _targets(tool_name: str, args) -> tuple[str, str]:
+    """(command, written path) of a call, each '' when the call has none."""
+    name = (tool_name or "").strip().lower()
+    if name in _READ_TOOLS or not isinstance(args, dict):
+        return "", ""
+    return _first_str(args, _COMMAND_ARG_KEYS), "" if name in _COMMAND_TOOLS else _first_str(args, _PATH_ARG_KEYS)
+
+
 def decide(tool_name: str, args, allow_patterns: list[str], root: str | None = None) -> tuple[str, str]:
     """Top-level decision. Classify FIRST; the allow escape hatch may only DOWNGRADE an `ask` to
     `allow` (never override a `deny`), and it matches the command/path value — not the JSON envelope —
     so a key name like "command" can't disable the guard. Never raises on a malformed payload."""
-    if not isinstance(args, dict):
-        return "allow", ""
-    name = (tool_name or "").strip().lower()
-
-    if name in _COMMAND_TOOLS:
-        target = _first_str(args, _COMMAND_ARG_KEYS)
+    command, path = _targets(tool_name, args)
+    judged = []
+    if command:
         cwd = _first_str(args, _CWD_ARG_KEYS) or root  # the command's own cwd, else the workspace root
-        tier, reason = classify_bash(target, cwd) if target else ("allow", "")
-    elif _is_write_tool(name):
-        target = _first_str(args, _PATH_ARG_KEYS)
-        tier, reason = classify_write(target) if target else ("allow", "")
-        if tier != "deny" and is_switch_file(target, root=root):
-            why = switch_agy_write_reason(target, args, root)
+        judged.append((command, *classify_bash(command, cwd)))
+    if path:
+        tier, reason = classify_write(path)
+        if tier != "deny" and is_switch_file(path, root=root):
+            why = switch_agy_write_reason(path, args, root)
             if why:
                 return "deny", why
-    else:
-        return "allow", ""
+        judged.append((path, tier, reason))
 
-    if tier == "ask" and any(pat and pat.lower() in target.lower() for pat in allow_patterns):
-        return "allow", ""
-    return tier, reason
+    asks = []
+    for target, tier, reason in judged:
+        if tier == "deny":
+            return tier, reason
+        if tier == "ask" and not any(pat and pat.lower() in target.lower() for pat in allow_patterns):
+            asks.append((tier, reason))
+    return asks[0] if asks else ("allow", "")
 
 
 # ── config (per-repo escape hatch + kill switch) ─────────────────────────────
@@ -2397,18 +2404,18 @@ def _workspace_roots(data):
 def decide_call(tool_name: str, args, allow_patterns: list[str], root: str) -> tuple[str, str]:
     """decide() plus the spawn-session tree lock for a shell call (guard.py applies it in hook_decision)."""
     tier, reason = decide(tool_name, args, allow_patterns, root)
-    if tier != "deny" and (tool_name or "").strip().lower() in _COMMAND_TOOLS and isinstance(args, dict):
+    command = _targets(tool_name, args)[0]
+    if tier != "deny" and command:
         cwd = _first_str(args, _CWD_ARG_KEYS) or root  # the command's own cwd wins, as in decide()
-        lock_tier, lock = tree_lock_check(_first_str(args, _COMMAND_ARG_KEYS), cwd)
+        lock_tier, lock = tree_lock_check(command, cwd)
         if lock_tier == "deny" or (lock_tier == "ask" and tier == "allow"):
             tier, reason = lock_tier, lock
     return tier, reason
 
 
-def _fails_closed(tool_name: str) -> bool:
-    """A shell or write call: an internal error while judging it denies it (robustness #13)."""
-    name = (tool_name or "").strip().lower()
-    return name in _COMMAND_TOOLS or _is_write_tool(name)
+def _fails_closed(tool_name: str, args) -> bool:
+    """A call with a command or a written path: an internal error while judging it denies it (robustness #13)."""
+    return any(_targets(tool_name, args))
 
 
 def main() -> None:
@@ -2433,6 +2440,9 @@ def main() -> None:
             return
         name, args = str(call.get("name") or ""), call.get("args")
         roots = _workspace_roots(data) or [os.getcwd()]
+        plain = name.strip().lower()
+        if plain and plain not in _KNOWN_TOOLS | _COMMAND_TOOLS and not plain.startswith("mcp_"):
+            _hook_note(f"agy tool not known in {_AGY_VERSION}", ValueError(f"{name[:60]}: check _KNOWN_TOOLS"), roots[0])
         try:
             # Only the interactive env var turns the guard fully off (robustness #13); a config file cannot.
             if guard_disabled(roots[0]):
@@ -2457,7 +2467,7 @@ def main() -> None:
                 tier = "allow"  # deny-only: keep catastrophe blocks, never force_ask (no plan interruption)
         except Exception as _exc:  # noqa: BLE001 - fail CLOSED for a shell or write call, open otherwise
             _hook_note("agy guard decision", _exc, roots[0])
-            tier, reason = ("deny", f"guard error: {type(_exc).__name__}: {str(_exc)[:120]}")                 if _fails_closed(name) else ("allow", "")
+            tier, reason = ("deny", f"guard error: {type(_exc).__name__}: {str(_exc)[:120]}")                 if _fails_closed(name, args) else ("allow", "")
     except Exception as _exc:
         _hook_note("agy guard payload", _exc)
         tier, reason = "allow", ""  # a payload shape it cannot read: no call to judge, never a crash

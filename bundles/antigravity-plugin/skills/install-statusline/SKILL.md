@@ -33,16 +33,16 @@ different field names — agy's payload is a sibling of Claude Code's, not a cop
 
 Find the renderer in this install and run it. Try these paths in order and use the first that exists:
 
-- `${CLAUDE_PLUGIN_ROOT}/scripts/caddis_statusline.py`
+- `${HOME}/.gemini/config/plugins/caddis/scripts/caddis_statusline.py`
 - `claude-harness/scripts/caddis_statusline.py` (working inside the caddis source repo)
 
 Then:
 
 ```bash
-python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_statusline.py" --install          # both hosts
-python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_statusline.py" --install --host claude
-python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_statusline.py" --install --host agy
-python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_statusline.py" --install --dry-run # print, write nothing
+python "${HOME}/.gemini/config/plugins/caddis/scripts/caddis_statusline.py" --install          # both hosts
+python "${HOME}/.gemini/config/plugins/caddis/scripts/caddis_statusline.py" --install --host claude
+python "${HOME}/.gemini/config/plugins/caddis/scripts/caddis_statusline.py" --install --host agy
+python "${HOME}/.gemini/config/plugins/caddis/scripts/caddis_statusline.py" --install --dry-run # print, write nothing
 ```
 
 `--install` does four things:

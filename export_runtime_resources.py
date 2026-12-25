@@ -473,13 +473,16 @@ def _canonical_plugin_version(manifest: dict[str, Any], plugin_name: str | None 
 
 
 _AGY_DROP_AGENT_KEYS = re.compile(r"^\s*(tools|model|color)\s*:", re.IGNORECASE)
+# The agy 1.6.4 names of the Claude Code tools an agent file may list. Another tool name stops the build.
+_AGY_TOOLS = {"Read": "read_file", "Grep": "read_file", "Glob": "read_file", "Edit": "edit_file", "Write": "write_file",
+              "Bash": "run_command, manage_task"}
 
 
 def strip_agent_frontmatter_for_agy(agents_dir: Path) -> int:
-    """agy lists a custom agent by name+description; Claude-only frontmatter keys (`tools`, `model`,
-    `color`) make `agy agents` silently skip it. Strip those keys from the plugin's agent files so the
-    agents register (keep name/description + the body). Returns the count adjusted. Verified: an agent
-    with only name+description lists; one with `tools:`/`model:` does not."""
+    """Drop the Claude-only keys `tools`, `model` and `color` from the plugin's agent files, and write `tools` again
+    with the agy names. Returns the count adjusted. agy 1.6.4 wants a YAML list there: it skips the whole agent when
+    `tools` is a comma string, and an agent with no `tools` cannot write or run. The agent keeps what its Claude file
+    grants, in the order read, edit, write, run, so a review agent never gets a write tool."""
     if not agents_dir.is_dir():
         return 0
     n = 0
@@ -491,7 +494,11 @@ def strip_agent_frontmatter_for_agy(agents_dir: Path) -> int:
         if end is None:
             continue
         kept = [lines[0]] + [ln for ln in lines[1:end] if not _AGY_DROP_AGENT_KEYS.match(ln)] + lines[end:]
-        if len(kept) != len(lines):
+        claude = extract_simple_frontmatter("".join(lines[1:end])).get("tools", "")
+        granted = {_AGY_TOOLS[t.strip()] for t in claude.split(",") if t.strip()}
+        if granted:
+            kept.insert(1, f"tools: [{', '.join(t for t in dict.fromkeys(_AGY_TOOLS.values()) if t in granted)}]\n")
+        if kept != lines:
             md.write_text("".join(kept), encoding="utf-8")
             n += 1
     return n
@@ -812,11 +819,11 @@ def export_target(manifest: dict[str, Any], target: dict[str, Any]) -> ExportSta
         if n:
             print(f"[OK] {target['name']}: {n} command(s) reshaped into skills")
 
-    # Codex sets NO plugin-root variable in shell commands — verified live: CLAUDE_PLUGIN_ROOT
-    # and CADDIS_PLUGIN_ROOT are unset. Rewrite CLAUDE_PLUGIN_ROOT to the deterministic plugin
-    # cache path, expanding {version} and keeping ${HOME} literal.
+    # Codex and agy set NO plugin-root variable in shell commands — verified live: CLAUDE_PLUGIN_ROOT
+    # and CADDIS_PLUGIN_ROOT are unset. Rewrite CLAUDE_PLUGIN_ROOT to the deterministic install
+    # path, expanding {version} and keeping ${HOME} literal (bash and PowerShell both expand it).
     if target.get("plugin_root_path"):
-        root = target["plugin_root_path"].replace("{version}", target["plugin"]["version"])
+        root = target["plugin_root_path"].replace("{version}", target.get("plugin", {}).get("version", ""))
         n = 0
         for md in (workspace_root / "skills").rglob("SKILL.md"):
             t = md.read_text(encoding="utf-8")
@@ -832,13 +839,7 @@ def export_target(manifest: dict[str, Any], target: dict[str, Any]) -> ExportSta
 
     if target.get("agy_plugin"):
         write_agy_plugin_manifest(workspace_root, target, manifest)
-        strip_agent_frontmatter_for_agy(workspace_root / "agents")  # drop Claude-only tools/model keys
-        # agy discovers skills only under skills/<name>/SKILL.md — reshape commands there so /handoff,
-        # /kb, /ship etc. actually surface (they never do from commands/*.md). Before write_bundle_registry
-        # so the converted command-skills get registered too.
-        converted = convert_commands_to_skills(workspace_root / "commands", workspace_root / "skills")
-        if converted:
-            stats.bump_skip("agy_commands_converted", converted)
+        strip_agent_frontmatter_for_agy(workspace_root / "agents")
         cat_map = {}
         canonical_skills = canonical_root / "skills"
         if canonical_skills.exists():

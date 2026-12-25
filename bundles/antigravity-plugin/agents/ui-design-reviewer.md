@@ -1,4 +1,5 @@
 ---
+tools: [read_file, run_command, manage_task]
 name: ui-design-reviewer
 description: Use this agent to critique a running UI's aesthetics, UX, and accessibility. Give it a URL (and optionally a design-doc path). It screenshots the app at desktop + mobile viewports, reads the images, and returns structured findings. Does NOT edit code. Use proactively after a frontend phase is complete, before shipping.
 ---

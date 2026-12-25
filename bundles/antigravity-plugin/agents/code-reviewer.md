@@ -1,4 +1,5 @@
 ---
+tools: [read_file, run_command, manage_task]
 name: code-reviewer
 description: Use this agent to review a diff or set of changes for correctness, security, and convention adherence. Use proactively after a phase is green and before commit/merge. Reads the diff and relevant files in its own context and returns a verdict + prioritized issue list — it does NOT edit code.
 ---
