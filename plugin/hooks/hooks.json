@@ -99,7 +99,7 @@
           {
             "type": "command",
             "command": "python \"${CLAUDE_PLUGIN_ROOT}/hooks/context_size.py\"",
-            "timeout": 5
+            "timeout": 15
           }
         ]
       }
@@ -146,7 +146,7 @@
           {
             "type": "command",
             "command": "python \"${CLAUDE_PLUGIN_ROOT}/hooks/context_size.py\"",
-            "timeout": 5
+            "timeout": 15
           },
           {
             "type": "command",
