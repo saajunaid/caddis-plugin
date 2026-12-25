@@ -31,38 +31,34 @@ describe('safeEqual', () => {
 });
 
 describe('hostAllowed', () => {
-  it('accepts only 127.0.0.1:<port> and localhost:<port>', () => {
-    expect(hostAllowed('127.0.0.1:5000', 5000)).toBe(true);
-    expect(hostAllowed('localhost:5000', 5000)).toBe(true);
-    expect(hostAllowed('LOCALHOST:5000', 5000)).toBe(true);
-    expect(hostAllowed('evil.test:5000', 5000)).toBe(false);
-    expect(hostAllowed('127.0.0.1:5001', 5000)).toBe(false);
-    expect(hostAllowed('127.0.0.1', 5000)).toBe(false);
-    expect(hostAllowed('localhost', 5000)).toBe(false);
-    expect(hostAllowed('[::1]:5000', 5000)).toBe(false);
-    expect(hostAllowed(undefined, 5000)).toBe(false);
-    expect(hostAllowed('', 5000)).toBe(false);
+  it('accepts only the expected host, in any case', () => {
+    expect(hostAllowed('ab.localhost:5000', 'ab.localhost:5000')).toBe(true);
+    expect(hostAllowed('AB.LOCALHOST:5000', 'ab.localhost:5000')).toBe(true);
+    for (const h of ['evil.test:5000', 'ab.localhost:5001', 'ab.localhost', 'localhost:5000', '127.0.0.1:5000', '[::1]:5000', undefined, '']) {
+      expect(hostAllowed(h, 'ab.localhost:5000'), String(h)).toBe(false);
+    }
   });
 });
 
 describe('originAllowed', () => {
-  it('accepts exactly http://127.0.0.1:<port> or http://localhost:<port>', () => {
-    expect(originAllowed('http://127.0.0.1:5000', 5000)).toBe(true);
-    expect(originAllowed('http://localhost:5000', 5000)).toBe(true);
+  it('accepts exactly http://<host>', () => {
+    expect(originAllowed('http://ab.localhost:5000', 'ab.localhost:5000')).toBe(true);
   });
   it('refuses missing, null and every other origin', () => {
     for (const o of [
       undefined,
       '',
       'null',
-      'https://127.0.0.1:5000',
-      'http://127.0.0.1:5001',
-      'http://127.0.0.1:5000/',
+      'https://ab.localhost:5000',
+      'http://ab.localhost:5001',
+      'http://ab.localhost:5000/',
+      'http://127.0.0.1:5000',
+      'http://localhost:5000',
       'http://evil.test:5000',
       'http://localhost.evil.test:5000',
       'http://127.0.0.1',
     ]) {
-      expect(originAllowed(o, 5000), String(o)).toBe(false);
+      expect(originAllowed(o, 'ab.localhost:5000'), String(o)).toBe(false);
     }
   });
 });

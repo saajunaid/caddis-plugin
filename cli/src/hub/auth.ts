@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -30,6 +30,11 @@ export interface Session {
   lastSeenAt: number;
   /** The lastSeenAt value last written to the file. */
   savedSeenAt: number;
+  /**
+   * Read from the file: made before this hub process started. While a hub is stopped, another program can listen on its
+   * port and catch the cookie and the tab token from an open page, so such a session never releases to PROD.
+   */
+  restored: boolean;
 }
 
 interface Code {
@@ -56,21 +61,15 @@ export function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(ha, hb) && a.length === b.length;
 }
 
-/** R19: Host must be `127.0.0.1:<port>` or `localhost:<port>`. Host names are case-insensitive. */
-export function hostAllowed(host: string | undefined, port: number): boolean {
-  if (!host) return false;
-  const h = host.toLowerCase();
-  return h === `127.0.0.1:${port}` || h === `localhost:${port}`;
-}
+/** What only the holder of the hub key can answer to a random challenge, so the CLI knows its hub before it sends the key. */
+export const hubProof = (key: string, instance: string, challenge: string): string =>
+  createHmac('sha256', key).update(`caddis hub ${instance} ${challenge}`).digest('hex');
 
-/**
- * R19: on every non-GET, Origin must be exactly `http://127.0.0.1:<port>` or `http://localhost:<port>`.
- * A missing Origin or `null` is refused.
- */
-export function originAllowed(origin: string | undefined, port: number): boolean {
-  if (!origin) return false;
-  return origin === `http://127.0.0.1:${port}` || origin === `http://localhost:${port}`;
-}
+/** R19: Host must be exactly `expected` (`<name>:<port>`). Host names are case-insensitive. */
+export const hostAllowed = (host: string | undefined, expected: string): boolean => safeEqual((host ?? '').toLowerCase(), expected);
+
+/** R19: on every non-GET, Origin must be exactly `http://<host>`. A missing Origin or `null` is refused. */
+export const originAllowed = (origin: string | undefined, host: string): boolean => safeEqual(origin ?? '', `http://${host}`);
 
 /** Parse a Cookie header. The first value of a name wins. */
 export function parseCookies(header: string | undefined): Record<string, string> {
@@ -129,6 +128,7 @@ export class AuthStore {
         createdAt: r.created_at,
         lastSeenAt: r.last_seen_at,
         savedSeenAt: r.last_seen_at,
+        restored: true,
       };
       if (!this.expired(s, t)) out.push(s);
     }
@@ -202,6 +202,7 @@ export class AuthStore {
       createdAt: t,
       lastSeenAt: t,
       savedSeenAt: t,
+      restored: false,
     };
     this.sessions.push(s);
     while (this.sessions.length > MAX_SESSIONS) this.sessions.shift();

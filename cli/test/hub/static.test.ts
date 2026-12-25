@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CSP, resolveStatic, startServer } from '../../src/hub/server.js';
+import { CSP, resolveStatic } from '../../src/hub/server.js';
+import { hostOf, startServer } from './hubServer.js';
 
 interface Res {
   status: number;
@@ -19,7 +20,7 @@ let srv: { port: number; close: () => Promise<void> } | undefined;
 function get(port: number, p: string): Promise<Res> {
   return new Promise((resolve, reject) => {
     const r = http.request(
-      { host: '127.0.0.1', port, method: 'GET', path: p, headers: { host: `127.0.0.1:${port}` }, agent: false },
+      { host: '127.0.0.1', port, method: 'GET', path: p, headers: { host: hostOf(port, p) }, agent: false },
       (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (c: Buffer) => chunks.push(c));

@@ -26,6 +26,8 @@ export interface ActionReply {
 export interface Hub {
   port: number;
   problems: Problems;
+  /** Stop the hub and start it again on the same port, with a new page name. */
+  restart: () => Promise<void>;
   /** Change the state the server returns from now on. */
   update: (change: (s: State) => void) => void;
   /** Every body the page posted to /api/actions. */
@@ -76,8 +78,8 @@ export const test = base.extend<Fixtures>({
       let syncs = 0;
       let syncWork: () => Promise<void> = async () => {};
       let answer: (body: Record<string, unknown>, s: State) => ActionReply = acceptAction;
-      const srv = await startServer({
-        port: 0,
+      const start = (port: number): Promise<HubServer> => startServer({
+        port,
         key,
         getState: () => state,
         ...(benchmarks === undefined ? {} : { getBenchmarks: () => benchmarks }),
@@ -93,14 +95,15 @@ export const test = base.extend<Fixtures>({
           },
         },
       });
+      let srv = await start(0);
       servers.push(srv);
       const problems = watch(page);
       await page.clock.install({ time: new Date(NOW) });
       // Mint a one-time login code the way `caddis hub open` does: a POST with the key header.
       const res = await fetch(`http://127.0.0.1:${srv.port}/api/hub/code`, { method: 'POST', headers: { [KEY_HEADER]: key } });
-      const { code } = (await res.json()) as { code: string };
+      const { code, name: host } = (await res.json()) as { code: string; name: string };
       // /login answers 303 to `/#tab=<token>`, and the page captures the token.
-      await page.goto(`http://127.0.0.1:${srv.port}/login?code=${code}`);
+      await page.goto(`http://${host}.localhost:${srv.port}/login?code=${code}`);
       await expect(page.getByTestId('data-age')).toContainText('Updated');
       if (hash) {
         await page.evaluate((h) => {
@@ -110,6 +113,11 @@ export const test = base.extend<Fixtures>({
       return {
         port: srv.port,
         problems,
+        restart: async () => {
+          await srv.close();
+          srv = await start(srv.port);
+          servers.push(srv);
+        },
         update: (change) => change(state),
         posted,
         reply: (fn) => {

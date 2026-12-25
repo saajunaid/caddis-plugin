@@ -1,3 +1,4 @@
+import type { FeedItem } from '../../../src/hub/sources/inbox.js';
 import { readyGates } from '../repo/roadmap';
 import type { HubState, OwnerItem, RepoState, SessionEntry, SourceName } from '../types';
 
@@ -5,7 +6,7 @@ import type { HubState, OwnerItem, RepoState, SessionEntry, SourceName } from '.
  * Inbox items, derived in the browser from one state snapshot (R29). Pure: no clock except `now`.
  * Sources (design section 5): sessions, relay STATUS lines, coordinator queue, GitHub PRs, source health.
  */
-export type ItemKind = 'waiting' | 'owner-gate' | 'blocked' | 'blocked-merge' | 'coordinator' | 'hub';
+export type ItemKind = 'prod' | 'question' | 'pr' | 'waiting' | 'owner-gate' | 'blocked' | 'blocked-merge' | 'coordinator' | 'hub';
 export type Folder = 'needs' | 'approvals' | 'blocked' | 'resolved';
 
 export interface InboxItem {
@@ -21,6 +22,8 @@ export interface InboxItem {
   cmd: string;
   /** ISO time the item began, or null when the source has none. */
   since: string | null;
+  /** An item of the inbox list from all repos (`state.inbox`). */
+  feed?: FeedItem;
   /** An owner-only item: Approve and Decline, with its recommendation (R37). */
   owner?: OwnerItem;
   /** A coordinator queue entry: Hotfix and Hold (spec 7). */
@@ -47,6 +50,9 @@ export interface InboxModel {
 }
 
 export const KIND_LABEL: Record<ItemKind, string> = {
+  prod: 'PROD release',
+  question: 'Question',
+  pr: 'Pull request',
   waiting: 'Waiting',
   'owner-gate': 'Owner gate',
   blocked: 'Blocked',
@@ -239,6 +245,27 @@ function clock(iso: string): string {
 const prChecksCmd = (repo: RepoState, pr: number): string =>
   repo.github?.repo ? `gh pr checks ${pr} -R ${repo.github.repo}` : `gh pr checks ${pr}`;
 
+/** What each kind of the all-repos list is on this page, and its next step. */
+const FEED: Record<FeedItem['kind'], [kind: ItemKind, next: string]> = {
+  prod: ['prod', 'Check the release, then approve it here.'],
+  question: ['question', 'Answer it in a session: /caddis:catchup asks the open questions one by one.'],
+  pr: ['pr', 'Open the PR, then merge it or leave it.'],
+  session: ['waiting', 'Open the session and answer.'],
+  gate: ['owner-gate', 'Decide it in a session with /caddis:catchup.'],
+};
+
+function feedItem(f: FeedItem): InboxItem {
+  const [kind, step] = FEED[f.kind] ?? FEED.question; // a kind this page does not know yet
+  const answers = kind === 'question' && f.answers?.length > 0 ? `Your options: ${f.answers.join(' / ')}. ` : '';
+  const next = `${f.recommendation ? `Recommended: ${f.recommendation}. ` : ''}${answers}${step}`;
+  const cmd = f.url ?? (f.kind === 'session' ? f.title : '/caddis:catchup');
+  const folder = kind === 'owner-gate' ? 'approvals' : 'needs';
+  return { id: f.id, kind, folder, repo: f.repo, title: f.title, why: f.why ?? 'It waits for you.', next, cmd, since: f.since, feed: f };
+}
+
+/** A release to PROD is always the first item. */
+const prodFirst = (items: InboxItem[]): InboxItem[] => items.sort((a, b) => Number(b.kind === 'prod') - Number(a.kind === 'prod'));
+
 export function deriveInbox(state: HubState, now: number): InboxModel {
   const items: InboxItem[] = [];
   const seen = new Set<string>();
@@ -267,6 +294,10 @@ export function deriveInbox(state: HubState, now: number): InboxModel {
       source: 'agents',
     });
   }
+
+  // A session the hub also sees is left out: the hub knows its state better.
+  const known = (f: FeedItem): boolean => f.kind === 'session' && state.sessions.some((s) => f.id.endsWith(`:${s.session_id}`));
+  for (const f of state.inbox?.items ?? []) if (!known(f)) add(feedItem(f));
 
   for (const repo of state.repos) {
     const label = repoLabel(repo);
@@ -407,7 +438,7 @@ export function deriveInbox(state: HubState, now: number): InboxModel {
     });
   }
 
-  return { items, tiles: deriveTiles(state, now, items) };
+  return { items: prodFirst(items), tiles: deriveTiles(state, now, items) };
 }
 
 // ---- Resolved history (localStorage, R29) ----
@@ -450,6 +481,13 @@ export function repoSourceDown(state: HubState, item: InboxItem): boolean {
   return false;
 }
 
+/** The all-repos list could not read the place of this item, so an item that is missing is not known to be gone. */
+const feedUnread = (state: HubState, item: InboxItem): boolean =>
+  (state.inbox?.errors ?? []).some((e) => {
+    if (!e.repo) return !/session/i.test(e.source) || item.kind === 'waiting';
+    return e.repo === item.repo && item.kind !== 'waiting' && (item.kind === 'question') === /question/i.test(e.source);
+  });
+
 /**
  * Keep the open items of a failing or stale source as they were, marked stale, until the source is back.
  * Without this, a `claude agents` failure would empty the session list and move every waiting item to Resolved.
@@ -459,11 +497,11 @@ export function withFrozen(prevOpen: Record<string, InboxItem>, items: InboxItem
   const current = new Set(items.map((i) => i.id));
   const out = items.map((i) => (i.stale ? { ...i, stale: false } : i));
   for (const [id, item] of Object.entries(prevOpen)) {
-    if (current.has(id) || !item.source) continue;
-    if (!sourceDown(state, item.source) && !repoSourceDown(state, item)) continue;
+    if (current.has(id)) continue;
+    if (!(item.feed && feedUnread(state, item)) && !(item.source && (sourceDown(state, item.source) || repoSourceDown(state, item)))) continue;
     out.push({ ...item, stale: true });
   }
-  return out;
+  return prodFirst(out);
 }
 
 /**

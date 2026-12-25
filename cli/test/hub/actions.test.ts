@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createActions, MAX_ACTIONS_PER_MINUTE, safeRepoId, utcSeconds } from '../../src/hub/actions.js';
 import { appendLine } from '../../src/hub/append.js';
 import { hubDir } from '../../src/hub/paths.js';
-import { startServer } from '../../src/hub/server.js';
+import { hostOf, startServer } from './hubServer.js';
 import { repoActions, type HubState, type RepoState } from '../../src/hub/state.js';
 import type { CoordinatorEntry } from '../../src/hub/sources/coordinator.js';
 
@@ -256,7 +256,7 @@ let key: string;
 function req(method: string, p: string, headers: Record<string, string> = {}, body?: string): Promise<Res> {
   return new Promise((resolve, reject) => {
     const r = http.request(
-      { host: '127.0.0.1', port: srv.port, method, path: p, headers: { host: `127.0.0.1:${srv.port}`, ...headers }, agent: false },
+      { host: '127.0.0.1', port: srv.port, method, path: p, headers: { host: hostOf(srv.port, p), ...headers }, agent: false },
       (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (c: Buffer) => chunks.push(c));
@@ -282,7 +282,7 @@ describe('POST /api/actions (R32)', () => {
   let auth: { cookie: string; tab: string; csrf: string };
   const headers = (over: Record<string, string | undefined> = {}): Record<string, string> => {
     const h: Record<string, string | undefined> = {
-      origin: `http://127.0.0.1:${srv.port}`,
+      origin: `http://${hostOf(srv.port)}`,
       cookie: auth.cookie,
       'x-csrf-token': auth.csrf,
       'x-caddis-hub-tab': auth.tab,

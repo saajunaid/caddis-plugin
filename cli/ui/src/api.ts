@@ -39,7 +39,7 @@ function safeStorage(): StorageLike | null {
 let memoryTab: string | null = null;
 
 /**
- * Run once at start. The login redirect sends `/#tab=<token>`. Read the token, keep it in localStorage: the origin is 127.0.0.1:<port>, so the token stays port-scoped; a new tab needs no new login.
+ * Run once at start. The login redirect sends `/#tab=<token>`. Read the token, keep it in localStorage: the origin is the page name of this hub start, so the token goes nowhere else; a new tab needs no new login.
  * (and in memory, in case storage is blocked), then remove the hash so it stays out of history and screenshots.
  */
 export function captureTab(
@@ -135,6 +135,8 @@ export interface ActionRefused {
 export async function postAction(body: ActionBody): Promise<ActionAccepted | ActionRefused> {
   const tab = getTab();
   if (!tab) return { ok: false, status: 401, error: 'unauthorized', reason: 'Signed out. Run caddis hub open.' };
+  // A lost answer does not say that nothing happened: the approval can be on GitHub already.
+  const look = body.action === 'approve_prod' ? ' Open the run to see its state.' : '';
   const send = async (): Promise<Response> =>
     fetch('/api/actions', {
       method: 'POST',
@@ -157,10 +159,11 @@ export async function postAction(body: ActionBody): Promise<ActionAccepted | Act
       ok: false,
       status: res.status,
       error: typeof data.error === 'string' ? data.error : 'failed',
-      reason: typeof data.reason === 'string' ? data.reason : `The hub answered ${res.status}.`,
+      reason: typeof data.reason === 'string' ? data.reason : `The hub answered ${res.status}.${look}`,
     };
-  } catch {
-    return { ok: false, status: 0, error: 'network', reason: 'The hub did not answer.' };
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 403) return { ok: false, status: 403, error: 'restarted', reason: 'The hub was restarted. Run caddis hub open.' };
+    return { ok: false, status: 0, error: 'network', reason: `The hub did not answer.${look}` };
   }
 }
 

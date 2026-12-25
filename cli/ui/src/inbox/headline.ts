@@ -15,8 +15,9 @@ const plural = (n: number, one: string, many: string): string => `${n} ${n === 1
 
 /** The sentence header of the Inbox and the Overview: what needs the owner, and one line of context. */
 export function headline(state: HubState, openCount: number, nowMs: number): Headline {
+  const unread = state.inbox && state.inbox.errors.length > 0;
   const title =
-    openCount === 0 ? 'Nothing needs you.' : openCount === 1 ? '1 thing needs you.' : `${openCount} things need you.`;
+    openCount === 0 ? (unread ? 'Not everything could be checked.' : 'Nothing needs you.') : openCount === 1 ? '1 thing needs you.' : `${openCount} things need you.`;
   const busy = state.sessions.filter((s) => isBusy(s.status)).length;
   const parts = [plural(busy, 'agent working', 'agents working')];
   const ship = shippedList(state, nowMs, 1)[0];

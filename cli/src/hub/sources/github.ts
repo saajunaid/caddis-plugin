@@ -190,11 +190,11 @@ class HttpError extends Error {
   }
 }
 
-const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
-const rec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
-const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.map(rec) : []);
+export const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
+export const rec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
+export const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.map(rec) : []);
 
-const findGh = (): Promise<string | null> => withTimeout(findBin('gh'), FIND_TIMEOUT_MS, 'finding gh');
+export const findGh = (): Promise<string | null> => withTimeout(findBin('gh'), FIND_TIMEOUT_MS, 'finding gh');
 
 async function defaultToken(spawn: SpawnFn, account: string): Promise<string | null> {
   const gh = await findGh();

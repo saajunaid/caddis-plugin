@@ -16,7 +16,7 @@ import { findScriptsDir } from '../scriptsDir.js';
 import { createActions } from '../../src/hub/actions.js';
 import { addRepos, normalizeRepoPath, resetHubCache } from '../../src/hub/config.js';
 import { hubDir } from '../../src/hub/paths.js';
-import { startServer } from '../../src/hub/server.js';
+import { hostOf, startServer } from './hubServer.js';
 import { createHub, safeRepoId, type HubState, type StateHub } from '../../src/hub/state.js';
 import type { AgentsSource } from '../../src/hub/sources/agents.js';
 import type { CollectorSource } from '../../src/hub/sources/collector.js';
@@ -122,7 +122,7 @@ const quiet = <T,>(data: T) => ({ refresh: async () => {}, get: () => ({ ok: tru
 function req(method: string, p: string, headers: Record<string, string> = {}, body?: string): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
   return new Promise((resolve, reject) => {
     const r = http.request(
-      { host: '127.0.0.1', port: srv.port, method, path: p, headers: { host: `127.0.0.1:${srv.port}`, ...headers }, agent: false },
+      { host: '127.0.0.1', port: srv.port, method, path: p, headers: { host: hostOf(srv.port, p), ...headers }, agent: false },
       (res) => {
         const chunks: Buffer[] = [];
         res.on('data', (c: Buffer) => chunks.push(c));
@@ -150,7 +150,7 @@ async function act(body: Record<string, unknown>): Promise<{ status: number; bod
     'POST',
     '/api/actions',
     {
-      origin: `http://127.0.0.1:${srv.port}`,
+      origin: `http://${hostOf(srv.port)}`,
       cookie: auth.cookie,
       'x-csrf-token': auth.csrf,
       'x-caddis-hub-tab': auth.tab,

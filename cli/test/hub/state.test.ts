@@ -166,7 +166,7 @@ describe('getState', () => {
     await h.refreshAll();
     const s = h.getState();
     expect(Object.keys(s).sort()).toEqual(
-      ['audit', 'generated_at', 'github_rate', 'guide', 'repos', 'schema', 'sessions', 'sources', 'spend', 'update_needed', 'versions'].sort(),
+      ['audit', 'generated_at', 'github_rate', 'guide', 'inbox', 'repos', 'schema', 'sessions', 'sources', 'spend', 'update_needed', 'versions'].sort(),
     );
     expect(s.schema).toBe(1);
     expect(s.generated_at).toBe('2026-10-24T10:00:00.000Z');
@@ -471,5 +471,22 @@ describe('H3 state: owner items, actions, quota (R36, R37, R40)', () => {
     await none.refreshAll();
     expect(none.getState().repos[0]!.actions).toMatchObject({ enabled: false, code: 'no_coordinator' });
     expect(none.getState().repos[0]!.actions.reason).toContain('No coordinator');
+  });
+});
+
+describe('the inbox list', () => {
+  it('is in the state, runs beside the collector, and is forced by Sync now', async () => {
+    const forced: boolean[] = [];
+    const feed = { items: [], errors: [{ source: 'inbox', repo: null, message: 'could not check: x' }] };
+    const h = hub({ inbox: { refresh: async (force = false) => void forced.push(force), get: () => feed } });
+    await h.refreshAll();
+    expect(forced).toEqual([false]);
+    await h.syncNow();
+    expect(forced).toContain(true);
+    expect(h.getState().inbox).toBe(feed);
+  });
+
+  it('no real script runs beside an injected collector', () => {
+    expect(hub().getState().inbox).toBeUndefined();
   });
 });

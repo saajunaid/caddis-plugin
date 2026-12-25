@@ -200,7 +200,7 @@ email
     finish(await emailCheck());
   });
 
-const hub = program.command('hub').description('the local caddis hub web server (127.0.0.1 only)');
+const hub = program.command('hub').description('the local caddis hub web server (this computer only)');
 
 hub
   .command('start')

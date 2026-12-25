@@ -19,6 +19,7 @@ import { addRepos, normalizeRepoPath, readConfig, readRegistry, repoKey } from '
 import { createAgentsSource, type AgentsSource, type SessionEntry } from './sources/agents.js';
 import { createCollectorSource, type CollectorSource, type Slot } from './sources/collector.js';
 import { createCoordinatorSource, type CoordinatorEntry, type CoordinatorSource } from './sources/coordinator.js';
+import { createInboxSource, type InboxFeed, type InboxSource } from './sources/inbox.js';
 import {
   createGithubSource,
   githubSignature,
@@ -122,6 +123,8 @@ export interface HubState {
   github_rate: Record<string, RateInfo>;
   /** The last audit lines: owner actions and refusals (R51). */
   audit: AuditEntry[];
+  /** What waits for the owner in all repos (`caddis_inbox.py`). */
+  inbox?: InboxFeed;
 }
 export interface HubOptions {
   home?: string;
@@ -130,6 +133,8 @@ export interface HubOptions {
   agents?: AgentsSource;
   github?: GithubSource;
   coordinator?: CoordinatorSource;
+  /** Default: the real script, but none beside an injected collector, so a test never runs it by accident. */
+  inbox?: InboxSource;
   versions?: () => Versions;
   /** The read-only `git fetch` of a repo. null: the hub never fetches. Default: the real `git`. */
   gitFetch?: GitFetcher | null;
@@ -320,6 +325,7 @@ export function createHub(opts: HubOptions = {}): StateHub {
     });
   const agents = opts.agents ?? createAgentsSource({ now, home });
   const coordinator = opts.coordinator ?? createCoordinatorSource({ home, now });
+  const inbox = opts.inbox ?? (opts.collector ? undefined : createInboxSource({ now }));
 
   let versionsCache: { at: number; value: Versions } | null = null;
   const versions = (): Versions => {
@@ -372,7 +378,10 @@ export function createHub(opts: HubOptions = {}): StateHub {
         await agents.refresh();
         registerSessionRepos();
       }),
-    collector: () => guarded('collector', () => collector.refresh()),
+    collector: () => {
+      if (inbox) launch(inbox.refresh());
+      return guarded('collector', () => collector.refresh());
+    },
     github: async () => {
       await guarded('github', () => github.refresh());
       safe(fetchOnGithubChange);
@@ -536,6 +545,7 @@ export function createHub(opts: HubOptions = {}): StateHub {
       guide: col.data?.guide ?? null,
       github_rate: gh.data?.rate ?? {},
       audit: readAudit(home),
+      inbox: inbox?.get(),
     };
   };
   async function refreshAll(): Promise<void> {
@@ -574,6 +584,7 @@ export function createHub(opts: HubOptions = {}): StateHub {
     getState,
     refreshAll,
     syncNow(): Promise<void> {
+      if (inbox) launch(inbox.refresh(true));
       syncing ??= (async () => {
         const results = await fetchMany(repoPaths(), false);
         for (const r of results) if (r.status === 'fetched') justFetched.add(keyOf(r.path));

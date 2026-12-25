@@ -7,7 +7,11 @@ import type { LocalAction } from './useActions';
  */
 export type ActionName = 'hotfix' | 'unhotfix' | 'hold' | 'release' | 'approve' | 'decline';
 
-export interface ActionBody {
+/** The PROD button: `check_prod` reads the run, `approve_prod` repeats its run id and head SHA. */
+export type ProdBody = { repo: string; run_id: number } & ({ action: 'check_prod' } | { action: 'approve_prod'; head_sha: string });
+export type ActionBody = QueueBody | ProdBody;
+
+export interface QueueBody {
   repo_id: string;
   action: ActionName;
   pr: number | null;
@@ -19,7 +23,7 @@ export interface ActionSpec {
   /** Local key: one per repo, action family and target. A new click on the same key replaces the old state. */
   key: string;
   label: string;
-  body: ActionBody;
+  body: QueueBody;
 }
 
 export const ACTION_LABEL: Record<ActionName, string> = {

@@ -6,7 +6,8 @@ import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_IDLE_MS } from '../../src/hub/auth.js';
-import { acceptsGzip, startServer, SESSION_COOKIE, MAX_BODY_BYTES } from '../../src/hub/server.js';
+import { acceptsGzip, SESSION_COOKIE, MAX_BODY_BYTES } from '../../src/hub/server.js';
+import { hostOf, startServer } from './hubServer.js';
 
 const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
@@ -39,7 +40,7 @@ function req(
         port: srv.port,
         method,
         path,
-        headers: { host: `127.0.0.1:${srv.port}`, ...headers },
+        headers: { host: hostOf(srv.port, path), ...headers },
         agent: false,
       },
       (res) => {
@@ -67,7 +68,7 @@ function rawGet(
         port: srv.port,
         method: 'GET',
         path,
-        headers: { host: `127.0.0.1:${srv.port}`, ...headers },
+        headers: { host: hostOf(srv.port, path), ...headers },
         agent: false,
       },
       (res) => {
@@ -83,7 +84,7 @@ function rawGet(
   });
 }
 
-const origin = (): string => `http://127.0.0.1:${srv.port}`;
+const origin = (): string => `http://${hostOf(srv.port)}`;
 const keyHdr = (): Record<string, string> => ({ 'x-caddis-hub-key': key });
 
 async function mintCode(): Promise<string> {
@@ -227,9 +228,9 @@ describe('Host check (every request)', () => {
     });
   }
 
-  it('accepts localhost:<port>', async () => {
+  it('refuses localhost:<port>', async () => {
     const r = await req('GET', '/api/health', { ...keyHdr(), host: `localhost:${srv.port}` });
-    expect(r.status).toBe(200);
+    expect(r.status).toBe(403);
   });
 
   it('refuses localhost. with a trailing dot', async () => {
@@ -486,7 +487,7 @@ describe('login with a one-time code', () => {
       });
       const out = await req('POST', '/api/logout', {
         cookie,
-        origin: `http://localhost:${srv.port}`,
+        origin: origin(),
         'x-csrf-token': csrf,
       });
       expect(out.status).toBe(200);
@@ -826,7 +827,7 @@ describe('Origin and CSRF on every non-GET', () => {
 
   it('a POST with another origin gets 403', async () => {
     const { cookie, csrf } = await login();
-    for (const o of ['http://evil.test', `https://127.0.0.1:${srv.port}`, `http://127.0.0.1:${srv.port + 1}`]) {
+    for (const o of ['http://evil.test', origin().replace('http:', 'https:'), `http://${hostOf(srv.port + 1)}`, `http://127.0.0.1:${srv.port}`, `http://localhost:${srv.port}`]) {
       const r = await req('POST', '/api/logout', { cookie, 'x-csrf-token': csrf, origin: o });
       expect(r.status, o).toBe(403);
     }
@@ -854,7 +855,7 @@ describe('Origin and CSRF on every non-GET', () => {
 
   it('a valid logout ends the session and clears the cookie', async () => {
     const { cookie, csrf, hdr } = await login();
-    const r = await req('POST', '/api/logout', { cookie, origin: `http://localhost:${srv.port}`, 'x-csrf-token': csrf });
+    const r = await req('POST', '/api/logout', { cookie, origin: origin(), 'x-csrf-token': csrf });
     expect(r.status).toBe(200);
     expect((r.headers['set-cookie'] as string[])[0]).toMatch(/Max-Age=0/);
     expect((await req('GET', '/api/state', hdr)).status).toBe(401);

@@ -417,3 +417,54 @@ describe('deriveInbox: a waiting agy session', () => {
     expect(item.cmd).toBe('conv-7ab');
   });
 });
+
+describe('the list from all repos (state.inbox)', () => {
+  const feed = (over: object) => ({
+    id: 'q', kind: 'question', repo: 'acme/tools', title: 't', why: 'w', recommendation: null, answers: [], url: null, since: null, run_id: null, ...over,
+  });
+  const withFeed = (items: object[], errors: object[] = []): HubState => ({ ...clone(load('full')), inbox: { items, errors } }) as HubState;
+  const prod = feed({ id: 'prod:acme/shop:1', kind: 'prod', repo: 'acme/shop', title: 'feat: x', url: 'https://github.com/acme/shop/actions/runs/1', run_id: 1 });
+
+  it('PROD is first, then what waits for the owner, then the rest', () => {
+    const s = withFeed([feed({ answers: ['Yes', 'No'], recommendation: 'Yes' }), feed({ id: 'pr:1', kind: 'pr' }), feed({ id: 'g', kind: 'gate' }), prod]);
+    const items = deriveInbox(s, at(s)).items;
+    expect(items.slice(0, 6).map((i) => i.kind)).toEqual(['prod', 'waiting', 'waiting', 'question', 'pr', 'owner-gate']);
+    expect(items[0]).toMatchObject({ folder: 'needs', cmd: prod.url });
+    expect(items[3]!.next).toMatch(/^Recommended: Yes\. Your options: Yes \/ No\. Answer it/);
+    expect(items[5]!.folder).toBe('approvals');
+  });
+
+  it('a session the hub sees too is shown once, and an unknown kind does not break the page', () => {
+    const s = withFeed([]);
+    const id = s.sessions[0]!.session_id;
+    s.inbox!.items = [feed({ id: `session:acme/shop:${id}`, kind: 'session' }), feed({ id: 'session:x:other', kind: 'session' }), feed({ id: 'n', kind: 'new' })] as never;
+    const got = deriveInbox(s, at(s)).items.map((i) => i.id);
+    expect(got).not.toContain(`session:acme/shop:${id}`);
+    expect(got).toEqual(expect.arrayContaining(['session:x:other', 'n']));
+  });
+
+  it('a run or PR stays, marked stale, while its repo cannot be read; it goes when the repo is read again', () => {
+    const before = withFeed([prod]);
+    const open = reconcile(emptyHistory(), deriveInbox(before, at(before)).items, 1).open;
+    const failing = withFeed([], [{ source: 'PROD runs', repo: 'acme/shop', message: 'could not check: PROD runs: x' }]);
+    expect(withFrozen(open, deriveInbox(failing, at(failing)).items, failing)[0]).toMatchObject({ id: prod.id, stale: true });
+    const other = withFeed([], [{ source: 'PRs', repo: 'acme/docs', message: 'could not check: PRs: x' }]);
+    expect(withFrozen(open, deriveInbox(other, at(other)).items, other).map((i) => i.id)).not.toContain(prod.id);
+  });
+
+  it('a hub that just started, or a repo list that cannot be read, resolves nothing', () => {
+    const q = feed({ id: 'q1' });
+    const before = withFeed([prod, q]);
+    const open = reconcile(emptyHistory(), deriveInbox(before, at(before)).items, 1).open;
+    const kept = (error: object): string[] => {
+      const s = withFeed([], [error]);
+      return withFrozen(open, deriveInbox(s, at(s)).items, s).filter((i) => i.feed).map((i) => i.id);
+    };
+    expect(kept({ source: 'inbox', repo: null, message: 'could not check: the list is not read yet' })).toEqual([prod.id, 'q1']);
+    expect(kept({ source: 'the hub repo list', repo: null, message: 'x' })).toEqual([prod.id, 'q1']);
+    // Sessions that cannot be read say nothing about runs and questions; PRs say nothing about questions.
+    expect(kept({ source: 'Claude sessions', repo: null, message: 'x' })).toEqual([]);
+    expect(kept({ source: 'PRs and runs', repo: 'acme/tools', message: 'x' })).toEqual([]);
+    expect(kept({ source: 'parked questions', repo: 'acme/tools', message: 'x' })).toEqual(['q1']);
+  });
+});

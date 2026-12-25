@@ -1,9 +1,12 @@
-import { AlertTriangle, Ban, Check, GitMerge, OctagonAlert, ShieldCheck, User } from 'lucide-react';
+import { AlertTriangle, Ban, Check, CircleHelp, GitMerge, GitPullRequest, OctagonAlert, Rocket, ShieldCheck, User } from 'lucide-react';
 import type { ItemKind } from './derive';
 
 type Kind = ItemKind | 'resolved';
 
 const TILE: Record<Kind, { Icon: typeof User; tone: string }> = {
+  prod: { Icon: Rocket, tone: 'red' },
+  question: { Icon: CircleHelp, tone: 'amber' },
+  pr: { Icon: GitPullRequest, tone: 'violet' },
   waiting: { Icon: User, tone: 'cyan' },
   'owner-gate': { Icon: ShieldCheck, tone: 'amber' },
   blocked: { Icon: Ban, tone: 'violet' },

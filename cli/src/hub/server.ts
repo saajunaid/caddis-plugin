@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import http from 'node:http';
 import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
@@ -8,7 +9,7 @@ import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import type { Actions } from './actions.js';
 import { MAX_ACTION_BODY_BYTES } from './actions.js';
-import { AuthStore, SESSION_MAX_MS, hostAllowed, originAllowed, parseCookies, safeEqual } from './auth.js';
+import { AuthStore, SESSION_MAX_MS, hostAllowed, hubProof, originAllowed, parseCookies, safeEqual } from './auth.js';
 import { findPhaseSection, stripPhaseText } from './phaseText.js';
 
 export const SESSION_COOKIE = 'caddis_hub_session';
@@ -22,6 +23,11 @@ export const MAX_BODY_BYTES = 16 * 1024;
 export const SYNC_WAIT_MS = 60_000;
 /** The server key must be at least this long (R19: 32 random bytes). */
 export const MIN_KEY_BYTES = 32;
+
+/** The routes of the CLI. They answer only at `127.0.0.1`; every other route answers only at the random page name. */
+const CLI_ROUTES = ['/api/hub/whoami', '/api/health', '/api/hub/code', '/api/hub/stop'];
+/** The errors of a listen on `::1` on a machine that has no IPv6 loopback. */
+const NO_IPV6 = ['EADDRNOTAVAIL', 'EAFNOSUPPORT'];
 
 /** R19, verbatim. */
 export const CSP =
@@ -88,7 +94,8 @@ export interface ServerOptions {
   now?: () => number;
   /**
    * A random id for this server run, also in `hub.lock`. `GET /api/hub/whoami` returns it with no auth, so the
-   * CLI can check that the port really is this hub before it sends the key. Not set: the route answers 404.
+   * CLI can check that the port really is this hub before it sends the key: with `?challenge=` it adds a proof that
+   * the hub holds the key. Not set: the route answers 404.
    */
   instance?: string;
   /** The built UI folder (R26). Default: `dist/ui` of this package. Tests pass a fixture folder. */
@@ -233,7 +240,10 @@ function keyOk(req: http.IncomingMessage, key: string): boolean {
 }
 
 /**
- * Start the hub HTTP server on 127.0.0.1 (R18, R19, R20).
+ * Start the hub HTTP server on 127.0.0.1 and ::1 (R18, R19, R20).
+ * The page lives at `http://<random>.localhost:<port>`, a new name for each start. On a shared machine another account can
+ * listen on the port while the hub is stopped, and keep a script or a service worker on that origin: with a new name, such
+ * an origin is worth nothing. A browser can ask for the name at either loopback address, so the hub holds both.
  * Every request passes the Host check first. Then:
  * - `GET /api/health`, `POST /api/hub/code`, `POST /api/hub/stop`: the key header only (no cookie).
  * - every other non-GET: Origin, then session, then CSRF token.
@@ -252,6 +262,9 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
   const { key, versions } = opts;
   const uiDir = opts.uiDir ?? defaultUiDir();
   let port = opts.port;
+  /** It leaves the hub only in the reply to the key holder (`POST /api/hub/code`). */
+  const name = randomBytes(16).toString('hex');
+  const pageHost = (): string => `${name}.localhost:${port}`;
 
   const sessionOf = (req: http.IncomingMessage) => auth.getSession(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
   const tabSessionOf = (req: http.IncomingMessage) => {
@@ -276,17 +289,21 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
     if (path.startsWith('/api/') || path === '/login') res.setHeader('Cache-Control', 'no-store');
 
     // Host check on every request, before anything else (DNS rebinding).
-    if (!hostAllowed(req.headers.host, port)) {
+    if (!hostAllowed(req.headers.host, CLI_ROUTES.includes(path) ? `127.0.0.1:${port}` : pageHost())) {
       // A refused /login still uses up its code: the code is consumed even when the request fails.
       if (path === '/login') auth.discardCode(url.searchParams.get('code') ?? '');
-      fail(res, 403, 'bad_host');
+      if (path.startsWith('/api/')) return fail(res, 403, 'bad_host');
+      res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('This address does not open the hub, or the hub was restarted. Run caddis hub open.');
       return;
     }
 
-    // Identity probe: no key, no cookie. It reveals the instance id only (not a secret).
+    // Identity probe: no key, no cookie. It reveals the instance id (not a secret) and the proof.
     if (path === '/api/hub/whoami' && method === 'GET') {
       if (!opts.instance) return fail(res, 404, 'not_found');
-      return send(res, 200, { instance: opts.instance });
+      const challenge = url.searchParams.get('challenge') ?? '';
+      const proof = /^[0-9a-f]{32}$/.test(challenge) ? hubProof(key, opts.instance, challenge) : undefined;
+      return send(res, 200, { instance: opts.instance, proof });
     }
 
     // Key-header routes. They never accept a session cookie.
@@ -306,7 +323,7 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
         throw e;
       }
       const code = auth.mintCode();
-      return send(res, 200, { schema: 1, code, expires_at: auth.codeExpiresAt() });
+      return send(res, 200, { schema: 1, code, name, expires_at: auth.codeExpiresAt() });
     }
     if (path === '/api/hub/stop' && method === 'POST') {
       // Same exemption as /api/hub/code: a local CLI call (`caddis hub stop`), key header only.
@@ -326,14 +343,15 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
     if (method !== 'GET') {
       // Every non-GET: exact Origin, then a session, then the session's CSRF token.
       const origin = req.headers.origin;
-      if (!originAllowed(typeof origin === 'string' ? origin : undefined, port)) return fail(res, 403, 'bad_origin');
+      if (!originAllowed(typeof origin === 'string' ? origin : undefined, pageHost())) return fail(res, 403, 'bad_origin');
       const session = sessionOf(req);
       if (!session) return fail(res, 401, 'unauthorized');
       const token = req.headers[CSRF_HEADER];
       if (typeof token !== 'string' || !safeEqual(token, session.csrf)) return fail(res, 403, 'bad_csrf');
       if (path === '/api/actions' && method === 'POST' && opts.actions) {
         // R32: an action also needs the per-tab token, so a cookie replayed from another localhost port cannot act.
-        if (!tabSessionOf(req)) return fail(res, 401, 'unauthorized');
+        const signedIn = tabSessionOf(req);
+        if (!signedIn) return fail(res, 401, 'unauthorized');
         const type = String(req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
         if (type !== 'application/json') return fail(res, 415, 'json_only');
         let raw: Buffer;
@@ -349,7 +367,9 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
         } catch {
           return fail(res, 400, 'bad_json');
         }
-        const reply = await opts.actions.submit(body);
+        const reply = await opts.actions.submit(body, !signedIn.restored);
+        // The approved run leaves the inbox list with the next read, so read it now.
+        if (reply.status === 202 && (body as { action?: unknown }).action === 'approve_prod') void opts.onSync?.().catch(() => undefined);
         return send(res, reply.status, reply.body);
       }
       try {
@@ -455,33 +475,46 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
     return fail(res, 404, 'not_found');
   }
 
-  const server = http.createServer((req, res) => {
-    handle(req, res).catch(() => {
-      if (!res.headersSent) fail(res, 500, 'internal');
-      else res.destroy();
+  const servers: http.Server[] = [];
+  const listen = async (address: string): Promise<void> => {
+    const server = http.createServer((req, res) => {
+      handle(req, res).catch(() => {
+        if (!res.headersSent) fail(res, 500, 'internal');
+        else res.destroy();
+      });
     });
-  });
-  server.headersTimeout = 10_000;
-  server.requestTimeout = 15_000;
-
-  await new Promise<void>((resolve, reject) => {
-    const onError = (e: Error): void => reject(e);
-    server.once('error', onError);
-    server.listen(opts.port, host, () => {
-      server.off('error', onError);
-      resolve();
+    server.headersTimeout = 10_000;
+    server.requestTimeout = 15_000;
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, address, () => {
+        server.off('error', reject);
+        resolve();
+      });
     });
-  });
-  const addr = server.address() as AddressInfo;
-  port = addr.port;
-
-  return {
-    port,
-    address: addr.address,
-    close: () =>
-      new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeAllConnections();
-      }),
+    servers.push(server);
   };
+  const close = async (): Promise<void> => {
+    await Promise.all(
+      servers.map((s) => new Promise<void>((resolve) => {
+        s.close(() => resolve());
+        s.closeAllConnections();
+      })),
+    );
+  };
+
+  await listen(host);
+  const addr = servers[0]!.address() as AddressInfo;
+  port = addr.port;
+  try {
+    await listen('::1');
+  } catch (e) {
+    // No such address on this machine: nobody can listen there. Any other error means that another program can hold it.
+    if (!NO_IPV6.includes((e as NodeJS.ErrnoException).code ?? '')) {
+      await close();
+      throw e;
+    }
+  }
+
+  return { port, address: addr.address, close };
 }

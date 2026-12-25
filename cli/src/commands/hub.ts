@@ -4,7 +4,7 @@
  * - `serve` runs the server in the foreground. It holds `hub.lock` while it runs.
  * - `start` spawns a hidden, detached `caddis hub serve` and waits for its health check.
  * - `stop` asks the server to exit (key header). When it does not answer, it kills the pid.
- * - The CLI sends the key only to a port whose `GET /api/hub/whoami` answers the lock's `instance`.
+ * - The CLI sends the key only to a port whose `GET /api/hub/whoami` proves that it holds the key (an HMAC of a random challenge).
  * - `status` asks for health. Exit 1 when the hub is down.
  * - `open` gets a one-time login code and opens the browser. It always prints the URL.
  *
@@ -33,6 +33,7 @@ import { createRestarter, readInstalledVersion, type RestartDeps } from '../hub/
 import { createUpdater, fetchLatestVersion, INSTALL_TIMEOUT_MS, type UpdateDeps } from '../hub/selfUpdate.js';
 import { createActions } from '../hub/actions.js';
 import { readBenchmarks } from '../hub/benchmarks.js';
+import { hubProof, safeEqual } from '../hub/auth.js';
 import { KEY_HEADER, startServer } from '../hub/server.js';
 import { createHub, type StateHub } from '../hub/state.js';
 import { run } from '../util/exec.js';
@@ -103,7 +104,6 @@ const TOOL_TIMEOUT_MS = 15_000;
 class HubError extends Error {}
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
-const hubUrl = (port: number): string => `http://127.0.0.1:${port}/`;
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 function defaultVersions(): Record<string, string> {
@@ -139,7 +139,7 @@ interface HubResponse {
 
 /**
  * One request to the local hub. `key` null: no key header (whoami). Null on any network error or timeout.
- * Callers send a key only to a port that answered whoami with the lock's instance.
+ * Callers send a key only to a port that passed `ownHub`.
  */
 function hubRequest(
   method: string,
@@ -255,16 +255,21 @@ export async function processStartMs(pid: number): Promise<number | null> {
   return Number.isNaN(t) ? null : t;
 }
 
-/** The instance id that answers on this port, or null. No key is sent. */
-async function whoami(port: number): Promise<string | null> {
-  const r = await hubRequest('GET', port, '/api/hub/whoami', null, WHOAMI_TIMEOUT_MS);
-  const id = r?.status === 200 ? r.body.instance : undefined;
-  return typeof id === 'string' ? id : null;
+/**
+ * True when the hub of this lock answers on its port. No key is sent: the listener must prove that it holds the key.
+ * The instance alone proves nothing, because whoami tells it to every account on the machine.
+ */
+async function ownHub({ port, instance }: LockInfo, key: string | null): Promise<boolean> {
+  if (!key || !instance || port <= 0) return false;
+  const challenge = randomBytes(16).toString('hex');
+  const r = await hubRequest('GET', port, `/api/hub/whoami?challenge=${challenge}`, null, WHOAMI_TIMEOUT_MS);
+  const proof = r?.status === 200 ? r.body?.proof : undefined;
+  return typeof proof === 'string' && safeEqual(proof, hubProof(key, instance, challenge));
 }
 
 type HubState =
   | { kind: 'none' }
-  /** The lock port answers whoami with the lock's instance. Only then may the CLI send the key. */
+  /** The lock port passed `ownHub`. Only then may the CLI send the key. */
   | { kind: 'running'; lock: LockInfo }
   /** A young lock of a process that started before the lock: a serve that is not listening yet. */
   | { kind: 'starting'; lock: LockInfo }
@@ -296,7 +301,7 @@ async function inspect(deps: HubDeps, lock: LockInfo | null = readLock(deps.home
   const home = deps.home ?? caddisHome();
   if (!lock) return { kind: 'none' };
   if (!holderAlive(lock, home, deps.alive ?? pidAlive)) return { kind: 'stale', lock };
-  if (lock.instance && lock.port > 0 && (await whoami(lock.port)) === lock.instance) return { kind: 'running', lock };
+  if (await ownHub(lock, readKeyQuiet(home))) return { kind: 'running', lock };
   // A reused pid always starts after the old process died, so after the lock was written: the start time
   // proves identity, whatever the lock's age.
   if ((await sameProcess(lock, deps)) === 'other') return { kind: 'stale', lock };
@@ -370,8 +375,10 @@ export async function startHub(deps: HubDeps = {}): Promise<RunningHub> {
     });
   } catch (e) {
     releaseLock(process.pid, home);
-    if ((e as NodeJS.ErrnoException).code === 'EADDRINUSE') {
-      throw new HubError(`port ${port} is in use by another program: free it or set "port" in the hub config.json`);
+    const { code, address = '127.0.0.1' } = e as NodeJS.ErrnoException & { address?: string };
+    // Windows answers EACCES when another account holds the port for itself.
+    if (code === 'EADDRINUSE' || code === 'EACCES') {
+      throw new HubError(`port ${port} on ${address} is in use by another program: free it or set "port" in the hub config.json`);
     }
     throw e;
   }
@@ -433,7 +440,7 @@ export async function hubServe(deps: ServeDeps = {}): Promise<number> {
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
   process.once('exit', onExit);
-  line(`caddis hub serving on ${hubUrl(hub.port)} (pid ${process.pid}); stop it with: caddis hub stop`);
+  line(`caddis hub serving on port ${hub.port} (pid ${process.pid}); stop it with: caddis hub stop`);
 
   const pkgRoot = packageInfo().root;
   // The child runs the code next to the package.json that was read, so the version read and the code run match.
@@ -455,8 +462,7 @@ export async function hubServe(deps: ServeDeps = {}): Promise<number> {
     probe: async (child) => {
       const lock = readLock(home);
       const key = readKeyQuiet(home);
-      if (!lock || !key || lock.pid !== child.pid || lock.port <= 0 || !lock.instance) return null;
-      if ((await whoami(lock.port)) !== lock.instance) return null;
+      if (!lock || !key || lock.pid !== child.pid || !(await ownHub(lock, key))) return null;
       const h = await hubRequest('GET', lock.port, '/api/health', key, 1_000);
       const v = (h?.body.versions as Record<string, unknown> | undefined)?.cli;
       return h?.status === 200 && typeof v === 'string' ? v : null;
@@ -559,11 +565,10 @@ export async function hubStart(deps: HubDeps = {}): Promise<number> {
       return 1;
     }
     const lock = readLock(home);
-    // Send the key only to the port that answers our child's instance.
-    if (lock && lock.pid === child.pid && lock.port > 0 && lock.instance && (await whoami(lock.port)) === lock.instance) {
+    if (lock && lock.pid === child.pid && (await ownHub(lock, key))) {
       const h = await hubRequest('GET', lock.port, '/api/health', key, 1_000);
       if (h?.status === 200) {
-        line(`caddis hub running on ${hubUrl(lock.port)}`);
+        line(`caddis hub running on port ${lock.port}`);
         line('open it with: caddis hub open');
         return 0;
       }
@@ -577,7 +582,7 @@ export async function hubStart(deps: HubDeps = {}): Promise<number> {
   return 1;
 }
 
-/** The running hub's lock and key, or null when it is down. The key goes only to a port that passed whoami. */
+/** The running hub's lock and key, or null when it is down. The key goes only to a port that passed `ownHub`. */
 async function runningHub(deps: HubDeps): Promise<{ lock: LockInfo; key: string; body: Record<string, unknown> } | null> {
   const home = deps.home ?? caddisHome();
   const st = await inspect(deps);
@@ -619,7 +624,7 @@ export async function hubStatus(opts: HubDeps & { json?: boolean } = {}): Promis
     return 0;
   }
   const started = Date.parse(hub.lock.started_at);
-  line(`caddis hub running on ${hubUrl(hub.lock.port)}`);
+  line(`caddis hub running on port ${hub.lock.port}`);
   line(`  pid ${hub.lock.pid}, uptime ${Number.isNaN(started) ? 'unknown' : formatUptime(now() - started)}`);
   line(`  versions: ${Object.entries(versions).map(([k, v]) => `${k} ${v}`).join(', ')}`);
   return 0;
@@ -694,13 +699,13 @@ export async function hubOpen(deps: HubDeps = {}): Promise<number> {
     return 1;
   }
   const r = await hubRequest('POST', hub.lock.port, '/api/hub/code', hub.key, HEALTH_TIMEOUT_MS);
-  const code = r?.status === 200 ? r.body.code : undefined;
+  const { code, name } = r?.status === 200 ? r.body : {};
   // Check the format here, so the cmd.exe safety of the URL does not depend on the server.
-  if (typeof code !== 'string' || !CODE_RE.test(code)) {
+  if (typeof code !== 'string' || !CODE_RE.test(code) || typeof name !== 'string' || !/^[0-9a-f]{32}$/.test(name)) {
     errorLine(`caddis hub did not give a valid login code (HTTP ${r?.status ?? 'no answer'})`);
     return 1;
   }
-  const url = `${hubUrl(hub.lock.port)}login?code=${code}`;
+  const url = `http://${name}.localhost:${hub.lock.port}/login?code=${code}`;
   const expires = Date.parse(String(r?.body.expires_at ?? ''));
   const secs = Number.isNaN(expires) ? 60 : Math.round((expires - now()) / 1000);
   line(url);

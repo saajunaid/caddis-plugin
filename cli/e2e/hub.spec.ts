@@ -34,9 +34,9 @@ test.describe('sign in and render', () => {
   });
 
   test('the CSP header comes with the page and fonts load from self', async ({ page, openHub }) => {
-    const { port } = await openHub('full');
-    const res = await page.request.get(`http://127.0.0.1:${port}/`);
-    expect(res.headers()['content-security-policy']).toContain("default-src 'self'");
+    await openHub('full');
+    const csp = await page.evaluate(async () => (await fetch('/')).headers.get('content-security-policy'));
+    expect(csp).toContain("default-src 'self'");
     const fonts = await page.evaluate(async () => {
       await document.fonts.ready;
       return [...document.fonts].filter((f) => f.status === 'loaded').length;
@@ -45,11 +45,27 @@ test.describe('sign in and render', () => {
   });
 
   test('without a session the page asks for sign in and shows no data', async ({ page, openHub }) => {
-    const { port } = await openHub('full');
+    await openHub('full');
     await page.context().clearCookies();
-    await page.goto(`http://127.0.0.1:${port}/`);
+    await page.goto(new URL('/', page.url()).href);
     await expect(page.getByTestId('signin')).toContainText('caddis hub open');
     await expect(page.getByTestId('inbox-item')).toHaveCount(0);
+  });
+
+  test('a tab from before a hub restart says so, shows no data and does not reload', async ({ page, openHub }) => {
+    const hub = await openHub('full');
+    let loads = 0;
+    page.on('framenavigated', () => (loads += 1));
+    await hub.restart();
+    await page.clock.fastForward(11_000);
+    await expect(page.getByTestId('signin')).toContainText('The hub was restarted. Run caddis hub open to sign in.');
+    await expect(page.getByTestId('inbox-item')).toHaveCount(0);
+    for (let i = 0; i < 5; i++) await page.clock.fastForward(11_000);
+    await expect(page.getByTestId('signin')).toBeVisible();
+    expect(loads).toBe(0);
+    // A manual reload gets the hub's own text, not the page.
+    expect((await page.reload())?.status()).toBe(403);
+    await expect(page.locator('body')).toContainText('Run caddis hub open');
   });
 });
 

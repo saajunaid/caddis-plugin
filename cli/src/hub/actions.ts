@@ -5,11 +5,14 @@
  * request line to `<hub>/repos/<repo-id>/requests.jsonl`, which the repo's coordinator applies with
  * `caddis_coordinate.py intake`, and one line to `<hub>/audit.jsonl`. Every check here runs against the state the
  * owner sees: the registry, the cached GitHub PR list and the coordinator file. Intake checks the live head again.
+ * One exception: the PROD button (`prod.ts`) approves one waiting run on GitHub, after a second confirmation.
  */
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { appendLine } from './append.js';
 import { auditPath, hubHome } from './paths.js';
+import { createProd, prodNote } from './prod.js';
+import { spawnBounded, type SpawnFn } from './spawn.js';
 import { safeRepoId, type HubState, type RepoState } from './state.js';
 
 export const ACTIONS = ['hotfix', 'unhotfix', 'hold', 'release', 'approve', 'decline'] as const;
@@ -32,10 +35,15 @@ export interface ActionsOptions {
   getState: () => HubState | Promise<HubState>;
   now?: () => number;
   randomId?: () => string;
+  /** Runs `gh` for the PROD button. Tests pass a fake. */
+  spawn?: SpawnFn;
 }
 export interface Actions {
-  /** Check one action body and, when it passes, write its request. Never throws. */
-  submit(body: unknown): Promise<ActionReply>;
+  /**
+   * Check one action body and, when it passes, write its request. Never throws.
+   * `fresh`: the owner signed in since this hub started. The PROD button needs it.
+   */
+  submit(body: unknown, fresh?: boolean): Promise<ActionReply>;
 }
 
 /** `YYYY-MM-DDTHH:MM:SSZ`, the format `caddis_coordinate.py` parses. */
@@ -119,9 +127,12 @@ export function createActions(opts: ActionsOptions): Actions {
   const auditFile = (): string => auditPath(opts.home);
   let recent: number[] = [];
 
+  const writeAudit = (entry: Record<string, unknown>): Promise<void> =>
+    appendLine(auditFile(), JSON.stringify({ v: 1, at: utcSeconds(now()), ...entry }));
+  const prod = createProd(opts.getState, now, opts.spawn ?? spawnBounded, writeAudit);
   const audit = async (entry: Record<string, unknown>): Promise<void> => {
     try {
-      await appendLine(auditFile(), JSON.stringify({ v: 1, at: utcSeconds(now()), ...entry }));
+      await writeAudit(entry);
     } catch {
       /* the audit line is best effort; the request line is the record that acts */
     }
@@ -141,13 +152,18 @@ export function createActions(opts: ActionsOptions): Actions {
   };
 
   return {
-    async submit(raw: unknown): Promise<ActionReply> {
+    async submit(raw: unknown, fresh = false): Promise<ActionReply> {
+      const o = raw as Record<string, unknown> | null;
+      const isProd = o?.action === 'check_prod' || o?.action === 'approve_prod';
       const t = now();
       recent = recent.filter((x) => t - x < 60_000);
       if (recent.length >= MAX_ACTIONS_PER_MINUTE) {
-        return { status: 429, body: { schema: 1, error: 'rate_limited', reason: 'Too many actions in one minute. Wait, then try again.' } };
+        const reason = 'Too many actions in one minute. Wait, then try again.';
+        if (isProd) await audit({ ...prodNote(o), result: 'refused', reason });
+        return { status: 429, body: { schema: 1, error: 'rate_limited', reason } };
       }
       recent.push(t);
+      if (isProd) return prod(o, fresh);
       let body: Body;
       try {
         body = parseBody(raw);

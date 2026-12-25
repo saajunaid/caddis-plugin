@@ -1,11 +1,12 @@
 import http from 'node:http';
 import net from 'node:net';
-import { mkdtempSync, rmSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, readdirSync, existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lockPath, keyPath, configPath } from '../../src/hub/paths.js';
+import { hubProof } from '../../src/hub/auth.js';
 import { readLock } from '../../src/hub/lock.js';
 import { writeJsonAtomic, resetHubCache } from '../../src/hub/config.js';
 import { packageInfo } from '../../src/util/pkg.js';
@@ -228,6 +229,39 @@ describe('serve (in process)', () => {
   });
 });
 
+describe('a taken port', () => {
+  it.each(['127.0.0.1', '::1'])('serve says which address is taken, and leaves no lock (%s)', async (address) => {
+    const s = net.createServer();
+    const listening = await new Promise<boolean>((r) => s.once('error', () => r(false)).listen(0, address, () => r(true)));
+    if (!listening) return; // no IPv6 loopback on this machine
+    const { port } = s.address() as net.AddressInfo;
+    try {
+      expect(await hubServe(deps({ port }))).toBe(1);
+      expect(stderr()).toContain(`port ${port} on ${address} is in use by another program`);
+      expect(existsSync(lockPath(home))).toBe(false);
+    } finally {
+      s.close();
+    }
+  });
+});
+
+describe('the page name', () => {
+  it('is not in the lock file, the status, the log or the start text', async () => {
+    const { spawn } = inProcessSpawner();
+    expect(await hubStart(deps({ spawn, entry: 'cli-entry.js' }))).toBe(0);
+    await hubStatus(deps());
+    await hubStatus({ ...deps(), json: true });
+    const seen = stdout() + stderr() + readFileSync(lockPath(home), 'utf8');
+    const opened: string[] = [];
+    await hubOpen(deps({ opener: async (u) => (opened.push(u), true) }));
+    const name = new URL(opened[0]!).hostname.split('.')[0]!;
+    expect(name).toMatch(/^[0-9a-f]{32}$/);
+    expect(seen).not.toContain(name);
+    const files = readdirSync(path.dirname(lockPath(home))).map((f) => readFileSync(path.join(path.dirname(lockPath(home)), f), 'utf8'));
+    expect(files.join()).not.toContain(name);
+  });
+});
+
 describe('start', () => {
   it('spawns `hub serve`, waits for health, prints the URL and the open hint', async () => {
     const { spawn, calls } = inProcessSpawner();
@@ -235,7 +269,7 @@ describe('start', () => {
     expect(code).toBe(0);
     expect(calls).toEqual([[process.execPath, 'cli-entry.js', 'hub', 'serve']]);
     const port = readLock(home)!.port;
-    expect(stdout()).toContain(`caddis hub running on http://127.0.0.1:${port}/`);
+    expect(stdout()).toContain(`caddis hub running on port ${port}`);
     expect(stdout()).toContain('open it with: caddis hub open');
     expect(stdout() + stderr()).not.toContain(key());
   });
@@ -302,7 +336,7 @@ describe('status', () => {
     t += 125_000;
     expect(await hubStatus(deps({ now: () => t }))).toBe(0);
     const s = stdout();
-    expect(s).toContain(`http://127.0.0.1:${h.port}/`);
+    expect(s).toContain(`caddis hub running on port ${h.port}`);
     expect(s).toContain(`pid ${process.pid}`);
     expect(s).toContain('0.0.0-test');
     expect(s).toMatch(/uptime 2m 5s/);
@@ -453,6 +487,24 @@ describe('lock identity: a reused pid held by an unrelated node process', () => 
     expect(sentKey(f)).toBe(false);
   }, 30_000);
 
+  it('a listener that repeats the instance of our dead hub never gets the key', async () => {
+    // whoami tells the instance to every account, so another program can answer it after our hub is gone.
+    await makeKey();
+    const f = await fakeHub((_req, res) => json(res, 200, { instance: INSTANCE, proof: 'ab'.repeat(32), ok: true, versions, code: 'x', name: 'ab'.repeat(16) }));
+    const c = await unrelatedNode();
+    writeLockFile(c.pid!, f.port, { instance: INSTANCE });
+    const opened: string[] = [];
+    expect(await hubStatus(deps())).toBe(1);
+    expect(await hubOpen(deps({ opener: async (u) => (opened.push(u), true) }))).toBe(1);
+    expect(opened).toEqual([]);
+    expect(await hubStop(deps({ stopWaitMs: 300 }))).toBe(0);
+    writeLockFile(c.pid!, f.port, { instance: INSTANCE });
+    const { spawn: sp } = inProcessSpawner();
+    expect(await hubStart(deps({ spawn: sp }))).toBe(0);
+    expect(f.seen.length).toBeGreaterThan(0);
+    expect(sentKey(f)).toBe(false);
+  }, 30_000);
+
   it('stop does not kill it, removes the stale lock, and never sends the key', async () => {
     await makeKey();
     const f = await fakeHub((_req, res) => json(res, 404, { error: 'not_found' }));
@@ -495,12 +547,16 @@ describe('lock identity: a reused pid held by an unrelated node process', () => 
     expect(calls).toHaveLength(0);
   });
 
-  it('open refuses a login code with characters outside [A-Za-z0-9_-]', async () => {
+  it.each([
+    ['login code', { code: 'a&calc', name: 'ab'.repeat(16) }],
+    ['page name', { code: 'abc', name: 'a&calc' }],
+  ])('open refuses a %s with other characters than it can have', async (_name, bad) => {
     await makeKey();
     const f = await fakeHub((req, res) => {
-      if (req.url === '/api/hub/whoami') return json(res, 200, { instance: INSTANCE });
+      const challenge = /^\/api\/hub\/whoami\?challenge=(.+)$/.exec(req.url ?? '')?.[1];
+      if (challenge) return json(res, 200, { instance: INSTANCE, proof: hubProof(key(), INSTANCE, challenge) });
       if (req.url === '/api/health') return json(res, 200, { schema: 1, ok: true, versions });
-      return json(res, 200, { schema: 1, code: 'a&calc', expires_at: new Date(Date.now() + 60_000).toISOString() });
+      return json(res, 200, { schema: 1, code: bad.code, name: bad.name, expires_at: new Date(Date.now() + 60_000).toISOString() });
     });
     writeLockFile(424_242, f.port, { instance: INSTANCE });
     const opened: string[] = [];
@@ -531,21 +587,22 @@ describe('open', () => {
     expect(await hubOpen(deps({ opener }))).toBe(0);
     expect(opened).toHaveLength(1);
     const url = opened[0]!;
-    expect(url).toMatch(new RegExp(`^http://127\\.0\\.0\\.1:${h.port}/login\\?code=[A-Za-z0-9_-]+$`));
+    expect(url).toMatch(new RegExp(`^http://[0-9a-f]{32}\\.localhost:${h.port}/login\\?code=[A-Za-z0-9_-]+$`));
     expect(stdout()).toContain(url);
     expect(stdout()).toMatch(/60 s/);
     expect(url.includes(key())).toBe(false);
     expect(stdout() + stderr()).not.toContain(key());
     // The code works once.
     const p = new URL(url).pathname + new URL(url).search;
-    expect((await get(h.port, p)).status).toBe(303);
-    expect((await get(h.port, p)).status).toBe(401);
+    const { host } = new URL(url);
+    expect((await get(h.port, p, { host })).status).toBe(303);
+    expect((await get(h.port, p, { host })).status).toBe(401);
   });
 
   it('prints the URL and exits 0 when no browser opens', async () => {
     const h = await serveInProcess();
     expect(await hubOpen(deps({ opener: async () => false }))).toBe(0);
-    expect(stdout()).toContain(`http://127.0.0.1:${h.port}/login?code=`);
+    expect(stdout()).toMatch(new RegExp(`http://[0-9a-f]{32}\\.localhost:${h.port}/login\\?code=`));
     expect(stdout()).toMatch(/open this URL/);
   });
 
@@ -589,16 +646,17 @@ describe('state (H1.7)', () => {
     const state = { ...fakeState(), start: () => void calls.push('start'), stop: () => void calls.push('stop') };
     const h = await serveInProcess({ state });
     expect(calls).toEqual(['start']);
-    expect((await raw(h.port, '/api/state')).status).toBe(401);
     const opened: string[] = [];
     await hubOpen(deps({ opener: async (u) => (opened.push(u), true) }));
     const u = new URL(opened[0]!);
-    const login = await raw(h.port, u.pathname + u.search);
+    const { host } = u;
+    expect((await raw(h.port, '/api/state', { host })).status).toBe(401);
+    const login = await raw(h.port, u.pathname + u.search, { host });
     expect(login.status).toBe(303);
     const tab = /^\/#tab=([A-Za-z0-9_-]{43})$/.exec(login.location)?.[1] ?? '';
     expect(tab).not.toBe('');
-    expect((await raw(h.port, '/api/state', { cookie: login.cookie })).status).toBe(401); // the cookie alone (I2)
-    const res = await raw(h.port, '/api/state', { cookie: login.cookie, 'x-caddis-hub-tab': tab });
+    expect((await raw(h.port, '/api/state', { host, cookie: login.cookie })).status).toBe(401); // the cookie alone (I2)
+    const res = await raw(h.port, '/api/state', { host, cookie: login.cookie, 'x-caddis-hub-tab': tab });
     expect(res.status).toBe(200);
     expect(JSON.parse(res.body)).toMatchObject({ schema: 1, update_needed: false, repos: [], spend: null });
     await h.stop();

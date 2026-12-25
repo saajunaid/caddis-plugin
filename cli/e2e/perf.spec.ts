@@ -178,8 +178,8 @@ async function hoverFrames(page: Page, selector: string): Promise<number[]> {
 
 async function signIn(page: Page, srv: HubServer, key: string): Promise<void> {
   const res = await fetch(`http://127.0.0.1:${srv.port}/api/hub/code`, { method: 'POST', headers: { [KEY_HEADER]: key } });
-  const { code } = (await res.json()) as { code: string };
-  await page.goto(`http://127.0.0.1:${srv.port}/login?code=${code}`);
+  const { code, name } = (await res.json()) as { code: string; name: string };
+  await page.goto(`http://${name}.localhost:${srv.port}/login?code=${code}`);
   await expect(page.getByTestId('data-age')).toContainText('Updated');
 }
 

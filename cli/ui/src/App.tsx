@@ -62,12 +62,14 @@ export function App(): JSX.Element {
     setFavicon(count > 0);
   }, [count]);
 
+  const signedOut = error === 'unauthorized' || error === 'restarted';
   let body: JSX.Element;
-  if (error === 'unauthorized') {
+  if (signedOut) {
     body = (
       <div className="notice" data-testid="signin">
         <h1 className="page-title">Signed out</h1>
         <p>
+          {error === 'restarted' && 'The hub was restarted. '}
           Run <code className="cmd">caddis hub open</code> to sign in.
         </p>
       </div>
@@ -116,12 +118,12 @@ export function App(): JSX.Element {
       </Nav>
       <main className="main-area" id="main-content">
         <div className="page-wrap">
-          {error !== 'unauthorized' && (
+          {!signedOut && (
             <div className="hub-toolbar">
               <SyncButton syncing={sync.syncing} onSync={sync.run} />
             </div>
           )}
-          {sync.error && error !== 'unauthorized' && (
+          {sync.error && !signedOut && (
             <div className="banner warn" role="status" data-testid="hub-sync-error">
               Sync failed: {sync.error}
               {state ? ' Showing the last data.' : ''}

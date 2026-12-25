@@ -2,6 +2,7 @@ import { ArrowLeft, Bell, Check, Copy } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ActionButtons } from '../actions/ActionButtons';
 import { RecommendationBlock } from '../actions/Recommendation';
+import { ProdApproval } from '../actions/ProdApproval';
 import { ownerDisabledReason, ownerSpecs, queueSpecs, type ActionSpec } from '../actions/model';
 import type { ActApi } from '../actions/useActions';
 import { copyText } from '../shell/clipboard';
@@ -11,7 +12,7 @@ import { PageHead } from '../shell/PageHead';
 import { Tooltip } from '../shell/Tooltip';
 import { localTime } from '../shell/time';
 import type { HubState, RepoState } from '../types';
-import { KIND_LABEL, samePath, type Folder, type InboxItem } from './derive';
+import { KIND_LABEL, samePath, type Folder, type InboxItem, type ItemKind } from './derive';
 import { FirstRun } from '../shell/FirstRun';
 import { headline } from './headline';
 import { KindTile } from './KindTile';
@@ -24,6 +25,9 @@ const FOLDERS: { id: Folder; label: string }[] = [
   { id: 'blocked', label: 'Blocked' },
   { id: 'resolved', label: 'Resolved' },
 ];
+
+/** The all-repos kinds use the chip colours the page already has. */
+const CHIP: Partial<Record<ItemKind, ItemKind>> = { prod: 'coordinator', question: 'owner-gate', pr: 'waiting' };
 
 /** A relative time that shows the absolute local time, with the zone, on hover. */
 function Age({ iso, nowMs, focusable = false }: { iso: string | null; nowMs: number; focusable?: boolean }): JSX.Element {
@@ -78,6 +82,7 @@ export function Inbox({
   const scrollTo = useRef<string | null>(null);
   const rowEls = useRef(new Map<string, HTMLButtonElement>());
   const { model, resolved, read } = api;
+  const unread = state.inbox?.errors ?? [];
 
   const counts: Record<Folder, number> = {
     needs: model.items.filter((i) => i.folder === 'needs').length,
@@ -206,8 +211,14 @@ export function Inbox({
               That item is no longer in the Inbox.
             </div>
           )}
+          {unread.map((e) => (
+            <div key={`${e.repo}:${e.message}`} className="list-notice" role="status" data-testid="inbox-unread">
+              {e.repo && <span className="mono">{e.repo} </span>}
+              {e.message}
+            </div>
+          ))}
           {rows.map((r) => {
-            const unread = !r.resolved && !read.has(r.item.id);
+            const isNew = !r.resolved && !read.has(r.item.id);
             const on = sel?.item.id === r.item.id;
             return (
               <button
@@ -222,7 +233,7 @@ export function Inbox({
                 onClick={() => pickItem(r)}
                 data-testid="inbox-item"
               >
-                <span className={`unread-dot${unread ? ' on' : ''}`} role="img" aria-label={unread ? 'Unread' : 'Read'} />
+                <span className={`unread-dot${isNew ? ' on' : ''}`} role="img" aria-label={isNew ? 'Unread' : 'Read'} />
                 <KindTile kind={r.resolved ? 'resolved' : r.item.kind} />
                 <span className="item-main">
                   <span className="item-title">{r.item.title}</span>
@@ -245,7 +256,7 @@ export function Inbox({
           })}
           {rows.length === 0 && (
             <div className="list-empty" data-testid="inbox-empty">
-              <strong>{folder === 'resolved' ? 'Nothing resolved in the last 24 h' : 'Nothing needs you'}</strong>
+              <strong>{folder === 'resolved' ? 'Nothing resolved in the last 24 h' : unread.length > 0 ? 'Nothing in the sources that could be read' : 'Nothing needs you'}</strong>
               <div>Last check {ageText(state.generated_at, nowMs)}.</div>
             </div>
           )}
@@ -258,7 +269,7 @@ export function Inbox({
               Back
             </button>
             <span className="item-meta detail-meta">
-              <span className={`chip chip-${sel.resolved ? 'resolved' : sel.item.kind}`}>
+              <span className={`chip chip-${sel.resolved ? 'resolved' : (CHIP[sel.item.kind] ?? sel.item.kind)}`}>
                 {sel.resolved ? 'Resolved' : KIND_LABEL[sel.item.kind]}
               </span>
               <span className="mono">{sel.item.repo}</span>
@@ -278,10 +289,11 @@ export function Inbox({
               <span>{sel.resolved ? 'Nothing.' : sel.item.next}</span>
               <code className="cmd">{sel.item.cmd}</code>
             </div>
+            {!sel.resolved && sel.item.kind === 'prod' && sel.item.feed?.run_id && <ProdApproval key={sel.item.id} repo={sel.item.repo} runId={sel.item.feed.run_id} />}
             <div className="detail-actions">
-              <button type="button" className="btn btn-primary" onClick={() => copySel(sel)}>
+              <button type="button" className={`btn${sel.item.kind === 'prod' ? '' : ' btn-primary'}`} onClick={() => copySel(sel)}>
                 {copied ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
-                {sel.item.kind === 'waiting' ? 'Copy session name' : 'Copy command'}
+                {sel.item.kind === 'waiting' ? 'Copy session name' : sel.item.feed?.url ? 'Copy link' : 'Copy command'}
               </button>
               {!sel.resolved &&
                 (() => {

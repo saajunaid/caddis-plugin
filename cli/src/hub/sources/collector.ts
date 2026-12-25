@@ -61,8 +61,7 @@ export interface CollectorOptions {
 }
 
 /** The script in the npm bundle, or the repo's `scripts/` folder in a dev checkout, or the mirror's bundles/ folder. */
-export function defaultScriptPath(): string {
-  const name = 'caddis_hub_collect.py';
+export function defaultScriptPath(name = 'caddis_hub_collect.py'): string {
   const bundle = bundlePath('antigravity-plugin', { requireManifest: false });
   if (bundle) {
     const shipped = path.join(bundle, 'scripts', name);
