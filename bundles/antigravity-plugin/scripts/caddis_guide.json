@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "version": "1.3.263",
- "generated": "2026-12-25 03:21 UTC",
+ "version": "1.3.264",
+ "generated": "2026-12-25 03:51 UTC",
  "commands": [
   {
    "name": "add-rules",
@@ -272,88 +272,6 @@
    "noArgs": false,
    "stage": "plan",
    "daily": true
-  },
-  {
-   "name": "fleet-close",
-   "description": "Close a fleet of sessions — every session writes its handoff and acks, then print one restart sheet for the owner",
-   "hint": "(no arguments — run it in the session that coordinates the close)",
-   "steps": [
-    [
-     "1",
-     "list the fleet"
-    ],
-    [
-     "2",
-     "make the fleet dir"
-    ],
-    [
-     "3",
-     "send the close message"
-    ],
-    [
-     "4",
-     "collect acks (first wait: 10 minutes)"
-    ],
-    [
-     "5",
-     "remind once (second wait: 20 minutes)"
-    ],
-    [
-     "6",
-     "your own handoff and ack"
-    ],
-    [
-     "7",
-     "write and check the sheet"
-    ],
-    [
-     "8",
-     "final reply"
-    ]
-   ],
-   "scripts": [
-    "caddis_fleet.py"
-   ],
-   "noArgs": true,
-   "stage": "continuity",
-   "daily": false
-  },
-  {
-   "name": "fleet-open",
-   "description": "Restore one role from the fleet restart sheet in a new session — name check, relay, tasks, peer greeting, watchers",
-   "hint": "<role> (the Role column of the restart sheet, e.g. containment-build)",
-   "steps": [
-    [
-     "1",
-     "find the newest restart sheet that holds the role"
-    ],
-    [
-     "2",
-     "check this session's name before loading anything"
-    ],
-    [
-     "3",
-     "read the relay and run its resume prompt"
-    ],
-    [
-     "4",
-     "greet the live local peers"
-    ],
-    [
-     "5",
-     "restart the watchers"
-    ],
-    [
-     "6",
-     "record the name and report"
-    ]
-   ],
-   "scripts": [
-    "caddis_fleet.py"
-   ],
-   "noArgs": false,
-   "stage": "continuity",
-   "daily": false
   },
   {
    "name": "glossary",
@@ -1067,56 +985,6 @@
    "noArgs": false,
    "stage": "ship",
    "daily": true
-  },
-  {
-   "name": "spawn-session",
-   "description": "Hand the WORK to a fresh session — generate the handover from the repo, then validate the successor by re-deriving its answers",
-   "hint": "<name-of-the-session-you-just-started> <what it should work on first>",
-   "steps": [
-    [
-     "",
-     "The failure this exists to catch"
-    ],
-    [
-     "",
-     "Start the successor FIRST, then name it"
-    ],
-    [
-     "",
-     "The capture ORDER — it is an order, not a list"
-    ],
-    [
-     "",
-     "Round 0 — validate your OWN handover. No relay trip."
-    ],
-    [
-     "",
-     "Round 1 — the questions. One relay trip."
-    ],
-    [
-     "",
-     "The verdict — three, not two"
-    ],
-    [
-     "",
-     "Round 2 — the first task, scoped small, reviewed. One relay trip."
-    ],
-    [
-     "",
-     "The parent's ending"
-    ],
-    [
-     "",
-     "Files — all three committed"
-    ]
-   ],
-   "scripts": [
-    "caddis_inventory.py",
-    "caddis_spawn.py"
-   ],
-   "noArgs": false,
-   "stage": "continuity",
-   "daily": false
   },
   {
    "name": "stories",
@@ -2303,7 +2171,7 @@
   ]
  },
  "counts": {
-  "commands": 34,
+  "commands": 31,
   "agents": 12,
   "skills": 131,
   "core": 10,

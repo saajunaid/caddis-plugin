@@ -74,9 +74,9 @@ backends reject (400). Keep the seam **optional, default-off**, same posture as 
   whose contract said "STOP and interview the user" had that stop in prose only: nothing anywhere
   proved the interview ran or that a human answered, so a model in a hurry wrote the output, the
   checker passed clean, and the confirmation that determined the whole result never happened — with
-  the wrong output indistinguishable from a correct one. The pattern that works is already in
-  `scripts/caddis_spawn.py`: named states, one-step-at-a-time transitions, and a terminal operation
-  that REFUSES until the prior state is reached. Copy that. A gate that cannot fail is worse than no
+  the wrong output indistinguishable from a correct one. Use a state machine: named states,
+  one-step-at-a-time transitions, and a terminal operation that REFUSES until the prior state is
+  reached. A gate that cannot fail is worse than no
   gate, because it is mistaken for one.
 - **Deterministic vs generative split.** Mechanical steps (placeholder substitution, venv/deps,
   frontend test harness, file deploy) are pure Python — they must not vary. AGENTS.md *curation*
@@ -123,14 +123,14 @@ backends reject (400). Keep the seam **optional, default-off**, same posture as 
   cleanly on a live misfiled artefact — a check that cannot fail, guarding the case it exists for).
 - **An exemption in a stale-fact check must be anchored to the narrowest literal that matches the true
   positive, not a broad prefix — and a check flagging durable-looking facts must separate CURRENT-state
-  claims from historical citations, or it cries wolf.** `scripts/caddis_spawn.py`'s handover-integrity
-  checker first exempted any line starting with `head`, which exempted "HEAD is currently abc1234" —
+  claims from historical citations, or it cries wolf.** `scripts/caddis_gate.py`'s `check_document`
+  first exempted any line starting with `head`, which exempted "HEAD is currently abc1234" —
   the single most common phrasing of the exact thing it exists to catch; its own test found it (now
-  anchored to the literal first token of `fingerprint_line()`). The same checker also learned to grade
+  anchored to `_FINGERPRINT_LINE`). The same checker also learned to grade
   hash/version hits in two tiers — CURRENT state blocks, a historical citation ("shipped in abc1234")
   only advises — because flagging both produced seven harmless findings on one real handover, and a
   check with that hit rate gets switched off before it ever catches the one that matters. See
-  `_FINGERPRINT_LINE` / `_CURRENT_STATE` / `DocFindings` in that file.
+  `_FINGERPRINT_LINE` / `_CURRENT_STATE` / `DocFindings` in `scripts/caddis_gate.py`.
 - **A string-equality version comparison cannot tell "older" from "newer".** `cli/src/commands/report.ts`
   used `!==` to flag drift, so the newest agent read "update available" *and* a twenty-releases-stale
   one read "current" — wrong in both directions on the same run — and `caddis update` could silently
@@ -182,12 +182,9 @@ backends reject (400). Keep the seam **optional, default-off**, same posture as 
   | Is this change safe? | `CLEAN` / `BLOCKING` | `code-reviewer`, the `code-review` skill |
   | Does the plan match reality? | `PASS` / `FAIL` | `preflight` |
   | Did the claim hold? | `VERIFIED` / `REGRESSED` / `INCOMPLETE` | `anchor` |
-  | Is the successor ready to start? | `ACCEPT` / `ACCEPT-WITH-CORRECTION` / `REJECT` | `spawn-session` |
 
-  Two contradictions were removed, not two styles merged. `code-reviewer` carried BOTH
-  `approved | changes-requested` and `REVIEW: CLEAN | BLOCKING` for one job. `spawn-session` claimed
-  to share the `ACCEPT` vocabulary and then used `PASS`.
-  A vocabulary that a doc claims to share and does not is worse than two openly different ones.
+  `code-reviewer` once carried BOTH `approved | changes-requested` and `REVIEW: CLEAN | BLOCKING` for
+  one job. A vocabulary that a doc claims to share and does not is worse than two openly different ones.
 
 - **An empty output directory is not a failed step — check whether something downstream moved
   it.** `.github/runtime-targets.json` declares a `commands` copy for `antigravity-plugin`,
@@ -209,9 +206,9 @@ backends reject (400). Keep the seam **optional, default-off**, same posture as 
   check at all. Verify the outcome, not the intermediate you happened to look at.
 - **A pattern/anchor match used for editing or rule-enforcement does not distinguish a real
   occurrence from a quoted or duplicated one — verify the result, not that the match happened.**
-  Four instances, two sessions (2026-09-08/10): (1) `caddis_spawn.py check`'s answer-key-shape
-  refusal fired on the *documentation describing the refusal*, because the doc named the forbidden
-  shapes literally in prose — reworded, and a test now asserts both command docs pass their own
+  Four instances, two sessions (2026-09-08/10): (1) `check_document`'s answer-key-shape
+  refusal (`scripts/caddis_gate.py`) fired on the *documentation describing the refusal*, because the doc named the forbidden
+  shapes literally in prose — reworded so a doc passes its own
   check (`.caddis/parking-lot/done/009-answer-key-and-context-gate-shipped.md`). (2) `handoff.md`
   embeds a relay-markdown template as a fenced example inside its own body; an insertion anchored on
   the heading `## Read first on resume` nearly landed *inside that quoted template* instead of the

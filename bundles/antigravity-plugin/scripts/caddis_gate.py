@@ -56,6 +56,16 @@ except ModuleNotFoundError as exc:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "claude-harness" / "scripts"))
     import caddis_frontmatter
 
+try:
+    import caddis_run
+except ModuleNotFoundError as exc:
+    if exc.name != "caddis_run":
+        raise
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import caddis_run
+
+_NO_WINDOW_KW = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW: no console flash
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
@@ -1170,24 +1180,42 @@ def gate_vendor_drift(repo_root: Path) -> int:
 _DOC_PATH = re.compile(r"`([^`\s<>{}*?]+?\.(?:md|py|ts|tsx|json|ya?ml|sh|ps1|html|toml|sql))`")
 
 
+def doc_paths(text: str, repo_root: Path) -> tuple[list[str], list[str]]:
+    """The backticked paths of a handover that do not exist, and the bare names that match no tracked file."""
+    missing: list[str] = []
+    unresolved: list[str] = []
+    tracked: list[str] | None = None
+    for raw in sorted(set(_DOC_PATH.findall(text))):
+        cand = raw.strip("(),;:'\"")
+        if cand.startswith(("http://", "https://", "~", "$")) or ".." in cand or (repo_root / cand).exists():
+            continue
+        if "/" in cand or "\\" in cand:
+            missing.append(cand)
+            continue
+        if tracked is None:
+            try:
+                r = subprocess.run(["git", "ls-files"], cwd=str(repo_root), capture_output=True, text=True,
+                                   encoding="utf-8", errors="replace", timeout=30, **_NO_WINDOW_KW)
+                tracked = r.stdout.splitlines() if r.returncode == 0 else []
+            except (OSError, subprocess.SubprocessError):
+                tracked = []
+        hits = [t for t in tracked if t.rsplit("/", 1)[-1] == cand]
+        if not hits:
+            unresolved.append(cand)
+        elif len(hits) == 1:
+            missing.append(f"{cand} — did you mean `{hits[0]}`? Name the full path")
+        else:
+            missing.append(f"{cand} — matches {len(hits)} files ({', '.join(hits[:3])}). Name the full path")
+    return missing, unresolved
+
+
 def gate_handover_check(doc: Path, repo_root: Path, max_chars: int | None = None) -> int:
     """Every file a handover names must exist. Nothing else in a handover is machine-checkable.
 
-    A succession prompt is written from memory, so it names files the writer BELIEVES are there.
-    Bringing one Hub to a usable state took nine corrective round trips and the user caught six of
-    them; one was "which prompt exists — the legacy one or the contract-shaped one?", which is this
-    check exactly (`.caddis/parking-lot/004-handover-is-recalled-not-generated.md`).
-
-    SCOPE, STATED HONESTLY. The parking-lot note asks for four checks. Two are mechanical and are
-    implemented here: paths exist, and generated artefacts are not older than their generators. The
-    other two — "do the numbers match the live system" and "is a settled claim contradicted by a
-    later withdrawal" — need conventions that do not exist yet, and a gate that pretends to check
-    them would be worse than one that says it does not.
-
     Degrades open on a missing/unreadable doc. Blocks on a path the doc claims and the repo does
     not have, and -- only when the caller passes ``max_chars`` -- on a doc longer than that. The
-    cap is opt-in: /handoff caps a workstream relay at 4,000 characters, but a /spawn-session
-    handover may embed a full inventory verbatim and would not fit.
+    cap is opt-in: /handoff caps a workstream relay at 4,000 characters, while a standalone
+    handover document may embed a full inventory verbatim.
     """
     if not doc.is_file():
         return _degrade(f"no handover doc at {doc}")
@@ -1231,38 +1259,11 @@ def gate_handover_check(doc: Path, repo_root: Path, max_chars: int | None = None
         sys.stderr.write(f"handover-check: Done has {done_bullets} bullets; the cap is 8\n")
         return EXIT_BLOCKED
 
-    missing: list[str] = []
-    try:
-        # One rule for both gates: `caddis_spawn.check_document` already treats a bare filename
-        # that matches no tracked file as a note (probably another repository's file), and one
-        # that matches tracked files as a block that names the full path. Two gates giving
-        # different answers to the same question is the defect this replaces.
-        here = str(Path(__file__).resolve().parent)
-        if here not in sys.path:
-            sys.path.insert(0, here)
-        import caddis_spawn
-        findings = caddis_spawn.check_document(text, repo_root)
-        missing = sorted(set(findings.missing_paths))
-        for name in findings.unresolved_names:
-            sys.stderr.write(
-                f"[caddis-gate] note: `{name}` is a bare filename that matches no tracked file here; "
-                "not checked\n")
-    except Exception as exc:
-        # Degrade to the plain existence rule, but say why: a bug inside the shared helper must
-        # not hide behind the fallback (an ImportError is the expected, quiet case).
-        if not isinstance(exc, ImportError):
-            sys.stderr.write(
-                f"[caddis-gate] note: shared path check failed ({type(exc).__name__}: {exc}); "
-                "using the plain existence rule\n")
-        missing = []
-        for raw in sorted(set(_DOC_PATH.findall(text))):
-            # A backtick often wraps a whole command; the path is the token that looks like one.
-            cand = next((tok for tok in raw.split() if "/" in tok or tok.endswith(".md")), raw)
-            cand = cand.strip("(),;:'\"")
-            if cand.startswith(("http://", "https://", "~", "$")) or ".." in cand:
-                continue
-            if not (repo_root / cand).exists():
-                missing.append(cand)
+    missing, unresolved = doc_paths(text, repo_root)
+    for name in unresolved:
+        sys.stderr.write(
+            f"[caddis-gate] note: `{name}` is a bare filename that matches no tracked file here; "
+            "not checked\n")
 
     stale: list[dict] = []
     try:
@@ -2163,7 +2164,6 @@ _RECORD_VERDICT = re.compile(r"^\s*REVIEW:[ \t]*(\S+)\s*$")
 _QUEUE_REF = re.compile(r"(?:refs/heads/)?gh-readonly-queue/(.+)/pr-(\d+)-[0-9a-fA-F]{40}")
 _REPO_SLUG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*")  # no leading "-" or "."
 _BRANCH = re.compile(r"[A-Za-z0-9._/-]+")
-_NO_WINDOW_KW = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW: no console flash
 
 Runner = Callable[[list[str]], "tuple[int, str, str]"]
 
