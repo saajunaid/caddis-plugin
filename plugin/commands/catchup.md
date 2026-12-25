@@ -53,6 +53,19 @@ Keep it short enough to read at a glance. Roughly:
 Leave out anything already done unless the user asks. "What is finished" is a different question
 from "where are we", and the completed list is usually the longest part of both files.
 
+## What waits for the owner
+
+After the recap, show the list for all repos (the same list as `caddis inbox`):
+
+```
+python "${CLAUDE_PLUGIN_ROOT}/scripts/caddis_inbox.py"
+```
+
+Show it as it is, with each `could not check` line. Then ask about the items one by one with `AskUserQuestion`, one
+item per question, with the context inside the question; stop when the owner says stop. The list writes nothing, so
+record an answer where the item lives. A `[prod]` item keeps the present PROD approval rules: show the run link and
+never approve on your own.
+
 ## Say plainly when the answer is thin
 
 If the state file has no tasks and no last request, the honest answer is "the last session did not

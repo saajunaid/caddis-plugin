@@ -121,6 +121,14 @@ withGlobalFlags(program.command('status'))
     finish(await status({ adapters: resolveAdapters(flags), json: options.json }));
   });
 
+program
+  .command('inbox')
+  .description('one list of what waits for you, in all repos')
+  .action(async () => {
+    const { inbox } = await import('./commands/inbox.js');
+    finish(await inbox());
+  });
+
 const email = program
   .command('email')
   .description('one-time setup and check for the send-email skill (Microsoft Graph or SMTP)');
