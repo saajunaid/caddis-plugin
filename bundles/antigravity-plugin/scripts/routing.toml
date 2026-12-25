@@ -184,3 +184,119 @@ sequence_when_touching = [
     "**/migrations/**",
     "**/*.sql",
 ]
+
+# ── models: one row for each model ───────────────────────────────────────────────────────────────────────────
+# A new model is one row here. caddis_routing.py takes its model ids from these rows.
+# vendor     used for "another vendor reviews"
+# run_with   claude | agy
+# native_id  the id that the tool takes; for agy without the effort at the end
+# status     new (gets no work) | trial | active | retired. One active row for each Claude family
+# efforts    the efforts that the tool offers
+# never      the router levels that the model never does
+
+[models.opus-5-6]
+vendor = "anthropic"
+run_with = "claude"
+native_id = "claude-opus-5-6"
+status = "active"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+
+[models.opus-5-5]
+vendor = "anthropic"
+run_with = "claude"
+native_id = "claude-opus-5-5"
+status = "retired"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+
+[models.sonnet-5-6]
+vendor = "anthropic"
+run_with = "claude"
+native_id = "claude-sonnet-5-6"
+status = "active"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+never = ["critical"]
+
+[models.sonnet-5-5]
+vendor = "anthropic"
+run_with = "claude"
+native_id = "claude-sonnet-5-5"
+status = "retired"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+never = ["critical"]
+
+[models.haiku-5-5]
+vendor = "anthropic"
+run_with = "claude"
+native_id = "claude-haiku-5-5"
+status = "active"
+efforts = ["low", "medium", "high", "xhigh", "max"]
+never = ["critical"]
+
+[models.carbon]
+vendor = "google"
+run_with = "agy"
+native_id = "gemini-4-carbon"
+status = "active"
+efforts = ["low", "medium", "high"]
+never = ["critical"]
+
+[models.neon]
+vendor = "google"
+run_with = "agy"
+native_id = "gemini-4-neon"
+status = "active"
+efforts = ["low", "medium", "high", "xhigh"]
+never = ["critical"]
+
+[models.hydrogen]
+vendor = "google"
+run_with = "agy"
+native_id = "gemini-4-hydrogen"
+status = "active"
+efforts = ["low", "medium", "high"]
+never = ["critical"]
+
+# ── router: the kind of work gives a pair of model and effort ────────────────────────────────────────────────
+# hooks/route_helper.py sets the pair for a Claude helper; `caddis_routing.py choose` prints it. The [tasks] table
+# above stays the rule for plans and agy runs until a test shows that this table is better.
+# kinds      the kind of work. "standard" needs a checked fact: a spec with tests, or a reproduced bug
+# agents     helper types of this level. A type in no list keeps the model of its own definition
+# steps      the first pair, then the pair after a failure. No step left: ask the owner
+# low_limit  the first pair when the Claude weekly limit is low. Empty: wait, or ask the owner
+# Work that is in no list is "strong", also a general helper with no kind. Levels, strictest last: light, standard, main, strong, review, critical.
+
+[router]
+enabled = false                 # the one switch: false turns the hook off
+
+[router.levels.light]
+kinds = ["status", "lookup", "commit-text", "ci-summary"]
+agents = ["Explore"]
+steps = [["haiku-5-5", "medium"], ["sonnet-5-6", "medium"]]
+low_limit = ["hydrogen", "low"] # agy does not offer Helium (25 Dec 2026)
+
+[router.levels.standard]
+kinds = ["spec-and-tests", "reproduced-bug", "docs", "approved-ui"]
+agents = ["tester", "knowledge-transfer", "claude-md-curator"]
+steps = [["sonnet-5-6", "high"], ["opus-5-6", "medium"]]
+low_limit = ["neon", "high"]
+
+[router.levels.main]
+kinds = ["main-chat"]           # a tool cannot switch the main chat: this is its default
+steps = [["opus-5-6", "medium"]]
+
+[router.levels.strong]
+kinds = ["feature", "plan", "visual-design", "merge-conflict"]
+agents = ["Plan", "codebase-audit", "data-engineer"]
+steps = [["opus-5-6", "medium"], ["opus-5-6", "high"]]
+low_limit = ["neon", "xhigh"]
+
+[router.levels.review]          # a step of the vendor that wrote the change is skipped
+kinds = ["review"]
+agents = ["code-reviewer", "preflight", "ui-design-reviewer"]
+steps = [["neon", "high"], ["sonnet-5-6", "high"], ["opus-5-6", "high"]]
+
+[router.levels.critical]
+kinds = ["security", "prod", "sql-write", "unknown-cause"]
+agents = ["anchor", "security-analyst", "sql-expert", "debug"]
+steps = [["opus-5-6", "high"]]
+low_limit = []

@@ -12,8 +12,10 @@ CLI:
     check-conflicts --files F... [--json] [--repo P]
                                                   exit 1 when a file is on the sequence list (run that worker alone)
     config [--repo P]                             the merged routing.toml as JSON
+    choose [--kind K] [--agent A] [--failures N] [--writer VENDOR] [--low-limit] [--json] [--repo P]
+                                                  model and effort for one piece of work ([router]); 1 = ask the owner
 
-Exit codes: 0 ok, 1 refused (verify-launch mismatch, check-conflicts hit), 3 bad config, 4 bad input.
+Exit codes: 0 ok, 1 refused (verify-launch mismatch, check-conflicts hit, no step left), 3 bad config, 4 bad input.
 """
 from __future__ import annotations
 
@@ -134,13 +136,18 @@ SHIPPED_ROUTING_TOML = Path(__file__).with_name("routing.toml")
 ROUTING_FILE = "routing.toml"
 RISKS: tuple[str, ...] = ("low", "medium", "high", "critical")
 CLAUDE_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
-# Evergreen Claude aliases and the full ids they stand for today.
-CLAUDE_MODEL_IDS: dict[str, str] = {"opus": "claude-opus-5-5", "sonnet": "claude-sonnet-5-5", "haiku": "claude-haiku-5-5"}
-AGY_MODELS = frozenset({
-    "gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high",  # no carbon-xhigh
-    "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
-    "gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high",  # no hydrogen-xhigh
-})
+
+
+# The model rows of the shipped routing.toml are the one list of models. `claude-opus-5-6` has the alias `opus`.
+_MODELS: dict[str, dict] = tomllib.loads(SHIPPED_ROUTING_TOML.read_text(encoding="utf-8"))["models"]
+CLAUDE_ALIASES: dict[str, str] = {
+    row["native_id"]: row["native_id"].split("-")[1] for row in _MODELS.values() if row["run_with"] == "claude"}
+CLAUDE_MODEL_IDS: dict[str, str] = {
+    CLAUDE_ALIASES[row["native_id"]]: row["native_id"] for row in _MODELS.values()
+    if row["run_with"] == "claude" and row["status"] == "active"}
+AGY_MODELS = frozenset(  # an agy id carries its effort
+    f"{row['native_id']}-{effort}" for row in _MODELS.values() if row["run_with"] == "agy" and row["status"] in ("trial", "active")
+    for effort in row["efforts"])
 VALID_MODELS = frozenset(CLAUDE_MODEL_IDS) | AGY_MODELS
 SHELL = "shell"  # a bot that runs no model (ci-watch)
 NEON_CONTEXT_CAP = 512_000
@@ -160,13 +167,15 @@ SENSITIVE_TASKS = frozenset({"db_high", "security_rbac_pii"})
 # Hydrogen is read-only (17 Nov 2026 benchmark).
 BANNED_REVIEWERS = frozenset({"gemini-4-carbon-high", "gemini-4-neon-medium"})
 REVIEW_MODES = ("none", "same_vendor_cross_model", "cross_vendor")
-_TOP_KEYS = frozenset({"version", "defaults", "context", "trial", "tasks", "review", "bots", "concurrency"})
+_TOP_KEYS = frozenset({"version", "defaults", "context", "trial", "tasks", "review", "bots", "concurrency",
+                       "models", "router"})
 _TABLE_KEYS: dict[str, frozenset[str]] = {
     "defaults": frozenset({"claude_effort", "agy_print_timeout_s"}),
     "context": frozenset({"neon_guard_tokens", "large_context_model"}),
     "trial": frozenset({"coding_model"}),
     "bots": frozenset({"wave", "core", "core_merge_conflict", "ci_watch"}),
     "concurrency": frozenset({"max_parallel_workers", "sequence_when_touching"}),
+    "router": frozenset({"enabled", "levels"}),
 }
 _TASK_KEYS = frozenset({"model", "effort", "escalation", "opus_at", "large_context", "reviewer", "extra_reviewers"})
 # Other names a caller may use for a task.
@@ -176,12 +185,9 @@ _STRICT_KEYS = frozenset({"agy_high", "agy_critical", "claude", "claude_fallback
 
 
 def canonical_model(model: str | None) -> str:
-    """The routing id of a model: trimmed, lower case, a full Claude id as its alias (`claude-opus-5-5` -> `opus`)."""
+    """The routing id of a model: trimmed, lower case, a full Claude id as its alias (`claude-opus-5-6` -> `opus`)."""
     value = (model or "").strip().lower()
-    for alias, full in CLAUDE_MODEL_IDS.items():
-        if value == full:
-            return alias
-    return value
+    return CLAUDE_ALIASES.get(value, value)
 
 
 def is_hydrogen(model: str | None) -> bool:
@@ -389,7 +395,7 @@ def load_config(home: Path, repo: Path, shipped: Path | None = None) -> dict:
     for name in sorted(TASKS):
         if "model" not in merged["tasks"][name]:
             raise RoutingConfigError(f"{where}: tasks.{name} has no model")
-    for table in ("defaults", "context", "bots", "concurrency"):
+    for table in ("defaults", "context", "bots", "concurrency", "models", "router"):
         if table not in merged:
             raise RoutingConfigError(f"{where}: no [{table}] table")
     if "large_context_model" not in merged["context"]:
@@ -401,7 +407,79 @@ def load_config(home: Path, repo: Path, shipped: Path | None = None) -> dict:
     missing_strict = sorted(_STRICT_KEYS - set(strict))
     if missing_strict:
         raise RoutingConfigError(f"{where}: review.strict has no {', '.join(missing_strict)}")
+    _validate_router(merged, where)
     return merged
+
+
+# ── the router: one pair of model and effort for each kind of work (.caddis/evals/auto-routing-study.md, 5) ─────
+LEVELS = ("light", "standard", "main", "strong", "review", "critical")  # the stricter level is later
+MODEL_STATUS = ("new", "trial", "active", "retired")
+_MODEL_KEYS = frozenset({"vendor", "run_with", "native_id", "status", "efforts"})
+_LEVEL_KEYS = frozenset({"kinds", "agents", "steps", "low_limit"})
+
+
+def _validate_router(config: dict, where: str) -> None:
+    models, router = _table(config, "models", where), _table(config, "router", where)
+    for name, row in models.items():
+        here = f"{where}: models.{name}"
+        if not isinstance(row, dict) or not _MODEL_KEYS <= set(row):
+            raise RoutingConfigError(f"{here} needs {', '.join(sorted(_MODEL_KEYS))}")
+        _check_keys(row, _MODEL_KEYS | {"never"}, here)
+        if row["status"] not in MODEL_STATUS:
+            raise RoutingConfigError(f"{here}.status must be one of {', '.join(MODEL_STATUS)}")
+        if row["run_with"] not in ("claude", "agy") or not re.fullmatch(r"[a-z]+-[\w.-]+", str(row["native_id"])):
+            raise RoutingConfigError(f"{here}: run_with must be claude or agy, and native_id an id such as claude-opus-5-6")
+        if not isinstance(row["efforts"], list) or not isinstance(row.get("never", []), list):
+            raise RoutingConfigError(f"{here}: efforts and never must be lists")
+        unknown = [e for e in row["efforts"] if e not in [*CLAUDE_EFFORTS]] + [v for v in row.get("never", []) if v not in LEVELS]
+        if unknown:
+            raise RoutingConfigError(f"{here}: unknown effort or level {unknown!r}")
+    if not isinstance(router.get("enabled"), bool):
+        raise RoutingConfigError(f"{where}: router.enabled must be true or false")
+    levels = _table(router, "levels", where)
+    _check_keys(levels, frozenset(LEVELS), f"{where}: [router.levels]")
+    for level in LEVELS:
+        here = f"{where}: router.levels.{level}"
+        row = _table(levels, level, where)
+        _check_keys(row, _LEVEL_KEYS, here)
+        if not all(isinstance(value, list) for value in row.values()) or not {"kinds", "steps"} <= set(row):
+            raise RoutingConfigError(f"{here} needs kinds and steps, and each value is a list")
+        for pair in [*row["steps"], *([row["low_limit"]] if row.get("low_limit") else [])]:
+            known = isinstance(pair, list) and len(pair) == 2 and isinstance(pair[0], str)
+            if not known or pair[1] not in models.get(pair[0], {}).get("efforts", []):
+                raise RoutingConfigError(f"{here}: unknown model or effort in {pair!r}")
+            if level in models[pair[0]].get("never", []):
+                raise RoutingConfigError(f"{here}: {pair[0]} never does {level} work")
+
+
+def choose(config: dict, kind: str = "", agent: str = "", failures: int = 0, writer: str = "",
+           low_limit: bool = False) -> dict:
+    """The model and effort for one piece of work, by the [router.levels] table. No model call.
+
+    `kind` and `agent` (a helper type) are the facts. The stricter level wins, and unclear work is `strong`.
+    `failures` is the number of verified failures so far: each one goes a step up. `writer` is the vendor that wrote
+    the change: a review never goes to that vendor. A model with status new or retired gets no work. `model` is None
+    when no step is left: then the owner decides."""
+    kind, agent, writer = kind.strip().lower(), agent.strip().removeprefix("caddis:"), writer.strip().lower()
+    levels, models = config["router"]["levels"], config["models"]
+    found = [lv for lv in LEVELS if agent and agent in levels[lv].get("agents", [])]
+    if kind:
+        found += [lv for lv in LEVELS if kind in levels[lv]["kinds"]] or ["strong"]
+    level = max(found, key=LEVELS.index, default="strong")
+    steps = levels[level]["steps"]
+    if low_limit and "low_limit" in levels[level]:  # an empty pair: wait, or ask the owner
+        steps = [levels[level]["low_limit"], *steps[1:]] if levels[level]["low_limit"] else []
+    steps = [(models[name], name, effort) for name, effort in steps if models[name]["status"] in ("trial", "active")
+             and not (level == "review" and models[name]["vendor"] == writer)]
+    result = {"level": level, "name": None, "run_with": None, "model": None, "effort": None}
+    why = f"{level} ({', '.join(filter(None, (kind, agent))) or 'unclear work'})"
+    if failures >= len(steps):
+        return {**result, "reason": f"{why}: no step left, ask the owner"}
+    row, name, effort = steps[failures]
+    native = row["native_id"]
+    model = native.split("-")[1] if row["run_with"] == "claude" else f"{native}-{effort}"
+    return {**result, "name": name, "run_with": row["run_with"], "model": model, "effort": effort,
+            "reason": why + (f", after {failures} failure(s)" if failures else "")}
 
 
 def _strict_review(author: str, risk: str, config: dict) -> tuple[str, str | None]:
@@ -624,6 +702,14 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
     conflicts.add_argument("--repo", type=Path, default=Path.cwd(), help="repository path")
     config_p = commands.add_parser("config", help="print the merged routing.toml as JSON")
     config_p.add_argument("--repo", type=Path, default=Path.cwd(), help="repository path")
+    choose_p = commands.add_parser("choose", help="model and effort for one piece of work (no model call)")
+    choose_p.add_argument("--kind", default="", help="the kind of work, a name in [router.levels.*].kinds")
+    choose_p.add_argument("--agent", default="", help="the helper type")
+    choose_p.add_argument("--failures", type=int, default=0, choices=range(10), help="verified failures so far")
+    choose_p.add_argument("--writer", default="", help="for a review: the vendor that wrote the change")
+    choose_p.add_argument("--low-limit", action="store_true", help="the Claude weekly limit is low")
+    choose_p.add_argument("--json", action="store_true", help="print JSON")
+    choose_p.add_argument("--repo", type=Path, default=Path.cwd(), help="repository path")
     args = parser.parse_args(argv)
 
     if args.command == "verify-launch":
@@ -632,7 +718,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
                 "note": note}, args.json)
         return 0 if ok else 1
 
-    if args.command in ("route", "check-conflicts", "config"):
+    if args.command in ("route", "check-conflicts", "config", "choose"):
         home = (env or {}).get("USERPROFILE") or (env or {}).get("HOME")
         try:
             config = load_config(Path(home) if home else Path.home(), args.repo)
@@ -642,6 +728,10 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None) ->
         if args.command == "config":
             print(json.dumps(config, indent=2))
             return 0
+        if args.command == "choose":
+            result = choose(config, args.kind, args.agent, args.failures, args.writer, args.low_limit)
+            _print(result, args.json)
+            return 0 if result["model"] else 1
         if args.command == "check-conflicts":
             patterns = config["concurrency"].get("sequence_when_touching", [])
             hits = sequence_matches(args.files, patterns)
