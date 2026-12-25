@@ -64,15 +64,8 @@ def _read_input() -> dict:
 def _repo_root(data: dict):
     """Nearest folder at or above the payload's cwd that holds .git, or None. No subprocess."""
     try:
-        start = os.path.abspath(str(data.get("cwd") or os.getcwd()))
-        current = start
-        while True:
-            if os.path.exists(os.path.join(current, ".git")):
-                return current
-            parent = os.path.dirname(current)
-            if parent == current:
-                return None
-            current = parent
+        import session_state  # noqa: E402
+        return session_state.repo_root_or_none(str(data.get("cwd") or os.getcwd()))
     except Exception:
         return None
 

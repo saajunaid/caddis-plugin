@@ -29,23 +29,15 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 
-# No child process of this hook opens a console window on Windows (scripts/no_window.py). agy hooks ship
-# FLAT at the plugin root with scripts/ beside them; in the source repo scripts/ is one level up.
-try:
-    _nw_here = os.path.dirname(os.path.abspath(__file__))
-    for _nw_cand in (os.path.join(_nw_here, "scripts"), os.path.join(os.path.dirname(_nw_here), "scripts")):
-        if os.path.isfile(os.path.join(_nw_cand, "no_window.py")):
-            if _nw_cand not in sys.path:
-                sys.path.insert(0, _nw_cand)
-            break
-    from no_window import NO_WINDOW_KW  # noqa: E402
-except Exception:  # pragma: no cover - defensive
-    NO_WINDOW_KW = {"creationflags": 0x08000000} if os.name == "nt" else {}
-
-_ARTIFACT_DIRS = (".caddis",)
+# The shared scripts: in the bundle scripts/ is beside this hook, in the source repo it is one level up.
+_nw_here = os.path.dirname(os.path.abspath(__file__))
+for _nw_cand in (os.path.join(_nw_here, "scripts"), os.path.join(os.path.dirname(_nw_here), "scripts")):
+    if os.path.isfile(os.path.join(_nw_cand, "no_window.py")):
+        if _nw_cand not in sys.path:
+            sys.path.insert(0, _nw_cand)
+        break
 
 INJECT_MAX_LINES = 120      # same budget as the Claude Code hook
 INJECT_MAX_CHARS = 24000    # hard backstop: an ephemeralMessage should never be a context bomb
@@ -91,112 +83,30 @@ def freshness_lines(root: str) -> list[str]:
         return []
 
 
+def _live(data: dict, only_new: bool) -> str:
+    """Write the live file; who else holds the phase that the request names, or "". See session_state.write_live."""
+    try:
+        import session_state  # scripts/ is on sys.path, see the top of the file
+        return session_state.write_live_agy(data, only_new)
+    except Exception as _exc:
+        _hook_note("agy live file", _exc)
+        return ""
+
+
 def is_headless() -> bool:
     """True when no human is watching — a run given its task explicitly needs no resume pointer."""
     return str(os.environ.get("CADDIS_HEADLESS", "")).strip().lower() in _TRUTHY
 
 
-def _first_existing(paths: list[str]) -> str:
-    for p in paths:
-        try:
-            if os.path.isfile(p):
-                return p
-        except Exception:
-            continue
-    return ""
-
-
-def scan_relays(root: str) -> list[tuple[str, dict]]:
-    results: list[tuple[str, dict]] = []
+def resolve_relay(root: str, session_id: str = "") -> str:
+    """The note of this session or branch, else the index: caddis_workstreams.find_note. "" when there is none."""
     try:
-        from caddis_frontmatter import parse
-    except Exception:
-        _here = os.path.dirname(os.path.abspath(__file__))
-        for p in (
-            # Source tree: caddis_frontmatter.py is authored in claude-harness/scripts/.
-            os.path.join(os.path.dirname(_here), "scripts"),
-            # agy plugin: this file sits at the plugin root; scripts are in <plugin>/scripts/.
-            os.path.join(_here, "scripts"),
-            # Source tree, top-level scripts/ (harmless if the module is not there).
-            os.path.join(os.path.dirname(os.path.dirname(_here)), "scripts"),
-        ):
-            if os.path.isdir(p) and p not in sys.path:
-                sys.path.insert(0, p)
-        try:
-            from caddis_frontmatter import parse
-        except Exception:
-            def parse(t): return {}
-
-    for d in _ARTIFACT_DIRS:
-        relay_dir = os.path.join(root, d, "relay")
-        if not os.path.isdir(relay_dir):
-            continue
-        try:
-            entries = list(os.scandir(relay_dir))  # exhausting it closes the handle
-        except OSError:
-            continue
-        for entry in entries:
-            if entry.is_file() and entry.name.endswith(".md"):
-                try:
-                    with open(entry.path, encoding="utf-8", errors="ignore") as handle:
-                        text = handle.read()
-                    meta = parse(text)
-                    results.append((entry.path, meta))
-                except Exception:
-                    continue
-    return results
-
-
-def resolve_relay(root: str, session_id: str = "") -> tuple[str, str | None]:
-    """First existing relay doc for `root` and matched workstream name, else ("", None).
-
-    1. Session ID match takes precedence (matching meta['session_id'] with session_id).
-    2. Otherwise, if current branch is non-default, match relays by branch/workstream name.
-       If exactly 1 match: inject full relay.
-    3. If default branch or multiple/no matches: inject index (.caddis/relay.md).
-    """
-    relays = scan_relays(root)
-
-    # 1. Session ID match takes precedence
-    if session_id:
-        for path, meta in relays:
-            if meta.get("session_id") and str(meta.get("session_id")) == str(session_id):
-                ws = meta.get("workstream") or os.path.splitext(os.path.basename(path))[0]
-                return path, ws
-
-    # 2. Branch lookup (best-effort)
-    try:
-        branch = subprocess.run(
-            ["git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True, text=True, timeout=3, **NO_WINDOW_KW,
-        ).stdout.strip()
-    except Exception:
-        branch = ""
-
-    default_branches = {"main", "master", "trunk", "develop", "HEAD", ""}
-    slug = ""  # set below for a non-default branch; also read by the legacy fallback
-    if branch and branch not in default_branches:
-        slug = "".join(c if (c.isalnum() or c in "-_.") else "-" for c in branch)
-        matched = []
-        for path, meta in relays:
-            ws = meta.get("workstream")
-            b = meta.get("branch")
-            stem = os.path.splitext(os.path.basename(path))[0]
-            if (b and b in (branch, slug)) or (ws and ws in (branch, slug)) or stem in (branch, slug):
-                matched.append((path, ws or stem))
-        if len(matched) == 1:
-            return matched[0]
-
-    # 3. Fallback: index (.caddis/relay.md) or legacy files
-    # Index, then the legacy per-branch .claude/relay/<branch>.md, then a root relay.md --
-    # the order used before workstream relays existed.
-    legacy_branch = []
-    if branch and branch not in default_branches:
-        legacy_branch = [os.path.join(root, ".claude", "relay", f"{slug}.md")]
-    candidates = ([os.path.join(root, d, "relay.md") for d in _ARTIFACT_DIRS] + legacy_branch
-                  + [os.path.join(root, "relay.md")])
-    idx_path = _first_existing(candidates)
-    return idx_path, None
+        import session_state  # it finds scripts/ in the bundle and in the source tree
+        path = session_state._script_module("caddis_workstreams").find_note(root, session_id)[0]
+        return path if os.path.isfile(path) else ""
+    except Exception as _exc:
+        _hook_note("agy relay resolution", _exc, root)
+        return ""
 
 
 def truncate_relay(text: str) -> str:
@@ -484,8 +394,9 @@ def main() -> None:
             is_first = int(data.get("invocationNum")) == 0
         except Exception:
             is_first = False
+        held = _live(data, only_new=not is_first)
         if not is_first:
-            ctx_msg = _context_advisory(data)
+            ctx_msg = "\n\n".join(filter(None, [held, _context_advisory(data)]))
             if ctx_msg:
                 sys.stdout.write(json.dumps({"injectSteps": [{"ephemeralMessage": ctx_msg}]}))
             return
@@ -511,7 +422,7 @@ def main() -> None:
         for root in roots:
             if conversation and _already_injected(root, conversation):
                 continue
-            relay, _ws = resolve_relay(root, conversation)
+            relay = resolve_relay(root, conversation)
             text = ""
             if relay:
                 try:
@@ -536,9 +447,9 @@ def main() -> None:
         for root in roots:
             fresh.extend(freshness_lines(root))
 
-        if not blocks and not fresh:
+        if not blocks and not fresh and not held:
             return
-        parts = []
+        parts = [held] if held else []
         if blocks:
             parts.append(RELAY_FRAME_HEADER + "\n" + "\n\n".join(blocks)
                          + "\n\n" + RELAY_FRAME_FOOTER)

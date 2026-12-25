@@ -7,11 +7,8 @@ daily: true
 
 # /handoff — stop cleanly, write the resume doc
 
-You are ending a work session. Produce/refresh this workstream's resume doc (`.caddis/relay/<name>.md`) so the next session
+You are ending a work session. Produce/refresh this workstream's resume doc (`.caddis/relay/<name>.md`, always in the main checkout, also from a worktree) so the next session
 (you, a future you, or another agent on any tool) can resume immediately. This is the anti-context-rot checkpoint.
-
-Several sessions to close together? Run `/caddis:fleet-close` in one of them instead; it asks each session to run this
-command and collects one restart sheet.
 
 ## Step 0 — is this a shared checkout?
 Another session may have uncommitted edits in this checkout. A handoff that commits here can carry
@@ -107,7 +104,6 @@ lists each wave member's phase, worktree, branch, last commit and next card.
 - The coordinator's relay. The script refuses (exit 1): `CHECKPOINT: coordinator: run /caddis:handoff`.
   It also refuses when it cannot run the coordinator check:
   `CHECKPOINT: cannot tell if <name> is the coordinator relay (<why>): run /caddis:handoff`.
-- A fleet close (`FLEET CLOSE from <coordinator>`). Always run the full handoff with `--fleet` (Step 9).
 - An agent or a background command still runs. Finish without `--idle` refuses (exit 1):
   `CHECKPOINT: wait until no agent or background command runs`.
 
@@ -365,7 +361,8 @@ capture: <n> routed | none -> <reason of 3 or more words>
 Read .caddis/relay/<name>.md, then the plan it points to. Continue from <phase/step>. Next action: <exact>.
 Load every open row of .caddis/relay/<name>.tasks.md with TaskCreate (subject unchanged), then run: python "<home>/.caddis/bin/caddis_run.py" caddis_handoff.py verify-resume --name <name>
 \`\`\`
-(Keep the `Load every open row` sentence only when Step 3c wrote `.caddis/relay/<name>.tasks.md`.)
+(Keep the `Load every open row` sentence only when Step 3c wrote `.caddis/relay/<name>.tasks.md`. Else write only its command: `First run: python "<home>/.caddis/bin/caddis_run.py" caddis_handoff.py verify-resume --name <name>`.)
+(Where `[autosave]` is on, `verify-resume` also compares the note with the newest live file, git and the pull requests. `NOTE CHECK: OUTDATED` stops the new session: it tells the owner the newer facts and corrects the note first.)
 (A script command in the prompt is written `python "<home>/.caddis/bin/caddis_run.py" <script> ...`, never the expanded plugin path: see Rules.)
 
 STATUS: <CONTINUE | OWNER-GATE <P>-OG<n> | BLOCKED <owner> | FAILED <reason>>
@@ -444,7 +441,7 @@ the open items to a JSON file in your scratch folder (`{"subject": "...", "statu
 python "${CLAUDE_PLUGIN_ROOT}/scripts/session_state.py" tasks-file --relay <name> --root . --items <json file>
 ```
 It writes the 3-column `.caddis/relay/<name>.tasks.md` table (`[TASKS-COUNT] ... source=items`). The executor
-rides in the Subject as `[executor: <who>]`, so every reader (`/caddis:catchup`, `/caddis:fleet-open`) sees it.
+rides in the Subject as `[executor: <who>]`, so every reader (`/caddis:catchup`) sees it.
 Keep the resume sentence above word for word.
 
 ## Step 4 — tidy finished artifacts
@@ -724,11 +721,6 @@ The `cd` makes the relay's repo-relative paths work from any terminal folder (`;
   itself. The sentence names the stable launcher (`~/.caddis/bin/caddis_run.py`), because a new session cannot
   expand `${CLAUDE_PLUGIN_ROOT}` and a versioned plugin path is gone after the next update. Without
   `--new-name` the blocks have no announce sentence.
-- **Fleet close.** When this handoff runs because a peer sent `FLEET CLOSE from <coordinator>`, add
-  `--fleet`. The block then holds the relay's prompt in one fenced block and ends with
-  `Start line: from the restart sheet`, with no copy blocks: the restart sheet is the only
-  start line in a fleet close, and `/caddis:fleet-open` already greets the peers, so it has no announce
-  sentence. The `FLEET-ACK` reply is a separate message and does not change.
 - **Exit 1** (no `## Resume prompt` block, or no relay) prints nothing on stdout. The handoff is not
   complete: fix the relay (Step 3, point 5) and run the command again. Never write the block by hand.
 - **Exit 1 without a capture decision.** `resume-block` prints

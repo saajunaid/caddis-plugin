@@ -60,6 +60,7 @@ import re
 import shlex
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -581,6 +582,7 @@ def extract_state(transcript_path: str, max_bytes: int = TAIL_BYTES, carry=None)
 
     tasks, order, todos, files, branch = _from_carry(carry)
     pending_creates: dict[str, dict] = {}   # tool_use id -> task, awaiting its result
+    answers: list[str] = []                 # "question -> answer" of AskUserQuestion
     pending_adds: dict[str, list] = {}      # tool_use id -> `git worktree add` calls, awaiting a good result
     worktrees: list[dict] = []
     last_request = ""
@@ -603,6 +605,9 @@ def extract_state(transcript_path: str, max_bytes: int = TAIL_BYTES, carry=None)
             text = _user_text(event)
             if text:
                 last_request = text
+            result = event.get("toolUseResult")
+            if isinstance(result, dict) and isinstance(result.get("answers"), dict):
+                answers += [f"{q} -> {a}" for q, a in result["answers"].items()]
 
             for block in _content_blocks(event):
                 kind = block.get("type")
@@ -693,6 +698,7 @@ def extract_state(transcript_path: str, max_bytes: int = TAIL_BYTES, carry=None)
         "files": files,
         "branch": branch,
         "worktrees": worktrees,
+        "answers": answers,
     }
 
 
@@ -861,6 +867,218 @@ def write_state(path: str, text: str) -> bool:
         return True
     except Exception:
         return False
+
+
+# ── the live file: `<main checkout>/.caddis/session-state/<session-id>.live.json` ──────────────
+# Contract C2 of the plan caddis-autopilot, in Claude Code and agy, also in a headless run. No AI writes it. The Stop
+# hook writes it after every turn; a prompt that names a phase writes it at once, because a turn can take an hour.
+
+_LIVE = ".live.json"
+_PHASE_RE = re.compile(r"\bphases?\s+(\d+[a-z]?)\b", re.I)
+_PLAN_RE = re.compile(r"(?:plans[/\\]([a-z0-9][a-z0-9_-]*)\.md|(?<![\w/-])([a-z0-9]+-[a-z0-9_-]+)"
+                      r"|relay[/\\]([a-z0-9][a-z0-9_-]*)\.)(?:#(\d+[a-zA-Z]?)\b)?")
+
+
+def autosave_on(root: object) -> bool:
+    """`[autosave] enabled = true` in the checkout's `.caddis/config.toml`. CADDIS_AUTOSAVE=0 turns it off at once."""
+    if not root or os.environ.get("CADDIS_AUTOSAVE", "").strip() == "0":
+        return False
+    try:
+        if "autosave" not in Path(_artifact_dir(root), "config.toml").read_text(encoding="utf-8"):
+            return False  # most repos: do not load the TOML parser on every turn
+        from claudster_config import load_config
+        return load_config(root, "autosave").get("enabled") is True
+    except Exception:
+        return False
+
+
+def _live_dir(cwd: object) -> str | None:
+    """The session-state folder of the main checkout; None when autosave is off or the repo has no `.caddis`."""
+    top = repo_root_or_none(str(cwd or ""))
+    if not top or not autosave_on(top):
+        return None
+    art = _artifact_dir(_script_module("caddis_workstreams").shared_root(top))
+    return os.path.join(art, "session-state") if os.path.isdir(art) else None
+
+
+def _live_read(path: str) -> dict:
+    try:
+        entry = json.loads(Path(path).read_text(encoding="utf-8"))
+        return entry if isinstance(entry, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def live_files(cwd: object) -> dict[str, dict]:
+    """Path -> content of every live file of the repo that holds `cwd`."""
+    folder = _live_dir(cwd)
+    paths = glob.glob(os.path.join(glob.escape(folder), "*" + _LIVE)) if folder else []
+    return {path: entry for path in sorted(paths) if (entry := _live_read(path))}
+
+
+def _runs(entry: dict) -> bool:
+    """True when the process of a live file runs and is the one that started at `pid_started` (contract C3)."""
+    rm, pid = _script_module("caddis_roadmap"), entry.get("pid")
+    if not isinstance(pid, int) or not _script_module("caddis_heartbeat").pid_alive(pid):
+        return False
+    stored, born = rm._parse_utc(entry.get("pid_started")), rm.process_start_time(pid)
+    return stored is not None and (born is None or abs((born - stored).total_seconds()) <= rm.PID_START_TOLERANCE_S)
+
+
+def live_holders(cwd: object, batch: str, session_id: str = "", pid: int | None = None) -> list[str]:
+    """Who else holds `<plan>#<phase>`, one text per holder: a session whose process runs, or a runner lock.
+    `pid`: a session of the same process (after /clear) is not another holder."""
+    out = [f"session {str(e.get('session_id'))[:8]} ({e.get('tool')}, branch {e.get('branch')}, last saved {e.get('updated_at')})"
+           for e in live_files(cwd).values()
+           if e.get("holds") == batch and e.get("session_id") != session_id
+           and (pid is None or e.get("pid") != pid) and _runs(e)]
+    locks = _script_module("caddis_roadmap").live_runner_holders(Path(str(cwd)))
+    return out + [f"the runner of {h['holder']}" for held, h in locks.items()
+                  if h["kind"] == "lock" and held in (batch, batch.partition("#")[0] + "#*")]
+
+
+def _named_work(text: str, root: object, known: str | None = None) -> tuple[str | None, str | None, str | None]:
+    """(plan, phase, relay name) that a request names. The plan is `plans/<slug>.md`, or the bare slug of a plan file
+    of this repo, or `known`, the plan that the session works on already. The phase is in the same sentence as the
+    plan, or it is the only one in the text."""
+    plans = {p.stem for p in (Path(str(root)) / ".caddis" / "plans").glob("*.md")}
+    plan = name = None
+    for sentence in re.split(r"\n|[.!?;]\s", text):
+        for m in _PLAN_RE.finditer(sentence):
+            slug = m[1] or next((s for s in (m[2], m[3]) if s in plans), None)
+            name = name or m[3]
+            near = min(_PHASE_RE.finditer(sentence), key=lambda p: abs(p.start() - m.start()), default=None)
+            if slug and (m[4] or near):
+                return slug, (m[4] or near[1]).lower(), name
+            plan = plan or slug
+    plan, phases = plan or known, {p.lower() for p in _PHASE_RE.findall(text)}
+    return plan, phases.pop() if plan and len(phases) == 1 else None, name
+
+
+def write_live(cwd: object, session_id: object, tool: str, state: dict | None = None, request: str = "") -> str:
+    """Write this session's live file. `state`: what the transcript says; None keeps the old tasks and answers.
+
+    Returns a question for the owner when another session or a runner holds the phase that `request` names (then
+    this session does not hold it), else "". Never raises: it runs in hooks."""
+    try:
+        folder, sid = _live_dir(cwd), str(session_id or "").strip()
+        slug = "".join(c for c in sid if c.isalnum() or c in "-_")[:64]
+        redact = _script_module("caddis_redact")
+        if not folder or not slug or redact is None:
+            return ""
+        heartbeat = _script_module("caddis_heartbeat")
+        pid = heartbeat.agent_pid("agy") if tool == "agy" else heartbeat.session_pid()
+        path = os.path.join(folder, slug + _LIVE)
+        old, ws = _live_read(path), _script_module("caddis_workstreams")
+        request = request or (state or {}).get("last_request", "")
+        if tool == "agy" and not (request or old):
+            return ""  # a helper: nobody asked it anything
+        facts = ws.checkout_facts(cwd)
+        default = facts.pop("default_branch")
+        plan, phase, name = _named_work(request, facts["worktree"], old.get("plan"))
+        named, phase = bool(phase), phase or (old.get("phase") if plan == old.get("plan") else None)
+        # A phase that was refused or given away earlier is not taken again before a request names it again.
+        batch = f"{plan}#{phase}" if plan and (named or phase and old.get("holds")) else None
+        same = old.get("pid") == pid
+        others = live_holders(cwd, batch, sid, pid) if batch and not (same and old.get("holds") == batch) else []
+        try:
+            work = ws.resolve_workstream(plan, facts["branch"], default, name)
+        except ValueError:
+            work = None
+        if not work and not str(old.get("work") or "branch.").startswith("branch."):
+            work = old["work"]  # the name that a person gave earlier
+        started = old.get("pid_started") if same else None
+        if pid and not started:
+            born = _script_module("caddis_roadmap").process_start_time(pid)
+            started = born and born.strftime("%Y-%m-%dT%H:%M:%SZ")
+        tasks, answers = old.get("open_tasks") or [], old.get("owner_answers") or []
+        if state is not None and state.get("tasks", ()) is not None:
+            rows = state.get("tasks") or [{"id": str(i), "subject": t.get("content"), "status": t.get("status")}
+                                          for i, t in enumerate(state.get("todos") or [], 1)]
+            closed = (*_CLOSED_STATUSES, "done")
+            tasks = [{k: t.get(k) for k in ("id", "subject", "status")} for t in rows if t.get("status") not in closed]
+        masks = redact.load_secrets(Path.home())
+        new = redact.redact_obj([_trim(a, _REQUEST_CHARS) for a in (state or {}).get("answers") or []], masks)
+        answers = list(dict.fromkeys(answers + new))
+        headless = bool(os.environ.get("CADDIS_HEADLESS", "").strip())
+        entry = {"schema": 1, "session_id": sid, "tool": tool, "work": work, "plan": plan, "phase": phase,
+                 "holds": None if others else batch, **facts, "goal": _trim(request, _REQUEST_CHARS) or old.get("goal"),
+                 "open_tasks": tasks, "owner_answers": answers[-_MAX_TASKS:], "headless": headless, "pid": pid,
+                 "pid_started": started, "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        write_state(path, json.dumps(redact.redact_obj(entry, masks)))
+        if not others or headless:
+            return ""
+        return (f"[caddis] {batch} is held by {'; '.join(others)}. Before you work on this phase, ask the owner with the "
+                f"question tool: take over, or another phase. After \"take over\", run: {_caddis_run_prefix()} "
+                f"session_state.py take-over --session-id {shlex.quote(sid)}")
+    except Exception:
+        return ""
+
+
+def release_live(cwd: object, session_id: object) -> None:
+    """The session ended: it holds no phase any more. Its process can live on (/clear)."""
+    for path, entry in live_files(cwd).items():
+        if entry.get("session_id") == session_id and entry.get("holds"):
+            write_state(path, json.dumps(dict(entry, holds=None)))
+
+
+def take_over(cwd: str, session_id: str) -> int:
+    """Move the hold of this session's phase from the other sessions to this one. A runner keeps its lock."""
+    files = live_files(cwd)
+    own = next((p for p, e in files.items() if e.get("session_id") == session_id and e.get("plan") and e.get("phase")), None)
+    if own is None:
+        print("[HOLD] this session named no phase of a plan: nothing to take over")
+        return 1
+    batch = f"{files[own]['plan']}#{files[own]['phase']}"
+    runners = [h for h in live_holders(cwd, batch, session_id) if h.startswith("the runner")]
+    if runners:
+        print(f"[HOLD] {batch} is still held by {'; '.join(runners)}: stop it first")
+        return 1
+    for path, entry in files.items():
+        if path != own and entry.get("holds") == batch:
+            write_state(path, json.dumps(dict(entry, holds=None)))
+    write_state(own, json.dumps(dict(files[own], holds=batch)))
+    print(f"[HOLD] this session holds {batch}")
+    return 0
+
+
+def agy_state(transcript: str) -> dict:
+    """The last request, the steps (None: not in the tail), the owner's answers, and `new`: the model did not yet
+    react to that request. All from the tail of an agy transcript."""
+    state: dict = {"last_request": "", "tasks": None, "answers": [], "new": False}
+    questions: list = []
+    try:
+        for line in _tail_lines(transcript, TAIL_BYTES):
+            try:
+                event = json.loads(line)
+                text = str(event.get("content") or "")
+                state["new"] = event.get("type") == "USER_INPUT" or state["new"] and event.get("type") != "PLANNER_RESPONSE"
+                if event.get("type") == "USER_INPUT":
+                    questions, request = [], text.partition("<USER_REQUEST>")[2].partition("</USER_REQUEST>")[0]
+                    state["last_request"] = request.strip() or text
+                elif questions and (found := re.findall(r"^A(\d+): (.*)$", text, re.M)):
+                    state["answers"] += [f"{questions[int(n) - 1]['question']} -> {answer}" for n, answer in found]
+                    questions = []
+                for call in event.get("tool_calls") or []:
+                    if call.get("name") == "update_steps":
+                        state["tasks"] = [{"id": str(i), "subject": s.get("title"), "status": s.get("status")}
+                                          for i, s in enumerate(json.loads(call["args"]["steps"]), 1)]
+                    elif call.get("name") == "ask_question":
+                        questions = json.loads(call["args"]["questions"])
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+                continue
+    except OSError:
+        pass
+    return state
+
+
+def write_live_agy(data: dict, only_new: bool = False) -> str:
+    """write_live for an agy hook payload, in each workspace. `only_new`: only at the first model call after a request."""
+    roots = [r for r in data.get("workspacePaths") or [] if autosave_on(repo_root_or_none(r))]
+    state = agy_state(str(data.get("transcriptPath") or "")) if roots else {}
+    if only_new and not state.get("new"):
+        return ""
+    return "\n".join(filter(None, [write_live(r, data.get("conversationId"), "agy", state) for r in roots]))
 
 
 # ── /handoff: usage record and state-folder pruning ──────────────────────────────────────
@@ -1050,31 +1268,15 @@ def _fmt(n: int) -> str:
 
 
 def find_repo_root(start: str) -> str:
-    """The nearest folder at or above `start` holding `.git` (a folder, or a worktree's file).
-
-    State anchors to the repo root so a session launched from a subfolder writes to the one
-    shared `.caddis/` instead of scattering one into every cwd. No git subprocess: the Stop
-    hook runs this every turn. Falls back to `start`.
-    """
-    try:
-        current = os.path.abspath(start)
-        while True:
-            if os.path.exists(os.path.join(current, ".git")):
-                return current
-            parent = os.path.dirname(current)
-            if parent == current:
-                break
-            current = parent
-    except Exception:
-        pass
-    return start
+    """repo_root_or_none, else `start`."""
+    return repo_root_or_none(start) or start
 
 
 def repo_root_or_none(start: str) -> str | None:
-    """Like find_repo_root, but None when `start` is in no git repository.
+    """The nearest folder at or above `start` holding `.git` (a folder, or a worktree's file), else None.
 
-    The Stop hooks use this so a session outside any repo (the home folder, a scratch folder)
-    never gets a `.caddis/` created in its cwd.
+    State anchors to the repo root, so a session in a subfolder does not scatter a `.caddis/` into every cwd, and
+    a session outside any repo gets none. No git subprocess: the Stop hook runs this every turn.
     """
     try:
         current = os.path.abspath(start)
@@ -1095,6 +1297,21 @@ def _artifact_dir(root: str) -> str:
         return str(artifact_root(root))
     except Exception:
         return os.path.join(str(root), ".caddis")
+
+
+def _tasks_path(root: str, relay: str, write: bool = False) -> str:
+    """The tasks file beside its note, in the main checkout. An older one that is only in this worktree is still read;
+    a write moves it there first, but not the list of caddis_tasks.py, which that script finds only here."""
+    name = os.path.join("relay", relay + ".tasks.md")
+    own = os.path.join(_artifact_dir(root), name)
+    ws = _script_module("caddis_workstreams")
+    shared = os.path.join(_artifact_dir(ws and ws.shared_root(root) or root), name)
+    if not os.path.isfile(own) or os.path.isfile(shared):
+        return shared
+    if not write or _is_task_store(own):
+        return own
+    os.makedirs(os.path.dirname(shared), exist_ok=True)
+    return os.replace(own, shared) or shared
 
 
 def find_transcript(session_id: str) -> str:
@@ -1140,16 +1357,20 @@ def record_usage(transcript_path: str, session_id: str, root: str) -> dict | Non
 
 
 def prune_session_states(directory: str, keep: int = STATE_KEEP) -> int:
-    """Keep the newest `keep` state files by mtime. Returns how many were removed."""
+    """Keep the newest `keep` state files by mtime, and live files for 7 days. Returns how many state files went."""
     removed = 0
     try:
         entries = []
         for name in os.listdir(directory):
-            if not name.endswith(".md"):
+            if not name.endswith((".md", _LIVE)):
                 continue  # never touch the .session-state-*.tmp atomic-write scratch files
             path = os.path.join(directory, name)
             try:
-                entries.append((os.path.getmtime(path), path))
+                modified = os.path.getmtime(path)
+                if name.endswith(".md"):
+                    entries.append((modified, path))
+                elif time.time() - modified > 7 * 86400:
+                    os.unlink(path)
             except OSError:
                 continue
         for _mtime, path in sorted(entries, reverse=True)[keep:]:
@@ -1158,26 +1379,12 @@ def prune_session_states(directory: str, keep: int = STATE_KEEP) -> int:
                 removed += 1
             except OSError:
                 pass
-            try:
-                os.unlink(path[:-3] + ".ended")  # the SessionEnd marker goes with its state file
-            except OSError:
-                pass
-            try:
-                os.unlink(path[:-3] + ".name")  # caddis_fleet.py whoami's name file goes too
-            except OSError:
-                pass
-            try:
-                os.unlink(path[:-3] + ".waiting")  # a mark from session_waiting.py goes too
-            except OSError:
-                pass
-            try:
-                os.unlink(path[:-3] + ".facts")  # the caddis_facts.py file goes too
-            except OSError:
-                pass
-            try:
-                os.unlink(path[:-3] + ".resume")  # the resume-check marker goes too
-            except OSError:
-                pass
+            # The marks of other scripts go with the state file: SessionEnd, whoami, session_waiting, facts, resume check.
+            for mark in (".ended", ".name", ".waiting", ".facts", ".resume"):
+                try:
+                    os.unlink(path[:-3] + mark)
+                except OSError:
+                    pass
     except Exception:
         pass
     return removed
@@ -1602,7 +1809,7 @@ def resume_check_on_stop(art_dir: str, session_id: str, transcript_path: str, st
             if found is None:
                 return  # no operator prompt yet: write nothing, ask again on the next Stop
             relay = found
-        tasks_path = os.path.join(art_dir, "relay", relay + ".tasks.md")
+        tasks_path = _tasks_path(os.path.dirname(art_dir), relay)
         if relay and not os.path.isfile(tasks_path):
             # The file may appear later (a session that cds into a worktree has no .caddis/relay): not final.
             res = {"state": "wait", "expected": 0, "loaded": 0, "missing": []}
@@ -2101,7 +2308,12 @@ def main(argv=None) -> int:
     show_p.add_argument("--session-id", default="", help="default: CLAUDE_CODE_SESSION_ID, else newest in this repo")
     show_p.add_argument("--cwd", default="", help="default: the current directory")
     show_p.add_argument("--open", dest="only_open", action="store_true", help="show only open tasks")
+    take_p = sub.add_parser("take-over", help="hold this session's phase; the owner said yes")
+    take_p.add_argument("--session-id", required=True)
+    take_p.add_argument("--root", default="", help="default: the repo holding the current folder")
     args = parser.parse_args(argv)
+    if args.cmd == "take-over":
+        return take_over(args.root or os.getcwd(), args.session_id)
     if args.cmd == "tasks-show":
         code, output = tasks_show(args.session_id, args.cwd, only_open=args.only_open)
         print(output)
@@ -2116,7 +2328,7 @@ def main(argv=None) -> int:
         if not reason:
             print("[TASKS] close refused: --reason must not be empty; nothing changed")
             return 1
-        out = os.path.join(_artifact_dir(root), "relay", relay + ".tasks.md")
+        out = _tasks_path(root, relay)
         if _is_task_store(out):
             first_id = next((r.strip() for r in args.rows if r.strip()), "<id>")
             print("[TASKS] close refused: %s is a caddis_task_* list (run caddis_tasks.py --repo . "
@@ -2146,7 +2358,7 @@ def main(argv=None) -> int:
             if (not sid and not args.items) or any(sep in args.relay for sep in ("/", "\\", "..")):
                 print("[TASKS] skipped: bad session id or relay name")
                 return 0
-            out = os.path.join(_artifact_dir(root), "relay", args.relay + ".tasks.md")
+            out = _tasks_path(root, args.relay, write=True)
             state_dir = os.path.join(_artifact_dir(args.state_root or root), "session-state")
             store = _is_task_store(out)
             if args.items:
@@ -2212,7 +2424,7 @@ def main(argv=None) -> int:
             if not sid or not _RELAY_NAME_RE.fullmatch(relay) or ".." in relay:
                 print("RESUME CHECK: skipped: bad session id or relay name")
                 return 0
-            out = os.path.join(_artifact_dir(root), "relay", relay + ".tasks.md")
+            out = _tasks_path(root, relay)
             res = resume_check(sid, out, read_task_store(sid))
             if res["state"] == "skip":
                 print("RESUME CHECK: skipped: %s" % res["reason"])

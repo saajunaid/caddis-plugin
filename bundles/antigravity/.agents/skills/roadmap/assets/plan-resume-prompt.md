@@ -15,7 +15,8 @@ version and is gone after the next update.
 ## 1. Read
 
 1. The plan `.caddis/plans/{{slug}}.md`: its goal, its decisions, its tracker. Every decision binds you.
-2. The relay `.caddis/relay/{{slug}}.md`, when there is one. Its "Next step" says where to start.
+2. The relay, when there is one: `{{run}} caddis_workstreams.py read {{slug}}` prints it (it is in the main checkout, not in
+   your worktree). Its "Next step" says where to start.
 3. The open parking-lot items (`.caddis/parking-lot/*.md` with `status: open`) that name this plan, when any.
 
 ## 2. Step 0: reconcile

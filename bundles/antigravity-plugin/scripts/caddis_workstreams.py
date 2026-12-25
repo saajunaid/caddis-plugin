@@ -78,6 +78,51 @@ def _artifact(root: Path) -> Path:
     return artifact
 
 
+def _git_dirs(path: Path | str) -> tuple[Path, Path, Path] | None:
+    """(checkout, its git dir, the git common dir) for `path`, read from the files, so a hook starts no process."""
+    start = Path(path).resolve()
+    for folder in (start, *start.parents):
+        dot = folder / ".git"
+        if dot.is_dir():
+            return folder, dot, dot
+        if dot.is_file():  # a linked worktree or a submodule: "gitdir: <path>"; only a worktree has `commondir`
+            git_dir = (folder / _read(dot).partition("gitdir:")[2].strip()).resolve()
+            return folder, git_dir, (git_dir / (_read(git_dir / "commondir") or ".")).resolve()
+    return None
+
+
+def _read(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def shared_root(path: Path | str) -> Path | None:
+    """The main checkout of the repo that holds `path`, also from a worktree: the parent of the git common dir.
+    Notes and live files are read and written there. None outside a repo."""
+    dirs = _git_dirs(path)
+    return None if dirs is None else dirs[2].parent if dirs[2].name == ".git" else dirs[0]
+
+
+def checkout_facts(path: Path | str) -> dict:
+    """The checkout that holds `path`: worktree, branch (None when detached), head and default_branch."""
+    checkout, git_dir, common = _git_dirs(path) or (Path(path), Path(path), Path(path))
+    head = _read(git_dir / "HEAD")
+    ref = head.partition("ref: ")[2]
+    if ref:
+        packed = (line.split()[0] for line in _read(common / "packed-refs").splitlines() if line.endswith(" " + ref))
+        head = _read(common / ref) or next(packed, "")
+    default = _read(common / "refs" / "remotes" / "origin" / "HEAD").partition("refs/remotes/origin/")[2]
+    return {"worktree": str(checkout), "branch": ref.removeprefix("refs/heads/") or None, "head": head or None,
+            "default_branch": default or "main"}
+
+
+def _notes(root: Path) -> Path:
+    """The `.caddis` folder that holds the relays: the one of the main checkout."""
+    return _artifact(shared_root(root) or Path(root))
+
+
 def _branch(value: str) -> str:
     if not isinstance(value, str) or not value or len(value.encode("utf-8")) > 100 or value.startswith("-"):
         raise ValueError("invalid branch name")
@@ -121,7 +166,7 @@ def _branch_name(branch: str) -> str:
 
 
 def _path(root: Path, name: str) -> tuple[Path, Path]:
-    artifact = _artifact(root)
+    artifact = _notes(root)
     return artifact, artifact / "relay" / (_name(name) + ".md")
 
 
@@ -165,6 +210,31 @@ def _validate_relay(name: str, text: str) -> None:
         datetime.fromisoformat(generated["at"].replace("Z", "+00:00"))
     except ValueError as exc:
         raise ValueError("relay requires ISO generated.at") from exc
+
+
+def find_note(root: Path | str, session_id: str = "") -> tuple[str, str | None]:
+    """(path, workstream) of the note that a new session in `root` reads: the one of this session id, else the only
+    one of a branch that is not a default branch, else the index with None (its path may not exist)."""
+    root, folder = Path(root), _notes(Path(root))
+    notes = []
+    for path in sorted((folder / "relay").glob("*.md")):
+        try:
+            notes.append((str(path), path.stem, parse(path.read_text(encoding="utf-8", errors="ignore"))))
+        except (OSError, ValueError):
+            continue
+    for path, stem, meta in notes:
+        if session_id and str(meta.get("session_id") or "") == session_id:
+            return path, meta.get("workstream") or stem
+    branch, legacy = checkout_facts(root)["branch"], []
+    if branch not in ("main", "master", "trunk", "develop", None):
+        slug = re.sub(r"[^\w.-]", "-", branch)
+        found = [(path, meta.get("workstream") or stem) for path, stem, meta in notes
+                 if {branch, slug} & {str(meta.get("branch")), str(meta.get("workstream")), stem}]
+        if len(found) == 1:
+            return found[0]
+        legacy = [root / ".claude" / "relay" / f"{slug}.md"]
+    index = folder / "relay.md"  # then the places from before the workstream notes
+    return str(next((p for p in (index, *legacy, root / "relay.md") if p.is_file()), index)), None
 
 
 def write_relay(root: Path, name: str, text: str, expected_hash: str | None) -> WriteResult:
@@ -457,7 +527,7 @@ JSON_SCHEMA = 1  # the `schema` key of every --json output (hub rule R13)
 
 
 def _relay_dir(root: Path) -> Path:
-    artifact = _artifact(root)
+    artifact = _notes(root)
     directory = artifact / "relay"
     if directory.exists() and not directory.resolve().is_relative_to(artifact.resolve()):
         raise ValueError("relay directory escapes artifact root")
@@ -511,7 +581,7 @@ def _item_matches(item: str, next_text: str) -> bool:
 
 def render_index(root: Path, session_id: str | None, branch: str | None) -> str:
     """Write and return the bounded startup index from current local files."""
-    artifact = _artifact(root)
+    artifact = _notes(root)
     index = artifact / "relay.md"
     now = datetime.now(timezone.utc)
     if index.is_symlink():  # locked_path refuses this too; stated here so the rule is local
@@ -672,7 +742,7 @@ def migrate_legacy(root: Path) -> MigrationReport:
     """
     report = _migrate_legacy_locked(root)
     if report.status == "clean":
-        artifact = _artifact(root)
+        artifact = _notes(root)
         relay_dir = artifact / "relay"
         if (not os.path.lexists(artifact / "relay.md") and relay_dir.is_dir()
                 and any(relay_dir.glob("*.md"))):
@@ -686,7 +756,7 @@ def _migrate_legacy_locked(root: Path) -> MigrationReport:
     Locked and read-once. Leaves local .bak backups of migrated files.
     Aborts on conflicting target relays and preserves the old relay until all imports validate.
     """
-    artifact = _artifact(root)
+    artifact = _notes(root)
     legacy_ws = artifact / "workstreams.json"
     index_file = artifact / "relay.md"
     relay_dir = artifact / "relay"
@@ -1137,7 +1207,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{name}\t{branch_label}\t{_next_step(content)}")
         return 0
     elif args.command == "mentions":
-        artifact = _artifact(args.root)
+        artifact = _notes(args.root)
         directory = artifact / "relay"
         if directory.exists() and not directory.resolve().is_relative_to(artifact.resolve()):
             raise ValueError("relay directory escapes artifact root")

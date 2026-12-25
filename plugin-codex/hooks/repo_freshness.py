@@ -468,7 +468,7 @@ def daily_report(cwd: str, own_session_id: str = "") -> list[str]:
         return []
     stamp, today = Path(git_dir, DAY_STAMP_NAME), time.strftime("%Y-%m-%d")
     try:
-        if stamp.is_file() and stamp.read_text(encoding="utf-8") == today:
+        if stamp.is_file() and stamp.read_text(encoding="utf-8", errors="replace").strip() == today:
             return []
         stamp.write_text(today, encoding="utf-8")
     except OSError:

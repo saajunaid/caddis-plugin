@@ -6,7 +6,9 @@ and parking-lot items in this session's own-files list, one per line, for `caddi
 into the docs-PR worktree; it never changes this checkout. `release --branch <docs-pr branch> <path>...` then restores
 each one here, only when the pushed branch holds its moved copy, so no edit is lost and no move stays staged here.
 `verify-resume --name <ws> [--session-id <id>] [--root <dir>]` checks that a resumed session loaded every open row of
-`.caddis/relay/<ws>.tasks.md` into its task store (`RESUME CHECK: ...`, exit 1 on a miss).
+`.caddis/relay/<ws>.tasks.md` into its task store (`RESUME CHECK: ...`, exit 1 on a miss). Where `[autosave]` is on it
+also compares the note with the newest live file, git and the pull requests: `NOTE CHECK: CURRENT`, `OUTDATED` with the
+newer facts (exit 1) or `COULD NOT CHECK`.
 
 PREPARE (`checkpoint --session-id <id> [--name <ws>] [--plan <path> --phase <id>]`) reads the relay hash
 BEFORE the model composes the new relay, and prints the exact FINISH command. FINISH (`--relay-file` given)
@@ -16,7 +18,8 @@ checks `--kt` and `caddis_fleet.py capture-check` on the draft first, writes the
 
 Every repo path (relay, session state, plan, sub-tool `--root`) is under the git top level of the cwd, resolved once
 (`git rev-parse --show-toplevel`; outside a git repo, the cwd), so a checkpoint run from a subfolder writes the relay
-where the next session's inject_relay hook reads it. Every sibling runs with that root as its cwd. A relative `--plan`
+where the next session's inject_relay hook reads it. The notes (`.caddis/relay/`) are in the main checkout, also from a
+worktree (`caddis_workstreams.shared_root`). Every sibling runs with that root as its cwd. A relative `--plan`
 is relative to the root; a relative `--relay-file` is relative to the cwd.
 
 PREPARE without `--name` uses `caddis_workstreams.py resolve`, then the one `.caddis/relay/*.md` whose frontmatter
@@ -39,6 +42,8 @@ check and the resume block.
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
+import importlib
 import json
 import os
 from pathlib import Path
@@ -63,6 +68,7 @@ CHECKPOINT_TIER_ROWS = ("violations-report", "tidy-apply", "state-prune", "prune
 SHARED_SKIP = "skipped: shared checkout (card state is in the relay)"
 SESSION_ENV_VARS = ("CADDIS_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
 _HERE = Path(__file__).resolve().parent
+_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 
 def _session_id_from_env() -> str:
@@ -88,7 +94,7 @@ def _run(root: Path, script: str, *args: str) -> subprocess.CompletedProcess | N
     if path is None:
         return None
     return subprocess.run([sys.executable, str(path), *args], cwd=root, capture_output=True, text=True,
-                          encoding="utf-8", errors="replace")
+                          encoding="utf-8", errors="replace", timeout=300, creationflags=_NO_WINDOW)
 
 
 def _output(res: subprocess.CompletedProcess) -> str:
@@ -102,10 +108,24 @@ def _headless() -> bool:
 def _git(cwd: Path, *args: str) -> str | None:
     try:
         res = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, encoding="utf-8",
-                             errors="replace")
-    except OSError:
+                             errors="replace", timeout=60, creationflags=_NO_WINDOW)
+    except (OSError, subprocess.TimeoutExpired):
         return None
     return res.stdout.strip() if res.returncode == 0 else None
+
+
+def _module(name: str):
+    """A sibling script as a module. Its folder goes on sys.path (claude-harness/scripts in the source tree)."""
+    folder = str((_sibling(name + ".py") or _HERE).parent)
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    return importlib.import_module(name)
+
+
+def _notes_root(root: Path) -> Path:
+    """The main checkout, which holds the notes; `root` when caddis_workstreams.py is not installed."""
+    found = _module("caddis_workstreams").shared_root(root) if _sibling("caddis_workstreams.py") else None
+    return found or root
 
 
 def _repo_root() -> Path:
@@ -125,7 +145,9 @@ def _resolve_name(args: argparse.Namespace) -> str | None:
     if args.name:
         return args.name
     root = args.root
-    extra = ["--plan", Path(args.plan).stem] if args.plan else []
+    live = _module("session_state").live_files(root).values() if not args.plan and _sibling("session_state.py") else ()
+    plan = args.plan or next((e.get("plan") for e in live if args.session_id and e.get("session_id") == args.session_id), None)
+    extra = ["--plan", Path(plan).stem] if plan else []
     branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
     if not extra and branch and branch != "HEAD":
         # On the default branch there is no workstream name: without --default-branch the resolver names it `branch.main`.
@@ -139,15 +161,11 @@ def _resolve_name(args: argparse.Namespace) -> str | None:
 def _session_relay(root: Path, session_id: str) -> str | None:
     """The name of the one relay whose frontmatter `session_id` is this session's (inject_relay.py matches the
     same field); None for no match or two."""
-    helper = _sibling("caddis_frontmatter.py")
-    if helper is None or not session_id:
+    if _sibling("caddis_frontmatter.py") is None or not session_id:
         return None
-    if str(helper.parent) not in sys.path:
-        sys.path.insert(0, str(helper.parent))
-    from caddis_frontmatter import parse
-
+    parse = _module("caddis_frontmatter").parse
     found = []
-    for path in sorted((root / ".caddis" / "relay").glob("*.md")):
+    for path in sorted((_notes_root(root) / ".caddis" / "relay").glob("*.md")):
         try:
             meta = parse(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -290,8 +308,10 @@ def _tasks_file(root: Path, session_id: str, name: str, warned: list | None = No
                 counts.update(parsed)
         if warnings and status == "done":
             status = "done (open rows carried or task store empty: see CHECKPOINT WARNING)"
-    rel = f".caddis/relay/{name}.tasks.md"  # printed repo-relative, checked under the root
-    if (root / rel).is_file():
+    rel = f".caddis/relay/{name}.tasks.md"  # printed repo-relative, but in a worktree with the main checkout before it
+    notes = _notes_root(root)
+    if any((place / rel).is_file() for place in (notes, root)):
+        rel = (notes / rel).as_posix() if notes.resolve() != root.resolve() and (notes / rel).is_file() else rel
         cmd = f'{caddis_run.stable_command("caddis_handoff.py")} verify-resume --name {name}'
         sentence = f"Load every open row of {rel} with TaskCreate (subject unchanged), then run: {cmd}"
         return status, f"{rel} (put this line in the resume prompt: {sentence})"
@@ -518,7 +538,7 @@ def _after_put(args: argparse.Namespace, name: str, rows: dict[str, str], state:
     task_counts: dict = {}
     rows["tasks-file"], _tasks = _tasks_file(root, args.session_id, name, task_warnings, task_counts)
 
-    gate = _run(root, "caddis_gate.py", "handover-check", "--doc", str(root / ".caddis" / "relay" / f"{name}.md"),
+    gate = _run(root, "caddis_gate.py", "handover-check", "--doc", str(_notes_root(root) / ".caddis" / "relay" / f"{name}.md"),
                 "--repo-root", str(root))  # no --max-chars: put already warned on the size budget
     if gate is None:
         rows["handover-check"] = "skipped: caddis_gate.py not installed"
@@ -763,7 +783,84 @@ def release(root: Path, branch: str, paths: list[str]) -> int:
     return 1 if kept else 0
 
 
+def _pull_requests(root: Path) -> list[dict] | None:
+    """The newest 50 pull requests, [] without a remote, None when gh cannot tell."""
+    if not _git(root, "remote"):
+        return []
+    try:
+        res = subprocess.run(["gh", "pr", "list", "--state", "all", "--limit", "50", "--json",
+                              "number,state,title,headRefName,createdAt,closedAt"], cwd=root, capture_output=True,
+                             text=True, encoding="utf-8", errors="replace", timeout=30, creationflags=_NO_WINDOW)
+        rows = json.loads(res.stdout) if res.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+    return rows if isinstance(rows, list) else None
+
+
+NOTE_GRACE = timedelta(minutes=5)  # the turn that wrote the note ends, and saves its live file, a little later
+
+
+def note_check(root: Path, name: str, session_id: str) -> tuple[str, list[str]]:
+    """Is the note `<name>.md` older than what happened since? (CURRENT | OUTDATED | COULD NOT CHECK, the facts)."""
+    try:
+        workstreams, state = _module("caddis_workstreams"), _module("session_state")
+        text = workstreams.read_relay(root, name)[0]
+        meta = workstreams.parse(text)
+        written = _utc(meta["generated"]["at"])
+        main = workstreams.checkout_facts(root)["default_branch"]
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return "COULD NOT CHECK", [f"the note .caddis/relay/{name}.md ({type(exc).__name__})"]
+    branch, plan = str(meta.get("branch") or main), Path(str(meta.get("plan") or name)).name.removesuffix(".md")
+    newer = []
+    live = [e for e in state.live_files(root).values() if e.get("updated_at")]
+    # agy gives its shell no session id: this session is then the newest one of its process.
+    pid = None if session_id else _module("caddis_heartbeat").agent_pid("agy")
+    mine = max((e for e in live if pid and e.get("pid") == pid), key=lambda e: e["updated_at"], default={})
+    saved = [e for e in live if {name, plan} & {e.get("work"), e.get("plan")} and (e.get("phase") or not e.get("headless"))
+             and e.get("session_id") != (session_id or mine.get("session_id"))]
+    last = max(saved, key=lambda e: e["updated_at"], default=None)
+    if last and _utc(last["updated_at"]) > written + NOTE_GRACE:
+        tasks = "; ".join(str(t.get("subject")) for t in last.get("open_tasks") or []) or "none"
+        newer.append(f"session {last['session_id']} saved its state at {last['updated_at']}: branch {last.get('branch')}, "
+                     f"head {str(last.get('head'))[:9]}, goal: {last.get('goal')}, open tasks: {tasks}")
+    # On the default branch the commits of others are no news: only a change of the plan is.
+    looks = [[f"origin/{main}", "--", f".caddis/plans/{plan}.md"]]
+    if branch != main:
+        looks += [[f"refs/heads/{branch}", "--"], [f"refs/remotes/origin/{branch}", "--"]]
+    for look in looks:
+        log = _git(root, "log", "-5", f"--since={(written + timedelta(seconds=1)).isoformat()}", "--format=commit %h %s", *look)
+        newer += [line for line in (log or "").splitlines() if line not in newer]
+    pulls = _pull_requests(root)
+    for pr in pulls or []:
+        changed = pr.get("closedAt") or pr["createdAt"]
+        named = re.search(rf"(?<![\w./-])#{pr['number']}\b", text) or (branch != main and pr["headRefName"] == branch)
+        if named and _utc(changed) > written:
+            newer.append(f"PR #{pr['number']} is {pr['state']} since {changed}: {pr['title']}")
+    if newer:
+        return "OUTDATED", newer
+    return ("COULD NOT CHECK", ["the pull requests (gh gave no answer)"]) if pulls is None else ("CURRENT", [])
+
+
+def _utc(value: str) -> datetime:
+    when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
 def verify_resume(root: Path, name: str, session_id: str | None = None) -> int:
+    """The row check, and the note check where `[autosave]` is on. Exit 1 when one of them says stop."""
+    outdated = False
+    if _sibling("session_state.py") and _module("session_state").autosave_on(root):
+        result, facts = note_check(root, name, (session_id or "").strip() or _session_id_from_env())
+        outdated = result == "OUTDATED"
+        print(f"NOTE CHECK: {result}")
+        for fact in facts:
+            print(f"NOTE CHECK:   {fact}")
+        if outdated:
+            print("NOTE CHECK: stop. Tell the owner these facts, correct the note (checkpoint), then continue.")
+    return _rows_check(root, name, session_id) or int(outdated)
+
+
+def _rows_check(root: Path, name: str, session_id: str | None) -> int:
     """Check that this session loaded every open row of `<name>.tasks.md` via `session_state.py resume-check`."""
     if _sibling("session_state.py") is None:
         print("RESUME CHECK: skipped: session_state.py not installed")

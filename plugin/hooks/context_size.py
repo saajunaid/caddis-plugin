@@ -29,9 +29,12 @@ On UserPromptSubmit it also shows a resume-check miss (handoff-resume-check Phas
 The marker's `notified` field (a sha1 of the missing row numbers) keeps the notice to once per distinct
 missing set. The notice and a context message share ONE output object, joined by a blank line. This path
 does not import session_state (a large module): it walks up to `.git` and reads one small JSON file.
+Only a prompt that names a phase loads it: `session_state.write_live` records the phase, and when another session holds
+it, the notice says who and tells the session to ask the owner.
 """
 import json
 import os
+import re
 import sys
 import time
 
@@ -336,6 +339,18 @@ def _resume_notice(data: dict) -> str:
         return ""
 
 
+def _hold_notice(data: dict) -> str:
+    """Who else holds the phase that this prompt names, or ""."""
+    prompt = str(data.get("prompt") or "")
+    if data.get("hook_event_name") != "UserPromptSubmit" or not re.search(r"\bphase|#\d", prompt, re.I):
+        return ""
+    try:
+        import session_state
+        return session_state.write_live(data.get("cwd") or os.getcwd(), data.get("session_id"), "claude", request=prompt)
+    except Exception:
+        return ""
+
+
 def _context_message(data: dict) -> str | None:
     """The context-size advisory for this event, or None."""
     session_id = str(data.get("session_id") or "").strip()
@@ -433,7 +448,7 @@ def main() -> None:
             msg = _context_message(data)
         except Exception:
             msg = None
-        text = "\n\n".join(part for part in (notice, msg) if part)
+        text = "\n\n".join(part for part in (notice, _hold_notice(data), msg) if part)
         if not text:
             return
         out = {

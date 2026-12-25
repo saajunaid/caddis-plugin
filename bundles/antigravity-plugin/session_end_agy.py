@@ -10,8 +10,8 @@ stdout as a `{"decision":…}` object — a stray string trips its "unsupported 
 does a pure side effect and prints NOTHING: empty stdout is agy's "no decision", while
 `{"decision": "continue"}` would stop the session from ending.
 
-Headless runs (CADDIS_HEADLESS set and non-empty) are skipped, as in
-the Claude Stop hook, so review and lane runs leave no files. The record is one append with no
+It also writes the session's live file (session_state.write_live_agy). Headless runs (CADDIS_HEADLESS set and
+non-empty) write only that file, as in the Claude Stop hook. The record is one append with no
 transcript read, so it stays here rather than moving to /handoff (Phase 13).
 
 agy Stop stdin (camelCase protojson):
@@ -140,6 +140,11 @@ def main() -> None:
         data = json.load(sys.stdin)
     except Exception:
         data = {}
+    try:
+        import session_state  # scripts/ is on sys.path since the no_window import
+        session_state.write_live_agy(data)
+    except Exception as _exc:
+        _hook_note("agy live file", _exc)
     if _headless():
         return
     # The turn ended: the session waits for the user. `fullyIdle: false` means agy is not idle yet: it stays working.

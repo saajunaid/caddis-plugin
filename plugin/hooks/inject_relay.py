@@ -212,101 +212,14 @@ def _art_default(*parts: str) -> str:
     return os.path.join(str(artifact_root(ROOT)), *parts)
 
 
-def _scan_relays(root: str) -> list[tuple[str, dict]]:
-    """Scan all .caddis/relay/*.md files, excluding done/ directories.
-    Returns list of (file_path, parsed_metadata).
-    """
-    results: list[tuple[str, dict]] = []
-    try:
-        from caddis_frontmatter import parse
-    except Exception:
-        for p in (
-            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"),
-            os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "scripts"),
-            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"),
-        ):
-            if os.path.isdir(p) and p not in sys.path:
-                sys.path.insert(0, p)
-        try:
-            from caddis_frontmatter import parse
-        except Exception:
-            def parse(t): return {}
-
-    for d in ARTIFACT_DIRS:
-        relay_dir = os.path.join(root, d, "relay")
-        if not os.path.isdir(relay_dir):
-            continue
-        try:
-            entries = list(os.scandir(relay_dir))  # exhausting it closes the handle
-        except OSError:
-            continue
-        for entry in entries:
-            if entry.is_file() and entry.name.endswith(".md"):
-                try:
-                    with open(entry.path, encoding="utf-8", errors="ignore") as handle:
-                        text = handle.read()
-                    meta = parse(text)
-                    results.append((entry.path, meta))
-                except Exception:
-                    continue
-    return results
-
-
-def _resolve_relay(session_id: str = "") -> tuple[str, str | None]:
-    """Resolve relay file according to Phase 7 resolution contract.
-
-    1. Session ID match takes precedence (matching meta['session_id'] with payload session_id).
-    2. Otherwise, if current branch is non-default, match relays by branch/workstream name.
-       If exactly 1 match: inject full relay.
-    3. If default branch or multiple/no matches: inject index (.caddis/relay.md).
-    Returns (relay_file_path, matched_workstream_name).
-    """
-    relays = _scan_relays(ROOT)
-
-    # 1. Session ID match takes precedence
-    if session_id:
-        for path, meta in relays:
-            if meta.get("session_id") and str(meta.get("session_id")) == str(session_id):
-                ws_name = meta.get("workstream") or os.path.splitext(os.path.basename(path))[0]
-                return path, ws_name
-
-    # 2. Branch lookup (best-effort)
-    try:
-        branch = subprocess.run(
-            ["git", "-C", ROOT, "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True, text=True, timeout=10, **NO_WINDOW_KW,
-        ).stdout.strip()
-    except Exception as _exc:  # a timeout here falls back to the index relay; leave a trace
-        _hook_note("git branch lookup", _exc)
-        branch = ""
-
-    default_branches = {"main", "master", "trunk", "develop", "HEAD", ""}
-    slug = ""  # set below for a non-default branch; also read by the legacy fallback
-    if branch and branch not in default_branches:
-        slug = "".join(c if (c.isalnum() or c in "-_.") else "-" for c in branch)
-        matched = []
-        for path, meta in relays:
-            ws = meta.get("workstream")
-            b = meta.get("branch")
-            stem = os.path.splitext(os.path.basename(path))[0]
-            if (b and b in (branch, slug)) or (ws and ws in (branch, slug)) or stem in (branch, slug):
-                matched.append((path, ws or stem))
-        if len(matched) == 1:
-            return matched[0]
-
-    # 3. Fallback: index (.caddis/relay.md), then the legacy per-branch .claude/relay/<branch>.md,
-    #    then a root relay.md -- the order the hook used before workstream relays existed.
-    legacy_branch = []
-    if branch and branch not in default_branches:
-        legacy_branch = [os.path.join(ROOT, ".claude", "relay", f"{slug}.md")]
-    candidates = _art("relay.md") + legacy_branch + [os.path.join(ROOT, "relay.md")]
-    idx_path = _first_existing(candidates, _art_default("relay.md"))
-    return idx_path, None
-
-
 _session_id = str(_payload.get("session_id", "") or "").strip() if isinstance(_payload, dict) else ""
 try:
-    RELAY, MATCHED_WORKSTREAM = _resolve_relay(_session_id)
+    # The notes are in the main checkout. The source tree keeps this module in its top-level scripts/ folder.
+    for _ws_dir in (_cfg_scripts, os.path.join(os.path.dirname(os.path.dirname(_cfg_scripts)), "scripts")):
+        if _ws_dir not in sys.path:
+            sys.path.append(_ws_dir)
+    from caddis_workstreams import find_note  # noqa: E402
+    RELAY, MATCHED_WORKSTREAM = find_note(ROOT, _session_id)
 except Exception as _exc:  # fail open: a broken relay lookup must never break session start
     _hook_note("relay resolution", _exc)
     RELAY, MATCHED_WORKSTREAM = "", None
@@ -383,7 +296,7 @@ def _truncate_relay(text: str) -> str:
 
 # Saved-task counts on the workstream index. Handoff saves a session's open tasks beside its relay
 # (`session_state.py tasks-file` -> .caddis/relay/<name>.tasks.md). Session start does not seed them as
-# tasks (3-store model, 21 Oct 2026): the resume prompt, /catchup <name> and fleet-open load them. The
+# tasks (3-store model, 21 Oct 2026): the resume prompt and /catchup <name> load them. The
 # index only says they exist, so a human sees them. Cheap: one small file read per index row.
 _INDEX_MARKER = "<!-- caddis-workstream-index-v1 -->"
 _INDEX_NAME_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789_-.+")
@@ -639,7 +552,7 @@ except Exception as _exc:
 def _resolve_state(live: set[str]) -> str:
     """Newest state file of a PREVIOUS session, else the legacy flat one.
 
-    Preference (first artifact dir that holds anything wins, mirroring _resolve_relay):
+    Preference (first artifact dir that holds anything wins, mirroring find_note):
       1. <artifact-dir>/session-state/<session-id>.md   — newest by mtime, live peers skipped
       2. <artifact-dir>/session-state.md                — pre-2026-09-08 flat layout
 
@@ -882,7 +795,7 @@ except Exception as _exc:
     _hook_note("todo-tools env enable", _exc)
 
 # Stable script launcher: keep ~/.caddis/bin/caddis_run.py equal to this plugin's scripts/caddis_run.py.
-# Text that a LATER session reads (a relay resume prompt, a restart sheet, a roadmap prompt) names that
+# Text that a LATER session reads (a relay resume prompt, a roadmap prompt) names that
 # path, never the versioned plugin folder, which is gone after the next update. A copy only when the
 # content differs (temp file + os.replace); prints nothing. Fail-open & silent like every block here.
 try:

@@ -17,8 +17,8 @@ Moved to `/handoff`, which runs once per session instead of once per turn:
   - the relay / knowledge-transfer reminder, which /handoff's own Step 1 already states.
 
 Rules this file keeps:
-  - Headless runs (CADDIS_HEADLESS set and non-empty) are
-    skipped entirely, so review and lane runs leave no state files.
+  - Headless runs (CADDIS_HEADLESS set and non-empty) write only the live file, and only where
+    `[autosave]` is on (session_state.write_live).
   - No subprocess: the repo root is found by walking up to the nearest `.git`.
   - Opt-in only: it writes nothing unless that repo already has a `.caddis/` folder, and
     nothing at all outside a git repository. It never creates `.caddis/` itself.
@@ -48,7 +48,7 @@ except Exception:  # pragma: no cover — defensive
 try:
     from session_state import (  # noqa: E402
         extract_state, read_carry, read_task_store, record_worktrees, render, repo_root_or_none,
-        resume_check_on_stop, with_task_store, write_state,
+        release_live, resume_check_on_stop, with_task_store, write_live, write_state,
     )
 except Exception:  # pragma: no cover — defensive
     extract_state = None
@@ -90,8 +90,9 @@ def _slug(data: dict) -> tuple:
     return sid, "".join(c for c in sid if c.isalnum() or c in "-_")[:64]
 
 
-def write_session_state(data: dict):
-    """Render this session's state file from the transcript named in `data`.
+def write_session_state(data: dict, live_only: bool = False):
+    """Render this session's state file from the transcript named in `data`, and write its live file (contract C2
+    of the plan caddis-autopilot). `live_only`: a headless run leaves only the live file.
 
     Shared with hooks/precompact.py, so a compaction writes the same file the same way.
     Returns the path written, or None when there is nothing to write to. It does not check
@@ -124,6 +125,9 @@ def write_session_state(data: dict):
         # ONE store read per Stop: the resume check below uses the same list.
         store = read_task_store(sid)
         state = with_task_store(state, sid, store=store)
+        write_live(root, sid, "claude", state)
+    if live_only:
+        return None
     record_worktrees(state, sid)  # new `git worktree add` calls go to the created list; render reads it by the same id
     text = render(state, {
         "updated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -144,10 +148,13 @@ def write_session_state(data: dict):
 
 def main() -> None:
     data = _read_input()
-    if _headless() or extract_state is None:
+    if extract_state is None:
         return
     try:
         if str(data.get("hook_event_name", "") or "") == "SessionEnd":
+            release_live(str(data.get("cwd") or os.getcwd()), _slug(data)[0])
+            if _headless():
+                return
             found = _opted_in_root(data)
             _sid, slug = _slug(data)
             if found and slug and os.path.isdir(os.path.join(found[1], "session-state")):
@@ -155,7 +162,7 @@ def main() -> None:
                           encoding="utf-8") as marker:
                     marker.write(str(data.get("reason", "") or "ended") + "\n")
             return
-        write_session_state(data)
+        write_session_state(data, live_only=_headless())
     except Exception:
         pass  # never let a recovery aid break the turn it is trying to protect
 
