@@ -1,7 +1,7 @@
 """PreToolUse on Agent: set the model and effort of a Claude helper from the [router] table of routing.toml.
 
 It acts only when `[router] enabled = true`. The facts are the helper type and an optional first line of the prompt:
-`Kind: <kind>`, or `Kind: <kind> after failure` for the next try. A model that the caller chose stays. A helper type
+`Kind: <kind>`, or `Kind: <kind> after failure` for the next try. The model and effort that a caller names always win; the router only fills gaps. A helper type
 that the table does not name, and that has no Kind line, keeps its own definition. The hook never approves or blocks a
 call: on any error it prints nothing and the helper starts as it was asked. No model call.
 The `effort` input of the Agent tool needs Claude Code 2.1.292 or later.
@@ -23,9 +23,9 @@ def decide(tool_input: dict, config: dict) -> dict | None:
     import caddis_routing as routing
 
     router = config["router"]
-    agent = str(tool_input.get("subagent_type") or _GENERAL[0]).removeprefix("caddis:")
+    agent = str(tool_input.get("subagent_type") or _GENERAL[0]).strip().lower().removeprefix("caddis:")
     line = _KIND.match(str(tool_input.get("prompt") or ""))
-    named = agent in _GENERAL or any(agent in level.get("agents", []) for level in router["levels"].values())
+    named = agent in _GENERAL or any(routing.has_agent(level, agent) for level in router["levels"].values())
     if not router["enabled"] or not (line or named):
         return None
     # A Claude helper can only be a reviewer from another vendor for agy work, so the writer is google here.

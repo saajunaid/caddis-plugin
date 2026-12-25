@@ -425,9 +425,12 @@ def _validate_router(config: dict, where: str) -> None:
         if not isinstance(row, dict) or not _MODEL_KEYS <= set(row):
             raise RoutingConfigError(f"{here} needs {', '.join(sorted(_MODEL_KEYS))}")
         _check_keys(row, _MODEL_KEYS | {"never"}, here)
+        for key in ("vendor", "native_id"):
+            if not isinstance(row[key], str) or not row[key].strip():
+                raise RoutingConfigError(f"{here}.{key} must be a non-empty string")
         if row["status"] not in MODEL_STATUS:
             raise RoutingConfigError(f"{here}.status must be one of {', '.join(MODEL_STATUS)}")
-        if row["run_with"] not in ("claude", "agy") or not re.fullmatch(r"[a-z]+-[\w.-]+", str(row["native_id"])):
+        if row["run_with"] not in ("claude", "agy") or not re.fullmatch(r"[a-z]+-[\w.-]+", row["native_id"]):
             raise RoutingConfigError(f"{here}: run_with must be claude or agy, and native_id an id such as claude-opus-5-6")
         if not isinstance(row["efforts"], list) or not isinstance(row.get("never", []), list):
             raise RoutingConfigError(f"{here}: efforts and never must be lists")
@@ -452,6 +455,11 @@ def _validate_router(config: dict, where: str) -> None:
                 raise RoutingConfigError(f"{here}: {pair[0]} never does {level} work")
 
 
+def has_agent(level: dict, agent: str) -> bool:
+    """Is the helper type `agent` (lower case) in this level's list? Case does not count."""
+    return agent in (str(name).lower() for name in level.get("agents", []))
+
+
 def choose(config: dict, kind: str = "", agent: str = "", failures: int = 0, writer: str = "",
            low_limit: bool = False) -> dict:
     """The model and effort for one piece of work, by the [router.levels] table. No model call.
@@ -460,9 +468,9 @@ def choose(config: dict, kind: str = "", agent: str = "", failures: int = 0, wri
     `failures` is the number of verified failures so far: each one goes a step up. `writer` is the vendor that wrote
     the change: a review never goes to that vendor. A model with status new or retired gets no work. `model` is None
     when no step is left: then the owner decides."""
-    kind, agent, writer = kind.strip().lower(), agent.strip().removeprefix("caddis:"), writer.strip().lower()
+    kind, agent, writer = kind.strip().lower(), agent.strip().lower().removeprefix("caddis:"), writer.strip().lower()
     levels, models = config["router"]["levels"], config["models"]
-    found = [lv for lv in LEVELS if agent and agent in levels[lv].get("agents", [])]
+    found = [lv for lv in LEVELS if agent and has_agent(levels[lv], agent)]
     if kind:
         found += [lv for lv in LEVELS if kind in levels[lv]["kinds"]] or ["strong"]
     level = max(found, key=LEVELS.index, default="strong")
