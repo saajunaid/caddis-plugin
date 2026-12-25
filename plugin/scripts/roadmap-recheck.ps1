@@ -2,14 +2,14 @@
 # `roadmap-run.ps1 -Roadmap <slug>` detached only when ALL of these hold, checked in this order:
 #   1. `--last-stop` exits 0: the runner's last recorded stop is `BLOCKED nothing ready`, there is none, or one of
 #      these, each with its own line prefix: `merged:` (the waiting PR merged), `freed:` (the runners that held our
-#      batches are gone), `rollup-ready:` (a milestone waits only for its rollup); any FAILED stop
-#      (the snapshot guard, a crash), `running` (a killed run), a cap or a STOP file needs the owner, so it prints
-#      why and starts nothing;
+#      batches are gone), `rollup-ready:` (a milestone waits only for its rollup), `day:` (the last run stopped at
+#      22:00). Any FAILED stop (the snapshot guard, a crash), `running` (a killed run), a cap, no tries left, a usage
+#      limit or a STOP file needs the owner, so it prints why and starts nothing;
 #   2. the roadmap runner lock is absent or stale (`--lock-state`); a live lock starts and writes nothing;
 #   3. `caddis_roadmap_run.py --recheck-handoff` (never `--merge`): holds the runner lock (batch `recheck`, D8),
 #      checks any recorded `recheck-pr.json` first (one recheck PR at a time), else runs `caddis_roadmap.py recheck`,
-#      hands any opened docs PR to `bot:core` and waits for the merge (exit 0 only once merged). In a `merged:`,
-#      `freed:` or `rollup-ready:` tick recheck is NOT run (the merge is the change, and a cleared blocker would
+#      turns auto-merge on for its docs PR and waits for the merge (exit 0 only once merged). In a `merged:`,
+#      `freed:`, `rollup-ready:` or `day:` tick recheck is NOT run (the merge is the change, and a cleared blocker would
 #      change the roadmap the restart checks against its hash);
 #   4. agy engine only (the recorded launch options): `caddis_spend.py check` exits 0. There is no spend cap (1 Nov
 #      2026), so check always exits 0 and prints the usage line (with ADVISORY at the advise level); a non-zero
@@ -63,12 +63,12 @@ if ($LASTEXITCODE -ne 0) { Write-Output "roadmap-recheck: $why; runner not start
 $state = & $py $runnerPy --roadmap $Roadmap --repo $Repo --lock-state
 if ($LASTEXITCODE -ne 0) { Write-Output "roadmap-recheck: runner lock is $state; runner not started"; exit 1 }
 
-$merged = $why -match '^(merged|freed|rollup-ready):'  # merged PR, holder gone, or a milestone waits for its rollup
+$merged = $why -match '^(merged|freed|rollup-ready|day):'  # merged PR, holder gone, a milestone waits for its rollup, or morning
 if (-not $merged) {
     # Only after `BLOCKED nothing ready` (or no stop). Never in a `merged:` tick: clearing a blocker now would change
     # the origin roadmap the restarted runner checks against the hash it recorded at publish time.
     # Never `--merge`: `--recheck-handoff` holds the runner lock (batch `recheck`, D8), keeps one recheck PR at a time
-    # in `recheck-pr.json`, hands it to `bot:core` to merge, and exits 0 only once GitHub says the PR merged.
+    # in `recheck-pr.json`, turns its auto-merge on, and exits 0 only once GitHub says the PR merged.
     & $py $runnerPy --roadmap $Roadmap --repo $Repo --recheck-handoff @ghArgs
     $rc = $LASTEXITCODE
     if ($rc -ne 0) { Write-Output "roadmap-recheck: no blocker cleared, or its PR is not merged yet (recheck-handoff exit $rc); runner not started"; exit 1 }

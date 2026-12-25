@@ -51,6 +51,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -60,10 +61,11 @@ import time
 import uuid
 from collections import Counter
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.request import url2pathname
 
 EXIT_OK = 0
 EXIT_LOG_ERROR = 1         # `status` only: the log could not be read
@@ -489,6 +491,29 @@ def cached_from_output(stdout: str) -> int:
     return (_count(usage.get("cache_read_tokens")) or 0) if isinstance(usage, dict) else 0
 
 
+def killed_run_tokens(home: Path, cwd: Path | str, since: datetime) -> tuple[tuple[int, int] | None, int]:
+    """((uncached input, output), cached input) tokens of the agy CLI conversations that started in folder `cwd` since
+    `since`, from agy's own databases: the real counter of a run that was killed before it printed its usage.
+    (None, 0) when there is nothing to read. Another conversation that started there meanwhile counts too."""
+    def folder(uri: str) -> str | None:
+        with suppress(OSError, ValueError):  # not a path of this machine
+            path = re.sub(r"(?i)^file://(/[a-z])%3a", r"\1:", uri).removeprefix("file://")
+            return os.path.normcase(os.path.realpath(url2pathname(path)))
+        return None
+
+    here, start = os.path.normcase(os.path.realpath(cwd)), int(since.timestamp())
+    found, totals = False, [0, 0, 0]
+    for db in _list_db_files(agy_cli_conversations_dir(home), [])[0]:
+        rec = _DbRecord(db.name)
+        with suppress(OSError, ValueError, sqlite3.Error):  # a database that cannot be read does not count
+            rec = _scan_db_file(db) if _recent_enough(db, start) else rec
+        if (rec.first_step_ts or 0) >= start and here in {folder(uri) for uri in rec.uris if uri.startswith("file://")}:
+            found = found or bool(rec.events)
+            for _ts, uncached, cached, out, _compaction, _code in rec.events:
+                totals = [totals[0] + uncached, totals[1] + out, totals[2] + cached]
+    return ((totals[0], totals[1]), totals[2]) if found else (None, 0)
+
+
 def result_text(stdout: str) -> str:
     """The `response` text from agy's JSON document; the raw text when there is no such document."""
     doc = _agy_document(stdout)
@@ -570,8 +595,8 @@ def _run_child(argv: list[str], env: dict, timeout_s: float) -> tuple[int | None
 def run(argv: list[str], caller: str, home: Path, timeout_s: float | None = None, extra: dict | None = None) -> int:
     """Log, run agy, settle. Returns agy's exit code, or RUN_REFUSED (75: headless depth at its limit, or the log
     could not be locked or written) / RUN_TIMEOUT (124: the child ran past `timeout_s`, default run_timeout_s(); its
-    process tree was killed and the call is settled as estimated, with its `timeout_kind`). Money never refuses a
-    start. `extra` is the outcome telemetry (see telemetry()), written to both log lines."""
+    process tree was killed and the call is settled from agy's own database, with its `timeout_kind`). Money never
+    refuses a start. `extra` is the outcome telemetry (see telemetry()), written to both log lines."""
     now = lambda: datetime.now(timezone.utc)  # noqa: E731
     try:
         env = bump_headless_depth(os.environ)  # before the pending line: a refused start writes nothing
@@ -591,7 +616,7 @@ def run(argv: list[str], caller: str, home: Path, timeout_s: float | None = None
     counts: tuple[int, int] | None = None
     cached = 0
     timed_out: tuple[str, int] | None = None
-    started = time.monotonic()
+    started, began = time.monotonic(), now()
     try:
         limit = run_timeout_s() if timeout_s is None else timeout_s
         returncode, out, err = _run_child(argv, env, limit)
@@ -600,7 +625,8 @@ def run(argv: list[str], caller: str, home: Path, timeout_s: float | None = None
             sys.stdout.write(out)
             sys.stderr.write(err)
             print(f"caddis_spend: {argv[0]} timed out after {limit:g}s; its process tree was killed "
-                  f"(settled as estimated). Set CADDIS_SPEND_RUN_TIMEOUT_S or --timeout-s to change the limit.",
+                  f"(its cost is read from agy's own database). Set CADDIS_SPEND_RUN_TIMEOUT_S or --timeout-s to "
+                  f"change the limit.",
                   file=sys.stderr)
             print(f"caddis_spend: timeout_kind={timed_out[0]} output_bytes={timed_out[1]}", file=sys.stderr)
             return RUN_TIMEOUT
@@ -616,6 +642,8 @@ def run(argv: list[str], caller: str, home: Path, timeout_s: float | None = None
         return 127
     finally:
         try:
+            if counts is None:  # killed, or no usage in the output: agy's own counter
+                counts, cached = killed_run_tokens(home, os.getcwd(), began)
             settle(home, rid, counts, now(), duration_s=time.monotonic() - started, timeout=timed_out, cached=cached)
         except Exception as exc:  # the pending line stays unsettled; never lose agy's own result
             print(f"caddis_spend: could not settle {rid}: {exc}", file=sys.stderr)

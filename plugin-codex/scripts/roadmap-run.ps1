@@ -4,8 +4,9 @@
 # -PrintRecheckTask prints a PowerShell block (Register-ScheduledTask) that registers roadmap-recheck.ps1 every 2 hours;
 # it registers nothing.
 # Usage: roadmap-run.ps1 (-Plan <slug> | -Roadmap <slug>) [-Repo <path>] [-MaxHours 10] [-MaxSessions 12]
-#          [-SessionTimeoutMin 120] [-MaxUsdPerSession 25] [-MaxUsdTotal 150]
-#          [-Engine claude] [-Model opus] [-GhAccount <gh login>] [-DryRun]
+#          [-SessionTimeoutMin <default 120, agy 60>] [-MaxUsdPerSession 25] [-MaxUsdTotal 150]
+#          [-Engine claude|agy] [-Model opus] [-GhAccount <gh login>] [-DryRun]
+#          [-NightOk <yyyy-mm-dd>]   (the owner's yes to sessions 22:00-07:00 in the night of that evening)
 #        roadmap-run.ps1 -Roadmap <slug> [-Repo <path>] -PrintRecheckTask
 #        roadmap-run.ps1 -Roadmap <slug> [-Repo <path>] -AcceptRoadmap [-DryRun] [-Yes]   (owner only: accept an owner
 #          edit made during
@@ -16,13 +17,14 @@ param(
     [string]$Repo = (Get-Location).Path,
     [double]$MaxHours = 10,
     [int]$MaxSessions = 12,
-    [double]$SessionTimeoutMin = 120,
+    [double]$SessionTimeoutMin = 0,
     [double]$MaxUsdPerSession = 25,
     [double]$MaxUsdTotal = 150,
-    [ValidateSet('claude', 'agy', 'codex')][string]$Engine = 'claude',
+    [ValidateSet('', 'claude', 'agy', 'codex')][string]$Engine = '',
     [string]$Model = '',
     [switch]$DryRun,
     [string]$GhAccount = '',
+    [string]$NightOk = '',
     [switch]$PrintRecheckTask,
     [switch]$AcceptRoadmap,
     [switch]$Yes
@@ -70,9 +72,10 @@ $argv = @($runner)
 if ($Plan) { $argv += @('--plan', $Plan) } else { $argv += @('--roadmap', $Roadmap) }
 $argv += @('--repo', $Repo,
     '--max-hours', $MaxHours.ToString($inv), '--max-sessions', $MaxSessions.ToString($inv),
-    '--session-timeout-min', $SessionTimeoutMin.ToString($inv),
-    '--max-usd-per-session', $MaxUsdPerSession.ToString($inv), '--max-usd-total', $MaxUsdTotal.ToString($inv),
-    '--engine', $Engine)
+    '--max-usd-per-session', $MaxUsdPerSession.ToString($inv), '--max-usd-total', $MaxUsdTotal.ToString($inv))
+if ($SessionTimeoutMin) { $argv += @('--session-timeout-min', $SessionTimeoutMin.ToString($inv)) }
+if ($Engine) { $argv += @('--engine', $Engine) }
+if ($NightOk) { $argv += @('--night-ok', $NightOk) }
 if ($Model) { $argv += @('--model', $Model) }
 if ($DryRun) { $argv += '--dry-run' }
 if ($AcceptRoadmap) {  # owner only: the Python side refuses it headless
