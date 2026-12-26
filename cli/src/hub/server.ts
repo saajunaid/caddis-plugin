@@ -202,20 +202,23 @@ function tooLarge(req: http.IncomingMessage, res: http.ServerResponse): void {
   fail(res, 413, 'body_too_large');
 }
 
+/** The pages: a path and its file in the UI folder. `/next` is the new hub, beside the old one until the owner switches. */
+const PAGES: Record<string, string> = { '/': '/index.html', '/next': '/next.html' };
+
 /**
  * Serve one file of the built UI (R26). `/` is `index.html` (no-store). `assets/` and `fonts/` files are
  * hashed or fixed, so they are immutable. No session is needed: these files hold no data.
  */
 async function serveStatic(res: http.ServerResponse, uiDir: string, urlPath: string): Promise<void> {
-  const rel = urlPath === '/' ? '/index.html' : urlPath;
-  const file = resolveStatic(uiDir, rel);
+  const page = Object.hasOwn(PAGES, urlPath) ? PAGES[urlPath] : undefined;
+  const file = resolveStatic(uiDir, page ?? urlPath);
   if (!file) return fail(res, 404, 'not_found');
   let body: Buffer;
   try {
     if (!(await stat(file)).isFile()) return fail(res, 404, 'not_found');
     body = await readFile(file);
   } catch {
-    if (urlPath === '/') {
+    if (page) {
       res.writeHead(503, {
         'Content-Type': 'text/html; charset=utf-8',
         'Content-Length': Buffer.byteLength(NOT_BUILT_HTML),
@@ -229,7 +232,7 @@ async function serveStatic(res: http.ServerResponse, uiDir: string, urlPath: str
   res.writeHead(200, {
     'Content-Type': MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream',
     'Content-Length': body.length,
-    'Cache-Control': urlPath === '/' ? 'no-store' : 'public, max-age=31536000, immutable',
+    'Cache-Control': page ? 'no-store' : 'public, max-age=31536000, immutable',
   });
   res.end(body);
 }
@@ -406,7 +409,7 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
       return fail(res, 404, 'not_found');
     }
 
-    if (path === '/' || path.startsWith('/assets/') || path.startsWith('/fonts/')) {
+    if (Object.hasOwn(PAGES, path) || path.startsWith('/assets/') || path.startsWith('/fonts/')) {
       await serveStatic(res, uiDir, path);
       return;
     }

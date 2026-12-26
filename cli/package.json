@@ -1,6 +1,6 @@
 {
   "name": "@caddis/cli",
-  "version": "1.3.275",
+  "version": "1.3.276",
   "description": "Install, update and diagnose the caddis dev harness across every coding agent you use (Claude Code, agy/Antigravity, and more).",
   "keywords": [
     "caddis",
@@ -47,7 +47,7 @@
   "scripts": {
     "bundles": "node scripts/copy-bundles.mjs",
     "build": "npm run bundles && tsup && npm run build:ui",
-    "build:ui": "node scripts/build-ui-fonts.mjs && vite build --config ui/vite.config.ts && vite build --config ui/vite.export.config.ts",
+    "build:ui": "node scripts/build-ui-fonts.mjs && vite build --config ui/vite.config.ts && vite build --config ui/vite.next.config.ts && vite build --config ui/vite.export.config.ts",
     "dev": "tsup --watch",
     "test": "vitest run",
     "test:watch": "vitest",

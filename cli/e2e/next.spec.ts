@@ -1,0 +1,239 @@
+import type { Page } from '@playwright/test';
+import { SAMPLE_SHA, sampleState } from '../test/ui/nextSample';
+import { expect, test, type Hub, type State } from './fixtures';
+
+/** The new hub at `/next`: the shell and Today, with the sample day. */
+const RELEASE = { run_id: 501, head_sha: SAMPLE_SHA, facts: ['Title: Search filters', 'UAT: passed', 'Database change: db/014_filters.sql'], commits: ['Search filters (#213)'] };
+
+type Open = (name: 'full', tweak?: (s: State) => void) => Promise<Hub>;
+async function openNext(page: Page, openHub: Open, change?: (s: State) => void): Promise<Hub> {
+  const hub = await openHub('full', (s) => {
+    for (const k of Object.keys(s)) delete s[k];
+    Object.assign(s, sampleState(change));
+  });
+  await page.goto(new URL('/next', page.url()).href);
+  await expect(page.getByTestId('headline')).toBeVisible();
+  return hub;
+}
+/** No CSP report and no error of the page. A request that the test makes fail is no error of the page. */
+const errors = (hub: Hub): string[] => hub.problems.console.filter((t) => !t.startsWith('Failed to load resource'));
+const wide = (page: Page): Promise<number> => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+
+for (const [name, theme, width, height] of [['dark', 'dark', 1440, 900], ['light', 'light', 1440, 900], ['phone', 'dark', 390, 844]] as const) {
+  test(`Today opens: ${name}`, async ({ page, openHub }) => {
+    await page.emulateMedia({ colorScheme: theme });
+    await page.setViewportSize({ width, height });
+    const hub = await openNext(page, openHub);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await expect(page.getByTestId('headline')).toHaveText('8 wait for you');
+    await expect(page.getByTestId('ask')).toContainText('Release “Search filters” to PROD');
+    for (const [stage, count] of [['code', '1'], ['tests', '1'], ['review', '10'], ['merge', '3'], ['prod', '1'], ['done', '2']]) {
+      await expect(page.getByTestId(`stage-${stage}`).locator('b')).toHaveText(count!);
+    }
+    // The robot comes after the first paint, and it takes no click from a button.
+    await expect(page.locator('#pet canvas')).toBeVisible({ timeout: 20_000 });
+    expect(await wide(page)).toBe(0);
+    expect(hub.problems.console).toEqual([]);
+  });
+}
+
+test('the keys choose an item, open it and come back', async ({ page, openHub }) => {
+  const hub = await openNext(page, openHub);
+  const chosen = page.locator('.it[aria-current=true]');
+  await page.keyboard.press('j');
+  await expect(chosen).toContainText('demo-session-api');
+  await page.keyboard.press('k');
+  await expect(chosen).toContainText('Search filters');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/#\/item\//);
+  await expect(page.locator('main.pg-item')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(/#\/today$/);
+  await expect(page.locator('main.pg-today')).toBeVisible();
+  await page.keyboard.press('p');
+  await expect(page).toHaveURL(/#\/plans$/);
+  expect(errors(hub)).toEqual([]);
+});
+
+test('Enter on another item chooses it, and does not open the one that was chosen before', async ({ page, openHub }) => {
+  await openNext(page, openHub);
+  const second = page.getByTestId('wait-item').nth(1);
+  await second.focus();
+  await page.keyboard.press('Enter');
+  await expect(second).toHaveAttribute('aria-current', 'true');
+  await expect(page.locator('main.pg-today')).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/#\/item\/waiting/);
+});
+
+test('the first effect plays to its end, and nothing in the effects breaks the CSP', async ({ page, openHub }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as { made: number; cut: number };
+    [w.made, w.cut] = [0, 0];
+    const { animate } = Element.prototype;
+    Element.prototype.animate = function (...a) {
+      const x = animate.apply(this, a);
+      if (this.closest('.floor')) {
+        w.made += 1;
+        const cancel = x.cancel.bind(x);
+        const t0 = Date.now();
+        x.cancel = () => { if (Date.now() - t0 < 500) w.cut += 1; cancel(); };
+      }
+      return x;
+    };
+  });
+  const hub = await openNext(page, openHub);
+  await page.waitForTimeout(700);
+  expect(await page.evaluate(() => { const w = window as unknown as { made: number; cut: number }; return [w.made > 0, w.cut]; })).toEqual([true, 0]);
+  // The page may set style.cssText from a script: the CSP forbids only the attribute in HTML.
+  expect(await page.evaluate(() => {
+    const e = document.body.appendChild(document.createElement('i'));
+    e.style.cssText = 'position:fixed';
+    return getComputedStyle(e).position;
+  })).toBe('fixed');
+  expect(errors(hub)).toEqual([]);
+  // The control: the attribute is refused, so this test sees a CSP report when there is one.
+  await page.evaluate(() => document.body.setAttribute('style', 'color:red'));
+  await expect.poll(() => errors(hub).length).toBe(1);
+});
+
+test('the robot engine ends its changes and takes its listeners away', async ({ page, openHub }) => {
+  await openNext(page, openHub);
+  await expect(page.locator('#pet canvas')).toBeVisible({ timeout: 20_000 });
+  const result = await page.evaluate(async () => {
+    let open = 0;
+    const { addEventListener: add, removeEventListener: remove } = document;
+    document.addEventListener = function (this: Document, ...a: Parameters<typeof add>) { if (a[0] === 'visibilitychange') open += 1; add.apply(this, a); } as typeof add;
+    document.removeEventListener = function (this: Document, ...a: Parameters<typeof remove>) { if (a[0] === 'visibilitychange') open -= 1; remove.apply(this, a); } as typeof remove;
+    const host = document.body.appendChild(document.createElement('div'));
+    host.style.cssText = 'position:fixed;left:0;top:0;width:90px;height:80px';
+    interface Engine { mode: string; setMode(m: string): Promise<void>; setCalm(on: boolean): void; destroy(): void }
+    const engine = (window as unknown as { Caddis: { mount(h: Element, o: object): Engine } }).Caddis.mount(host, { mode: 'case' });
+    await new Promise((r) => setTimeout(r, 200));
+    const change = engine.setMode('flight').then(() => 'ended');
+    engine.setCalm(true);
+    const end = await Promise.race([change, new Promise((r) => setTimeout(() => r('never'), 1000))]);
+    const { mode } = engine;
+    engine.destroy();
+    return { end, mode, open };
+  });
+  expect(result).toEqual({ end: 'ended', mode: 'flight', open: 0 });
+});
+
+test('"Back to now" takes a click', async ({ page, openHub }) => {
+  await openNext(page, openHub);
+  expect(await page.evaluate(() => {
+    document.querySelector('.pipe')!.insertAdjacentHTML('beforeend', '<div class="clock"><button class="lk">Back to now</button></div>');
+    return getComputedStyle(document.querySelector('.clock button')!).pointerEvents;
+  })).toBe('auto');
+});
+
+test('a check with no commit never leads to the second question', async ({ page, openHub }) => {
+  const hub = await openNext(page, openHub);
+  hub.reply(() => ({ status: 202, body: { schema: 1, request: { id: 'r1', created_at: '2026-10-24T10:51:00Z' } } }));
+  await page.getByTestId('answer-1').click();
+  await expect(page.getByTestId('ask')).toContainText('did not say which commit goes live');
+  await expect(page.getByTestId('prod-confirm')).toHaveCount(0);
+  await expect(page.getByTestId('answer-1')).toBeEnabled();
+  expect(errors(hub)).toEqual([]);
+});
+
+test('a stage opens as a list, and the board shows the same cards', async ({ page, openHub }) => {
+  const hub = await openNext(page, openHub);
+  await page.getByTestId('stage-review').click();
+  const drawer = page.getByTestId('drawer');
+  await expect(drawer.locator('li')).toHaveCount(10);
+  await expect(drawer).toContainText('Red: test-windows');
+  await page.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
+  await page.getByRole('button', { name: 'Show as board' }).first().click();
+  await expect(page.getByTestId('board')).toContainText('Retry flaky upload');
+  await expect(page.getByTestId('pipeline')).toHaveCount(0);
+  expect(errors(hub)).toEqual([]);
+});
+
+test('a release needs two answers, and is done only after the server said so', async ({ page, openHub }) => {
+  const hub = await openNext(page, openHub);
+  let accept = (): void => {};
+  await page.route('**/api/actions', async (route) => {
+    if (route.request().postDataJSON().action === 'approve_prod') await new Promise<void>((r) => { accept = r; });
+    await route.continue();
+  });
+  hub.reply((body) => ({ status: 202, body: { schema: 1, request: { id: 'r1', created_at: '2026-10-24T10:51:00Z', ...(body.action === 'check_prod' ? { release: RELEASE } : {}) } } }));
+  const release = page.getByTestId('pipeline').locator('[data-card="prod:acme/shop:501"]');
+
+  await page.keyboard.press('1');
+  await expect(page.getByTestId('prod-confirm')).toContainText('db/014_filters.sql');
+  await expect(page.getByRole('button', { name: 'Go back' })).toBeFocused();
+  // The key of the first answer never confirms.
+  await page.keyboard.press('1');
+  expect(hub.posted.map((b) => b.action)).toEqual(['check_prod']);
+
+  await page.waitForTimeout(450);
+  await page.getByTestId('prod-yes').click();
+  await expect(page.getByTestId('prod-yes')).toHaveText('Sending to GitHub…');
+  await expect(release).toHaveAttribute('aria-label', /Waits for you/);
+  await expect(page.getByTestId('stage-done').locator('b')).toHaveText('2');
+  accept();
+  // The card goes there in plates.
+  await expect(page.locator('#fx .fx-plate').first()).toBeAttached();
+  await expect(release).toHaveAttribute('aria-label', /Done/);
+  await expect(page.locator('#toast')).toContainText('Release approved');
+  await expect(page.getByTestId('headline')).toHaveText('7 wait for you');
+  expect(hub.posted).toEqual([
+    { repo: 'acme/shop', run_id: 501, action: 'check_prod' },
+    { repo: 'acme/shop', run_id: 501, action: 'approve_prod', head_sha: SAMPLE_SHA },
+  ]);
+  expect(errors(hub)).toEqual([]);
+});
+
+test('a refused release stays where it is and shows the reason', async ({ page, openHub }) => {
+  const hub = await openNext(page, openHub);
+  hub.reply(() => ({ status: 409, body: { schema: 1, error: 'refused', reason: 'A newer run is on main.' } }));
+  await page.getByTestId('answer-1').click();
+  await expect(page.getByTestId('ask')).toContainText('A newer run is on main.');
+  await expect(page.getByTestId('prod-confirm')).toHaveCount(0);
+  await expect(page.getByTestId('stage-prod').locator('b')).toHaveText('1');
+  expect(errors(hub)).toEqual([]);
+});
+
+test('the page is honest when GitHub or the hub does not answer', async ({ page, openHub }) => {
+  const hub = await openNext(page, openHub, (s) => {
+    s.sources.github = { ok: false, last_ok_at: '2026-10-24T09:00:00Z', last_error: 'no network', stale: true };
+  });
+  await expect(page.locator('.gaps')).toContainText('Not everything could be read: GitHub');
+  await page.route('**/api/state', (route) => route.abort());
+  await page.clock.fastForward(60_000);
+  await expect(page.locator('.gaps')).toContainText('The hub does not answer.');
+  await expect(page.getByTestId('headline')).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: 'The hub does not answer' })).toBeVisible();
+  expect(errors(hub)).toEqual([]);
+});
+
+test('the effects menu opens below its button, and the choice stays after a reload', async ({ page, openHub }) => {
+  const hub = await openNext(page, openHub);
+  const button = page.locator('.fxb');
+  await button.click();
+  const [a, b] = [(await button.boundingBox())!, (await page.locator('#fxm').boundingBox())!];
+  expect(b.y).toBeGreaterThanOrEqual(a.y + a.height - 1);
+  expect(b.x + b.width).toBeLessThanOrEqual(1440);
+  await page.getByRole('button', { name: 'Off', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide', exact: true }).click();
+  await expect(page.locator('#pet canvas')).toHaveCount(0);
+  await page.reload();
+  await expect(button).toHaveAttribute('aria-label', /off/);
+  await expect(page.locator('#pet canvas')).toHaveCount(0);
+  expect(errors(hub)).toEqual([]);
+});
+
+test('nothing waits', async ({ page, openHub }) => {
+  const hub = await openNext(page, openHub, (s) => {
+    s.inbox.items = [];
+    s.sessions = [];
+    s.repos = [];
+  });
+  await expect(page.getByTestId('headline')).toHaveText('All clear');
+  await expect(page.locator('.allclear')).toContainText('Nothing waits for you.');
+  expect(errors(hub)).toEqual([]);
+});

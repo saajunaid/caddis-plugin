@@ -78,6 +78,18 @@ describe('static UI (R26)', () => {
     expect(r.body).toContain('/assets/x.js');
   });
 
+  it('serves the new page at /next in the same way, and says so when it is not built', async () => {
+    const ui = fixtureUi();
+    const port = await start(ui);
+    expect((await get(port, '/next')).status).toBe(503);
+    writeFileSync(path.join(ui, 'next.html'), '<!doctype html><title>next</title>');
+    const r = await get(port, '/next');
+    expect(r.status).toBe(200);
+    expect(r.headers['content-security-policy']).toBe(CSP);
+    expect(r.headers['cache-control']).toBe('no-store');
+    expect(r.body).toContain('<title>next</title>');
+  });
+
   it('serves assets and fonts as immutable with the right type', async () => {
     const port = await start(fixtureUi());
     const js = await get(port, '/assets/x.js');

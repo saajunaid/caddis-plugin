@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   accountCandidates,
+  checkTimes,
   createGithubSource,
   parseAuthStatus,
   parseGithubRemote,
@@ -163,6 +164,57 @@ describe('github source', () => {
       'User-Agent': 'caddis-hub',
     });
     expect(JSON.stringify(s)).not.toContain('tok-acme');
+  });
+
+  it('gives the times of a pull request, and keeps them after its merge, with no more calls', async () => {
+    const calls: Call[] = [];
+    const run = (name: string, conclusion: string | null, completed_at: string | null) =>
+      ({ name, status: conclusion ? 'completed' : 'in_progress', conclusion, completed_at });
+    const mine: Record<string, unknown> = {
+      ...routes,
+      '/repos/acme/shop/pulls?state=open&per_page=50': [{ ...OPEN_PULLS[0], created_at: '2026-10-24T07:00:00Z' }],
+      '/repos/acme/shop/commits/aaa111/check-runs?per_page=100': {
+        check_runs: [
+          run('build', 'success', '2026-10-24T07:10:00Z'),
+          run('test', 'success', '2026-10-24T07:20:00Z'),
+          run('review-check', 'success', '2026-10-24T08:00:00Z'),
+        ],
+      },
+    };
+    const plain = fakeFetch(calls);
+    const src = mk([repo('shop', 'https://github.com/acme/shop.git', COORD)], async (url, init) => {
+      const body = mine[url.replace('https://api.github.com', '')];
+      if (body === undefined) return plain(url, init);
+      calls.push({ url, headers: init.headers });
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'x-ratelimit-remaining': '4999' } });
+    });
+    await src.refresh();
+    const slot = src.get().data!.repos[0]!;
+    expect(slot.prs?.[0]).toMatchObject({
+      created_at: '2026-10-24T07:00:00Z', tests_green_at: '2026-10-24T07:20:00Z', reviewed_at: '2026-10-24T08:00:00Z',
+    });
+    // Only the last two days, and a time that nobody saw stays empty.
+    expect(slot.merged?.map((m) => [m.number, m.reviewed_at])).toEqual([[6, null]]);
+    // One list of open PRs, one check list, one list of closed PRs, one run list for each of the two merges.
+    expect(calls).toHaveLength(5);
+
+    mine['/repos/acme/shop/pulls?state=open&per_page=50'] = [];
+    mine['/repos/acme/shop/pulls?state=closed&sort=updated&direction=desc&per_page=20'] = [
+      { ...OPEN_PULLS[0], created_at: '2026-10-24T07:00:00Z', merged_at: '2026-10-24T09:00:00Z', merge_commit_sha: 'bbb222' },
+    ];
+    await src.refresh();
+    expect(src.get().data!.repos[0]!.merged?.[0]).toMatchObject({
+      number: 7, merged_at: '2026-10-24T09:00:00Z', tests_green_at: '2026-10-24T07:20:00Z', reviewed_at: '2026-10-24T08:00:00Z',
+    });
+  });
+
+  it('knows no green time while a test runs or is red, and no review time without review-check', () => {
+    const ok = { name: 'a', status: 'completed', conclusion: 'success', completed_at: '2026-10-24T07:10:00Z' };
+    const none = { tests_green_at: null, reviewed_at: null };
+    expect(checkTimes([ok, { name: 'b', status: 'in_progress', conclusion: null }])).toEqual(none);
+    expect(checkTimes([ok, { ...ok, name: 'b', conclusion: 'failure' }])).toEqual(none);
+    expect(checkTimes([])).toEqual(none);
+    expect(checkTimes([ok])).toEqual({ tests_green_at: ok.completed_at, reviewed_at: null });
   });
 
   it('sends If-None-Match on the second run and reuses the body on 304', async () => {

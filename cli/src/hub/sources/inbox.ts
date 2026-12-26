@@ -11,6 +11,9 @@ export type FeedItem = { id: string; kind: FeedKind; repo: string; title: string
   url: Text;
   since: Text;
   run_id: number | null;
+  /** For kind `prod`: the commit, and "passed", "skipped" or "none". */
+  head_sha?: Text;
+  uat?: Text;
 };
 export type InboxFeed = { items: FeedItem[]; errors: { source: string; repo: Text; message: string }[] };
 /** `refresh` never rejects. It runs the script when the last run is old enough, or at once with `force`. */

@@ -59,6 +59,21 @@ export interface PrEntry {
   url: string;
   checks: CheckEntry[];
   required_state: RequiredState;
+  created_at?: string | null;
+  /** When the last test check ended, once every test check is green. */
+  tests_green_at?: string | null;
+  /** When the required `review-check` passed. null: not reviewed, or the repo has no such check. */
+  reviewed_at?: string | null;
+}
+/** A pull request merged in the last two days, with the times the hub saw while it was open. */
+export interface MergedEntry {
+  number: number;
+  title: string;
+  url: string;
+  created_at: string | null;
+  merged_at: string;
+  tests_green_at: string | null;
+  reviewed_at: string | null;
 }
 export interface RunEntry {
   name: string;
@@ -83,6 +98,8 @@ export interface GithubRepoSlot {
   last_ok_at?: string;
   prs?: PrEntry[];
   merges?: MergeEntry[];
+  /** From the same answer as `merges` (the 20 closed PRs that changed last), so it costs no call. */
+  merged?: MergedEntry[];
 }
 export interface RateInfo {
   remaining: number;
@@ -174,6 +191,26 @@ export function requiredState(checks: CheckEntry[], required: string[] | null): 
     else if (!c.conclusion || !PASSED.has(c.conclusion)) pending = true;
   }
   return pending ? 'pending' : 'pass';
+}
+
+export const REVIEW_CHECK = 'review-check';
+const MERGED_KEPT_MS = 48 * 3_600_000;
+interface CheckTimes {
+  tests_green_at: string | null;
+  reviewed_at: string | null;
+}
+
+/** The two times that check runs tell: tests green, and reviewed. A repeated name: the later entry wins, as in `checks`. */
+export function checkTimes(runs: Record<string, unknown>[]): CheckTimes {
+  const last = new Map(runs.filter((c) => str(c.name)).map((c) => [str(c.name), c]));
+  const passed = (c: Record<string, unknown>): boolean => c.status === 'completed' && PASSED.has(str(c.conclusion) ?? '');
+  const review = last.get(REVIEW_CHECK);
+  const tests = [...last.values()].filter((c) => c !== review);
+  const ends = tests.map((c) => str(c.completed_at)).filter((t) => t !== null).sort();
+  return {
+    tests_green_at: tests.every(passed) ? (ends.at(-1) ?? null) : null,
+    reviewed_at: review && passed(review) ? str(review.completed_at) : null,
+  };
 }
 
 class HttpError extends Error {
@@ -306,6 +343,8 @@ export function createGithubSource(opts: GithubOptions): GithubSource {
   let seen = new Set<string>();
   const slots = new Map<string, GithubRepoSlot>();
   const rate = new Map<string, RateInfo>();
+  // Check times of each PR head seen while the PR was open, for the days after its merge. A restart forgets them.
+  const headTimes = new Map<string, CheckTimes & { at: number }>();
   let lastOkAt: number | null = null;
   let lastError: string | null = null;
   let lastRunOk = false;
@@ -370,8 +409,11 @@ export function createGithubSource(opts: GithubOptions): GithubSource {
     for (const p of pulls) {
       const head = str(rec(p.head).sha) ?? '';
       const byName = new Map<string, CheckEntry>();
+      let times: CheckTimes = { tests_green_at: null, reviewed_at: null };
       if (head) {
         const body = rec(await getJson(account, token, `/repos/${repo}/commits/${head}/check-runs?per_page=100`));
+        times = checkTimes(list(body.check_runs));
+        headTimes.set(head, { ...times, at: now() });
         for (const c of list(body.check_runs)) {
           const name = str(c.name);
           if (!name) continue;
@@ -399,6 +441,8 @@ export function createGithubSource(opts: GithubOptions): GithubSource {
         url: str(p.html_url) ?? '',
         checks,
         required_state: requiredState(checks, required),
+        created_at: str(p.created_at),
+        ...times,
       });
     }
     const closed = list(
@@ -425,11 +469,26 @@ export function createGithubSource(opts: GithubOptions): GithubSource {
         })),
       });
     }
-    return { path: repoPath, repo, account, prs, merges };
+    const recent = closed
+      .filter((p) => Date.parse(str(p.merged_at) ?? '') > now() - MERGED_KEPT_MS)
+      .map((p): MergedEntry => {
+        const seenTimes = headTimes.get(str(rec(p.head).sha) ?? '');
+        return {
+          number: Number(p.number),
+          title: str(p.title) ?? '',
+          url: str(p.html_url) ?? '',
+          created_at: str(p.created_at),
+          merged_at: str(p.merged_at) ?? '',
+          tests_green_at: seenTimes?.tests_green_at ?? null,
+          reviewed_at: seenTimes?.reviewed_at ?? null,
+        };
+      });
+    return { path: repoPath, repo, account, prs, merges, merged: recent };
   };
 
   const run = async (): Promise<void> => {
     seen = new Set<string>();
+    for (const [head, times] of headTimes) if (now() - times.at > MERGED_KEPT_MS) headTimes.delete(head);
     const limitedAccounts = new Set<string>();
     try {
       await runRepos(limitedAccounts);
