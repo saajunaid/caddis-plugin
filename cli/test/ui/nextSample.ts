@@ -1,5 +1,9 @@
 import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+// Not `new URL(..., import.meta.url)`: for a DOM test Vite turns that form into a web address.
+const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), '../fixtures/hub-state/full.json');
 
 /** The clock of the sample. */
 export const SAMPLE_NOW = '2026-10-24T10:50:30Z';
@@ -23,7 +27,7 @@ const feed = (kind: string, id: string, title: string, more: Json): Json => ({
  * in tests, review and merge, steps run, one step is blocked, and two pull requests merged today.
  */
 export function sampleState(change?: (s: Json) => void): Json {
-  const s = JSON.parse(readFileSync(fileURLToPath(new URL('../fixtures/hub-state/full.json', import.meta.url)), 'utf8')) as Json;
+  const s = JSON.parse(readFileSync(FIXTURE, 'utf8')) as Json;
   const [shop, billing] = s.repos as [Json, Json];
   const pr = (n: number): Json => shop.github.prs.find((p: Json) => p.number === n);
 

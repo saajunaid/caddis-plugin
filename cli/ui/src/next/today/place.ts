@@ -79,7 +79,8 @@ function placeFan(s: Sizes, layout: Layout, count: number, x: number) {
   const phone = window.innerWidth < 761;
   // A fan that would go out of the top of the screen moves down.
   const down = Math.max(0, Math.min((phone ? 12 : 74) - top, window.innerHeight - base - (phone ? 90 : 16)));
-  layout.fan = { left: s.left + left + layout.shift, right: s.left + left + layout.shift + width, top: top + down, bottom: Math.max(s.bottom, base + down) };
+  // Counted from the corner of the pipeline, so that a scroll of the page does not move it away from the cards.
+  layout.fan = { left: left + layout.shift, right: left + layout.shift + width, top: top + down - s.top, bottom: Math.max(s.bottom, base + down) - s.top };
   return { width, y: (i: number): number => down + (i === 0 ? 0 : -(s.cardHeight + 6 + (i - 1) * strip)), left };
 }
 
@@ -148,8 +149,8 @@ export function placeCards(pipe: HTMLElement, stages: StageDef[], lanes: Lanes, 
 /** The stage under the pointer whose stack can open, or null. An open fan holds the pointer inside its own area. */
 export function stageUnder(pipe: HTMLElement, stages: StageDef[], lanes: Lanes, layout: Layout, fan: string | null, x: number, y: number): string | null {
   const f = layout.fan;
-  if (fan && f && x > f.left - 6 && x < f.right + 6 && y > f.top - 8 && y < f.bottom) return fan;
   const r = pipe.getBoundingClientRect();
+  if (fan && f && x > r.left + f.left - 6 && x < r.left + f.right + 6 && y > r.top + f.top - 8 && y < r.top + f.bottom) return fan;
   if (y < r.top || y > r.bottom || x < r.left || x > r.right) return null;
   const stage = stages[Math.floor((x - r.left - layout.shift) / (layout.cardWidth + layout.gap))];
   const count = stage ? (lanes.get(stage.id)?.length ?? 0) : 0;

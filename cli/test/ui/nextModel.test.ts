@@ -94,6 +94,36 @@ describe('stages', () => {
   });
 });
 
+describe('what a repo gives and the model must not misread', () => {
+  it('shows a merged pull request once also with an older hub', () => {
+    const m = model((s) => {
+      delete s.repos[0].github.merged;
+      s.repos[0].github.merges = [{ number: 213, title: 'search filters', merged_at: '2026-10-24T10:40:00Z' }];
+    });
+    expect(m.prs.filter((p) => p.id === 'pr:acme/shop:213').map((p) => p.stage)).toEqual(['done']);
+  });
+
+  it('does not count checks as green while one is red', () => {
+    const m = model((s) => shopPr(s, 213).checks.push({ name: 'e2e', status: 'completed', conclusion: 'failure', required: true }));
+    const facts = m.waiting.find((w) => w.id === 'pr:acme/shop:213')!.facts;
+    expect(facts.find(([name]) => name === 'Checks')![1]).toBe('1 check red');
+  });
+
+  it('never gives a Copy button with no words', () => {
+    const state = sampleState() as HubState;
+    const items = deriveInbox(state, now).items.map((i) => ({ ...i, cmd: '' }));
+    const labels = buildModel(state, items, now, {}).waiting.flatMap((w) => w.answers).filter((a) => a.kind === 'copy').map((a) => a.label);
+    expect(labels.length).toBeGreaterThan(0);
+    expect(labels.filter((l) => l.trim() === 'Copy')).toEqual([]);
+  });
+
+  it('reads "#4" after a plan name as a step, not as a pull request', () => {
+    const m = model((s) => (s.repos[0].plans.plans[0].tracker[4].status = 'not started, after p-docs#212, fix-pr#212 and PR#214'));
+    const step = m.plans.find((p) => p.id === 'acme/shop/p-shop')!.steps[4]!;
+    expect(step.prs).toEqual([214]);
+  });
+});
+
 describe('what waits for the owner', () => {
   it('lists the release first, then the groups in their order', () => {
     const kinds = model().waiting.map((w) => w.kind);

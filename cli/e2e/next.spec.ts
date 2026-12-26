@@ -227,6 +227,33 @@ test('the effects menu opens below its button, and the choice stays after a relo
   expect(errors(hub)).toEqual([]);
 });
 
+test('a note is written and found with Ctrl K, Learn opens, and Replay runs', async ({ page, openHub }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const hub = await openNext(page, openHub);
+  const nav = page.getByRole('navigation', { name: 'Pages' }).first();
+  await nav.getByRole('link', { name: 'Notes' }).click();
+  await page.getByRole('textbox', { name: 'New note' }).fill('Count the stock before the sale');
+  await page.getByRole('button', { name: 'Save note' }).click();
+  await expect(page.getByTestId('note')).toContainText('Count the stock');
+  await nav.getByRole('link', { name: 'Today' }).click();
+  await page.keyboard.press('Control+k');
+  await page.getByRole('combobox', { name: 'Search' }).fill('stock before');
+  await expect(page.getByRole('option').first()).toContainText('Count the stock');
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/#\/notes\//);
+  await nav.getByRole('link', { name: 'Learn' }).click();
+  await expect(page.locator('main.pg-learn')).toBeVisible();
+  await nav.getByRole('link', { name: 'Today' }).click();
+  await page.getByRole('button', { name: 'Replay today' }).click();
+  await page.getByRole('button', { name: 'Pause' }).click();
+  // The past stays. On a wide screen its time stands beside the time line, so it covers no card.
+  await expect(page.locator('.time .evt')).toContainText('not now');
+  await expect(page.locator('.clock')).toBeHidden();
+  await page.getByRole('button', { name: 'Back to now' }).filter({ visible: true }).click();
+  await expect(page.locator('.time .evt')).toContainText('now.');
+  expect(errors(hub)).toEqual([]);
+});
+
 test('nothing waits', async ({ page, openHub }) => {
   const hub = await openNext(page, openHub, (s) => {
     s.inbox.items = [];

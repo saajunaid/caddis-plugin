@@ -4,7 +4,7 @@ import { captureTab } from '../api';
 import { HubProvider } from './hub';
 import { startEffects } from './prefs';
 import { Shell } from './Shell';
-import { NoData } from './states';
+import { Boundary, NoData } from './states';
 import './style.css';
 
 captureTab();
@@ -14,9 +14,11 @@ const root = document.getElementById('root');
 if (root) {
   createRoot(root).render(
     <StrictMode>
-      <HubProvider fallback={(r) => <NoData {...r} />}>
-        <Shell />
-      </HubProvider>
+      <Boundary>
+        <HubProvider fallback={(r) => <NoData {...r} />}>
+          <Shell />
+        </HubProvider>
+      </Boundary>
     </StrictMode>,
   );
 }

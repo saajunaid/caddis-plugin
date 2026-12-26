@@ -7,6 +7,7 @@ import { useHub, type Hub } from './hub';
 import { Icon, type IconName } from './icons';
 import { useRobot } from './robot/robot';
 import { go, itemHref, type Page } from './route';
+import { Boundary } from './states';
 import { clockText } from './text';
 import { StageDrawer } from './today/StageDrawer';
 import { Today, ViewButton } from './today/Today';
@@ -123,13 +124,28 @@ function onKey(e: KeyboardEvent, hub: Hub): boolean {
   return true;
 }
 
+type Press = { rect: DOMRect; at: number };
+
+/** Runs when the page is really there: it loads on demand, so it can come a moment after the route changed. */
+function Unfold({ page, press }: { page: Page; press: { current: Press | null } }): null {
+  useLayoutEffect(() => {
+    window.scrollTo(0, 0);
+    const p = press.current;
+    const target = page === 'item' ? '.sheet' : page === 'plan' ? '.split .doc' : null;
+    const el = target ? document.querySelector(target) : null;
+    if (!el || !p || performance.now() - p.at > PRESS_LIFE_MS) return;
+    FX.unfold(p.rect, el, getComputedStyle(el).getPropertyValue(page === 'item' ? '--f-you' : '--f-tests').trim());
+  }, [page, press]);
+  return null;
+}
+
 export function Shell(): JSX.Element {
   const hub = useHub();
   const { route, model, prefs, toast, at } = hub;
   const [choice, setTheme] = useTheme();
   const [search, setSearch] = useState(false);
   const theme = choice === 'light' || (choice === 'system' && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
-  const press = useRef<{ rect: DOMRect; at: number } | null>(null);
+  const press = useRef<Press | null>(null);
   const page = route.page;
 
   useRobot(theme);
@@ -164,14 +180,6 @@ export function Shell(): JSX.Element {
       document.removeEventListener('keydown', key, true);
     };
   }, []);
-  useLayoutEffect(() => {
-    window.scrollTo(0, 0);
-    const p = press.current;
-    const target = page === 'item' ? '.sheet' : page === 'plan' ? '.split .doc' : null;
-    const el = target ? document.querySelector(target) : null;
-    if (!el || !p || performance.now() - p.at > PRESS_LIFE_MS) return;
-    FX.unfold(p.rect, el, getComputedStyle(el).getPropertyValue(page === 'item' ? '--f-you' : '--f-tests').trim());
-  }, [page]);
 
   const waiting = model.counts.waiting;
   useEffect(() => {
@@ -187,7 +195,11 @@ export function Shell(): JSX.Element {
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
       <Top onTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')} onSearch={() => setSearch(true)} />
       <main id="main" tabIndex={-1} className={`pg-${page}`}>
-        {PageView ? <Suspense fallback={<p className="place">Loading…</p>}><PageView /></Suspense> : <Today />}
+        <Boundary>
+          {PageView ? (
+            <Suspense fallback={<p className="place">Loading…</p>}><PageView /><Unfold page={page} press={press} /></Suspense>
+          ) : <><Today /><Unfold page={page} press={press} /></>}
+        </Boundary>
       </main>
       <nav id="tabs" aria-label="Pages">
         {NAV.map((n) => (
@@ -195,7 +207,9 @@ export function Shell(): JSX.Element {
         ))}
       </nav>
       <StageDrawer />
-      {search && <Suspense fallback={null}><Search onClose={() => setSearch(false)} /></Suspense>}
+      {search && (
+        <Suspense fallback={null}><Search onClose={() => setSearch(false)} onTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')} /></Suspense>
+      )}
       <div id="toast" role="status" aria-live="polite" className={toast ? 'on' : ''}><span>{toast}</span></div>
     </>
   );

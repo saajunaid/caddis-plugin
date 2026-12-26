@@ -74,7 +74,7 @@ function collector(): Record<string, unknown> {
         plans: {
           schema: 1,
           plans: [
-            { path: '.caddis/plans/p-shop.md', title: 'p-shop', status: 'active', tracker: [{ phase: '1', status: 'done', state: 'done', commit: 'x' }], open_rows: 1, feature: 'f' },
+            { path: '.caddis/plans/p-shop.md', title: 'p-shop', status: 'active', tracker: [{ phase: '1', status: 'done', state: 'done', commit: 'x' }], open_rows: 1, feature: 'f', goal: 'goal-canary-zz', decisions: [{ text: 'decision-canary-zz', date: '1 Dec' }] },
             { path: `${WIN_REPO}\\.caddis\\plans\\abs.md`, title: 'abs-canary', status: 'active', tracker: [], open_rows: 0 },
             { path: '../outside/plan.md', title: 'dots-canary', status: 'active', tracker: [], open_rows: 0 },
             { path: '.caddis/plans/bad.md', error: 'sample-plan-error' },
@@ -112,7 +112,7 @@ describe('exportData (R59)', () => {
   it('holds none of the planted private values', () => {
     for (const canary of [
       'sample-host-77', 'sample-lock-host', '424242', 'sample-stale-host', '515151', WIN_REPO, 'sample-user', 'fp-canary', 'sample-demo-session',
-      'zz_private', 'canary-zz', 'sample-line-canary', 'cap_eur', 'committed_eur', 'relays', 'spend', 'fingerprint', 'runner_host',
+      'zz_private', 'canary-zz', 'goal-canary', 'decision-canary', 'decisions', 'sample-line-canary', 'cap_eur', 'committed_eur', 'relays', 'spend', 'fingerprint', 'runner_host',
       'abs-canary', 'dots-canary', 'sample-plan-error',
     ]) {
       expect(text, canary).not.toContain(canary);

@@ -160,7 +160,7 @@ h3{font-size:.9375rem;font-weight:700;display:flex;gap:.5rem;align-items:center;
 .phb{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:2rem;padding:.1rem 1.25rem 1rem 4.05rem;position:relative;z-index:2;font-size:.9375rem}.oth .phb{padding-left:1.25rem}.phb p{color:var(--ink2);max-width:62ch}.phb .nt{color:var(--ink);font-weight:650;margin-top:.4rem}.phb h4{font-size:.8125rem;color:var(--ink3);font-weight:650;margin:.8rem 0 .3rem}.phb .facts{margin-top:0;border-left:1px solid var(--line);padding-left:1.25rem;font-size:.875rem;gap:.35rem .9rem}
 .stp li{display:flex;gap:.5rem;padding:.16rem 0;line-height:1.3}.stp svg{margin-top:.1rem}
 .prl li{display:grid;grid-template-columns:auto 1fr auto;gap:0 .7rem;padding:.4rem 0;border-top:1px solid var(--line)}.prl small{display:block;color:var(--ink3);font-size:.8125rem}.prl em{font-style:normal;font-weight:650}.prl .chk,.prl .red{grid-column:1/-1}.red{color:var(--block)!important;display:block}
-.mar section+section{margin-top:1.6rem}.dec li{border-top:1px solid var(--line);padding:.5rem 0;line-height:1.35}.dec b{display:block;font-weight:650}.dec span{color:var(--ink2)}
+.mar section+section{margin-top:1.6rem}.dec li{border-top:1px solid var(--line);padding:.5rem 0;line-height:1.35}.dec b{display:block;font-weight:650}.dec span{color:var(--ink2)}.dec .when{display:block}
 textarea{width:100%;min-height:4.75rem;border:1px solid var(--ink3);background:var(--panel);border-radius:7px;padding:.6rem .7rem;resize:vertical;margin-bottom:.5rem}textarea::placeholder{color:var(--ink3);opacity:1}
 .my{background:var(--panel);border-radius:7px;padding:.5rem .7rem;margin-bottom:.5rem;overflow-wrap:anywhere}.my .lk{margin-left:.6rem;color:var(--ink3);font-weight:500}
 /* notes, learn */
@@ -273,7 +273,20 @@ body.dr #pet,body.dr #pet *{pointer-events:none}
 [data-fx=off] *,[data-fx=off] *::before,[data-fx=off] *::after{animation:none!important;transition:none!important}
 
 /* ===== the build in React: small additions to the design ===== */
-#root{display:contents}
+.road{margin-bottom:0}.more-link{margin-top:1.25rem}.body h2+h3{margin-top:0}.said{font-size:1.125rem;line-height:1.45;margin-bottom:.9rem;overflow-wrap:anywhere}.body .aft{margin-bottom:.9rem}.body .mainc .kv{grid-template-columns:9rem minmax(0,1fr)}.kv dd{overflow-wrap:anywhere}
+.doc-text>*+*{margin-top:.55rem}.body .doc-text h4{font-size:.8125rem;color:var(--ink3);font-weight:650;margin:.8rem 0 .3rem}.doc-text pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel2);border-radius:7px;padding:.6rem .8rem}.doc-text code{overflow-wrap:anywhere}.phb>div{min-width:0}.phb .facts dd{overflow-wrap:anywhere}
+.stp .dot{flex:none;width:.35rem;height:.35rem;border-radius:50%;background:var(--ink3);margin:.45rem .3rem 0}.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.checks li{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:.6rem;align-items:center;border-top:1px solid var(--line);padding:.45rem 0}.checks b{font-weight:600;overflow-wrap:anywhere}.checks span{color:var(--ink2)}
+.sx{background:var(--f-todo)}.axis span:first-child{transform:none}.axis span:last-child{transform:translateX(-100%)}
+@media (max-width:760px){.prl li{grid-template-columns:auto minmax(0,1fr)}.prl em{grid-column:2}}.mar .q,.sidec .q{line-height:1.4}.mar p.q{margin-top:.5rem;overflow-wrap:anywhere}.finished summary{cursor:pointer}
+.txt{white-space:pre-wrap;overflow-wrap:anywhere}.note.old header b,.note.old .txt{color:var(--ink3)}.note .q{flex-wrap:wrap;column-gap:.9rem;row-gap:0}.seen.end span{left:auto;right:0}
+select.pick{width:100%;font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--ink3);border-radius:7px;padding:.4rem .5rem;margin-bottom:.5rem;min-height:2.4rem}
+.nfb{display:flex;gap:1rem;align-items:center}
+.clock button{pointer-events:auto;background:var(--panel);border-radius:6px;padding:.15rem .5rem}
+ /* A tall stack reaches the top of the pipeline, so on a wide screen the past time stands beside the time line. */
+ @media (min-width:761px){.clock{display:none}.past .time .evt b{font-size:1.75rem;line-height:1.1;letter-spacing:-.02em}}
+@media (max-width:760px){.head .since{white-space:normal}}
+.md .entry h3 code{overflow-wrap:anywhere}.lrn .side .list{overflow:auto}.lrn a.it{display:block}#root{display:contents}
 .cmark .hi{fill:var(--mk-hi)}.cmark .lo{fill:var(--mk-lo)}
 .note-line{color:var(--ink2);margin-top:.6rem}.note-line.bad{color:var(--block)}.note-line.warn{color:var(--you)}.note-line.good{color:var(--done)}
 .b:disabled{opacity:.55;cursor:default}
@@ -281,6 +294,5 @@ body.dr #pet,body.dr #pet *{pointer-events:none}
 .gaps{display:flex;gap:.6rem;align-items:center;background:var(--warnbg);border-radius:8px;padding:.5rem .8rem;margin:0 0 .7rem}.gaps svg{color:var(--you)}.gaps .tb{margin-left:auto}.gaps details{flex:1}.gaps summary{cursor:pointer;font-weight:650}.gaps li{color:var(--ink2);padding:.15rem 0}
 .state{max-width:40rem;margin:14vh auto 0;display:flex;gap:2.5rem;align-items:center}.state .cmark{width:9rem;height:9rem;flex:none}.state h1{margin-bottom:.6rem}.state p{color:var(--ink2);font-size:1rem;margin-bottom:.8rem}
 .skel{border-radius:10px;background:var(--panel);opacity:.7}.skel.h{height:2.3rem;width:19rem;margin:.35rem 0 .8rem}.skel.o{height:var(--ow,20rem)}.skel.p{height:var(--ph,20rem);margin-top:1rem;opacity:.35}
-.time.empty-place{display:flex;color:var(--ink3);font-size:.8125rem;border-top:1px dashed var(--edge)}
 .place{padding:2rem 0;color:var(--ink2)}
 @media (max-width:760px){.gaps{order:-1}.state{flex-direction:column;align-items:flex-start;margin-top:6vh;gap:1.25rem;padding:0 .25rem}.state .cmark{width:6rem;height:6rem}.skel.h{width:70%}}

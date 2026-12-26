@@ -92,6 +92,9 @@ export function Pipeline({ kind, stages, cards, noteOf }: Props): JSX.Element {
   const [fan, setFan] = useState<string | null>(null);
   const [front, setFront] = useState(() => Math.max(0, kind === 'home' ? 1 : stages.findIndex((s) => (lanes.get(s.id)?.length ?? 0) > 0)));
 
+  const latest = useRef({ stages, lanes, front, fan });
+  latest.current = { stages, lanes, front, fan };
+
   // After each change of the data: note who moved, give the places, then play the way as an effect.
   useLayoutEffect(() => {
     const pipe = root.current;
@@ -110,7 +113,11 @@ export function Pipeline({ kind, stages, cards, noteOf }: Props): JSX.Element {
     layout.current = placeCards(pipe, stages, lanes, { front, fan, instant: first });
     if (first && kind === 'home' && !assembled && FX.on()) {
       assembled = true;
-      assemble(pipe, () => placeCards(pipe, stages, lanes, { front, fan, instant: false }));
+      // The data can change while the parts fly in: the cards go where they belong then.
+      assemble(pipe, () => {
+        const v = latest.current;
+        if (pipe.isConnected) layout.current = placeCards(pipe, v.stages, v.lanes, { front: v.front, fan: v.fan, instant: false });
+      });
     }
     const l = layout.current;
     if (l) for (const m of moved) travel(pipe, l, m.card, m.from, m.stage, m.depth, m.card.id === moment);
@@ -143,7 +150,8 @@ export function Pipeline({ kind, stages, cards, noteOf }: Props): JSX.Element {
   const asking = prod?.step === 'confirm';
   useEffect(() => {
     if (asking && kind === 'home') robot()?.arm();
-    else if (prod === null && !moment) robot()?.disarm();
+    // A refused approval has no flight: its picture goes at once.
+    else if (prod?.step !== 'approving' && !moment) robot()?.disarm();
   }, [asking, prod, moment, kind]);
   useEffect(() => () => robot()?.disarm(), []);
 
@@ -246,7 +254,7 @@ export function Pipeline({ kind, stages, cards, noteOf }: Props): JSX.Element {
             <CardView
               key={card.id}
               card={card}
-              fresh={at === null && seenAt !== null && card.changedAt !== null && card.changedAt > seenAt}
+              fresh={at === null && seenAt !== null && card.changedAt !== null && Date.parse(card.changedAt) > Date.parse(seenAt)}
               onOpen={() => openCard(card, k, i, isTouch.current)}
             />
           )))}

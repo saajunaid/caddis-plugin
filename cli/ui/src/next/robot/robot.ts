@@ -52,7 +52,11 @@ export function useRobot(theme: string): void {
   // A hub that does not answer: the robot does not say that work runs. New data can also change its free place.
   const before = useRef(waiting);
   useEffect(() => {
-    if (!shown) return;
+    if (!shown) {
+      // What was answered while it was hidden gives no hop later.
+      before.current = waiting;
+      return;
+    }
     let live = true;
     void load().then((p) => {
       if (!live || !p) return;

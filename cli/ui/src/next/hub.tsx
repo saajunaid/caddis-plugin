@@ -8,6 +8,7 @@ import type { HubState } from '../types';
 import { useHubState, type HubStateResult } from '../useHubState';
 import { answerNote, buildModel, type Approved, type HubModel, type WaitItem } from './model';
 import { usePrefs, type Prefs } from './prefs';
+import type { Snapshot } from './replay/changes';
 import { useSeenAt } from './replay/seen';
 import { go, itemHref, replace, useRoute, type Route } from './route';
 
@@ -48,6 +49,8 @@ export interface Hub {
   setAt: (at: number | null) => void;
   /** When the owner last looked (ISO). Cards that changed later have a dot. null: no dots. */
   seenAt: string | null;
+  /** What the visit of `seenAt` saw last. */
+  seenBase: Snapshot;
   /** The release that was approved just now: the pipeline plays its moment once. */
   moment: string | null;
   endMoment: () => void;
@@ -120,7 +123,6 @@ export function HubProvider({ children, fallback }: { children: ReactNode; fallb
   const [prefs, setPrefs] = usePrefs();
   const act = useActions(refresh);
   const inbox = useInbox(state, now);
-  const seenAt = useSeenAt();
   const [approved, setApproved] = useState<Approved>({});
   const [chosen, setChosen] = useState<string | null>(null);
   const [at, setAt] = useState<number | null>(null);
@@ -129,6 +131,7 @@ export function HubProvider({ children, fallback }: { children: ReactNode; fallb
 
   const items = inbox.model.items;
   const model = useMemo(() => (state ? buildModel(state, items, now, approved) : null), [state, items, now, approved]);
+  const { seenAt, base: seenBase } = useSeenAt(model);
 
   // An approved release that left the list can come back: somebody ran the same run again. Then it waits again.
   useEffect(() => {
@@ -190,7 +193,7 @@ export function HubProvider({ children, fallback }: { children: ReactNode; fallb
   if (!state || !model || error === 'unauthorized' || error === 'restarted') return fallback(result);
   const hub: Hub = {
     state, model, now, offline: error === 'network', refresh, route, prefs, setPrefs, selected, select, step, answer,
-    prod, confirmProd, cancelProd: cancel, noteOf: (item) => answerNote(state, item, act.local), at, setAt, seenAt,
+    prod, confirmProd, cancelProd: cancel, noteOf: (item) => answerNote(state, item, act.local), at, setAt, seenAt, seenBase,
     moment, endMoment: () => setMoment(null), toast, say: setToast,
   };
   return <Context.Provider value={hub}>{children}</Context.Provider>;

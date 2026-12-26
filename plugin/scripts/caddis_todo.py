@@ -209,6 +209,62 @@ def phase_sections(text: str) -> dict[str, dict]:
     return out
 
 
+_GOAL_HEADING = re.compile(r"^##[ \t]+Goal\b(?!-).*$", re.M)
+_DECISIONS_HEADING = re.compile(r"^##[ \t]+Owner decisions\b(.*)$", re.M)
+_ITEM = re.compile(r"(?:[-*+]|\d+[.)])[ \t]+(.*)")
+_DATE = re.compile(r"\d{4}-\d{2}-\d{2}|(?:\d{1,2}(?: and |, ))*\d{1,2} "
+                   r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*(?: \d{4})?")
+_NOTE_MAX = 400
+MAX_DECISIONS = 30
+
+
+def _section_lines(text: str, heading: re.Match) -> list[str]:
+    """The lines under a `##` heading, up to the next heading of level 1 or 2."""
+    rest = text[heading.end():]
+    stop = re.search(r"^#{1,2} ", rest, re.M)
+    return (rest[:stop.start()] if stop else rest).splitlines()
+
+
+def _clip(lines: list[str]) -> str:
+    text = " ".join(line.strip() for line in lines if line.strip())
+    return text if len(text) <= _NOTE_MAX else text[:_NOTE_MAX - 1] + "…"
+
+
+def plan_goal(text: str) -> str | None:
+    """The first paragraph under `## Goal`, or None."""
+    heading = _GOAL_HEADING.search(text)
+    paragraph: list[str] = []
+    for line in _section_lines(text, heading) if heading else []:
+        if re.match(r"#{1,6} ", line) or (paragraph and not line.strip()):
+            break
+        if line.strip():
+            paragraph.append(line)
+    return _clip(paragraph) or None
+
+
+def plan_decisions(text: str) -> list[dict]:
+    """The list items under every `## Owner decisions` heading, with that heading's date. The newest 30."""
+    out: list[dict] = []
+    for heading in _DECISIONS_HEADING.finditer(text):
+        date = _DATE.search(heading.group(1))
+        items: list[list[str]] = []
+        inside = blank = False
+        for line in _section_lines(text, heading):
+            found = _ITEM.match(line)
+            if found:
+                items.append([found.group(1)])
+                inside, blank = True, False
+            elif not line.strip():
+                blank = True
+            elif inside and not line.startswith("#") and (line[0] in " \t" or not blank):
+                nested = _ITEM.match(line.strip())
+                items[-1].append(nested.group(1) if nested else line)
+            else:
+                inside = False
+        out += [{"text": _clip(item), "date": date.group(0) if date else None} for item in items]
+    return out[-MAX_DECISIONS:]
+
+
 def _plan_entry(root: Path, path: Path) -> dict:
     return _plan_entry_text(path.relative_to(Path(root)).as_posix(), path.read_text(encoding="utf-8"))
 
@@ -248,7 +304,8 @@ def _plan_entry_text(rel: str, text: str) -> dict:
     return {"path": rel, "title": title,
             "status": meta.get("status"), "feature": meta.get("feature"),
             "phases": phase_sections(text),
-            "tracker": tracker, "open_rows": sum(1 for row in tracker if not _is_done(row["status"]))}
+            "tracker": tracker, "open_rows": sum(1 for row in tracker if not _is_done(row["status"])),
+            "goal": plan_goal(body), "decisions": plan_decisions(body)}
 
 
 PLAN_STATUS_RANK: dict[str, int] = {"draft": 0, "proposed": 0, "ready": 0, "current": 1, "done": 2, "superseded": 2}

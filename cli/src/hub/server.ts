@@ -10,6 +10,7 @@ import { gzip } from 'node:zlib';
 import type { Actions } from './actions.js';
 import { MAX_ACTION_BODY_BYTES } from './actions.js';
 import { AuthStore, SESSION_MAX_MS, hostAllowed, hubProof, originAllowed, parseCookies, safeEqual } from './auth.js';
+import { MAX_NOTE_BODY_BYTES, notesRequest, type NoteStore } from './notes.js';
 import { findPhaseSection, stripPhaseText } from './phaseText.js';
 
 export const SESSION_COOKIE = 'caddis_hub_session';
@@ -110,6 +111,8 @@ export interface ServerOptions {
   actions?: Actions;
   /** Review scoreboards from the hub's repos. Not set: `GET /api/benchmarks` answers 404. */
   getBenchmarks?: () => unknown;
+  /** The notes of the new hub (`notes.ts`). Not set: the routes under `/api/notes` answer 404. */
+  notes?: NoteStore;
   /** Where logins are saved (hashed). Not set: memory only (tests). */
   sessionsFile?: string;
 }
@@ -254,6 +257,7 @@ function keyOk(req: http.IncomingMessage, key: string): boolean {
  * - `GET /api/session`, `GET /api/state`: a session cookie AND its tab token in `X-Caddis-Hub-Tab`.
  * - `GET /api/plan-phase`: one plan phase section, with the same session cookie AND tab token check.
  * - `GET /api/benchmarks`: review scoreboards of the hub's repos, with the same session cookie AND tab token check.
+ * - `/api/notes`: GET with the session cookie AND tab token; POST, PUT and DELETE with Origin, session, CSRF and tab token.
  */
 export async function startServer(opts: ServerOptions): Promise<HubServer> {
   const host = opts.host ?? '127.0.0.1';
@@ -275,6 +279,29 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
     return auth.getTabSession(parseCookies(req.headers.cookie)[SESSION_COOKIE], typeof tab === 'string' ? tab : '');
   };
 
+  /** A change of a note, after the Origin, session and CSRF checks. It needs the tab token too, like an action. */
+  async function writeNote(req: http.IncomingMessage, res: http.ServerResponse, store: NoteStore, rest: string): Promise<void> {
+    if (!tabSessionOf(req)) return fail(res, 401, 'unauthorized');
+    let raw: Buffer;
+    try {
+      raw = await readBody(req, MAX_NOTE_BODY_BYTES);
+    } catch (e) {
+      if (e instanceof BodyTooLarge) return tooLarge(req, res);
+      throw e;
+    }
+    let body: unknown = null;
+    if (raw.length > 0) {
+      if (String(req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase() !== 'application/json') return fail(res, 415, 'json_only');
+      try {
+        body = JSON.parse(raw.toString('utf8'));
+      } catch {
+        return fail(res, 400, 'bad_json');
+      }
+    }
+    const reply = await notesRequest(store, req.method ?? '', rest, body);
+    return send(res, reply.status, reply.body);
+  }
+
   async function handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     res.setHeader('Content-Security-Policy', CSP);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -289,6 +316,8 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
     }
     const path = url.pathname;
     const method = req.method ?? 'GET';
+    /** The part after `/api/notes`, or null for another route or when there are no notes. */
+    const noteRest = opts.notes && (path === '/api/notes' || path.startsWith('/api/notes/')) ? path.slice('/api/notes'.length) : null;
     if (path.startsWith('/api/') || path === '/login') res.setHeader('Cache-Control', 'no-store');
 
     // Host check on every request, before anything else (DNS rebinding).
@@ -375,6 +404,7 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
         if (reply.status === 202 && (body as { action?: unknown }).action === 'approve_prod') void opts.onSync?.().catch(() => undefined);
         return send(res, reply.status, reply.body);
       }
+      if (noteRest !== null) return writeNote(req, res, opts.notes!, noteRest);
       try {
         await readBody(req);
       } catch (e) {
@@ -459,6 +489,11 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
       }
       const sec = findPhaseSection(state, repo, plan, phaseKey);
       return sec ? send(res, 200, { schema: 1, ...sec }) : fail(res, 404, 'not_found');
+    }
+    if (noteRest !== null) {
+      if (!tabSessionOf(req)) return fail(res, 401, 'unauthorized');
+      const reply = await notesRequest(opts.notes!, method, noteRest, null);
+      return send(res, reply.status, reply.body);
     }
     if (path === '/api/benchmarks') {
       if (!tabSessionOf(req)) return fail(res, 401, 'unauthorized');

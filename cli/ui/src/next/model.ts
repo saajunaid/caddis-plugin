@@ -1,7 +1,7 @@
 import { statusLine, ownerDisabledReason, ownerSpecs, type ActionSpec } from '../actions/model';
 import { KIND_LABEL, queueOf, repoLabel, samePath, type InboxItem, type ItemKind } from '../inbox/derive';
 import type { LocalAction } from '../actions/useActions';
-import { deriveRoadmaps, planStemOf, type DonePlanView, type PhaseView, type PlanOverlay, type PlanView as PlanFile } from '../repo/roadmap';
+import { deriveRoadmaps, planStemOf, type DonePlanView, type PhaseView, type PlanDecision, type PlanOverlay, type PlanView as PlanFile } from '../repo/roadmap';
 import type { HubState, RepoState } from '../types';
 import { planHref } from './route';
 import { buildCards, prNote, type Card, type StageId } from './stages';
@@ -82,6 +82,10 @@ export interface PlanView {
   changedAt: string | null;
   /** The open PR whose branch gives the step states. */
   overlay: PlanOverlay | null;
+  /** From the plan file. null: not known (no `## Goal`, no file, or an older collector). */
+  goal: string | null;
+  /** From the plan file. null: not known (no file, or an older collector). */
+  decisions: PlanDecision[] | null;
 }
 
 /** What a button does. Only these: the page has no other way to act. */
@@ -94,6 +98,16 @@ export type Answer =
   /** Nothing is sent. The next item comes forward. */
   | { kind: 'skip'; label: string };
 
+/** What the source of a waiting item says, as it was written. A part the hub does not hold is empty. */
+export interface SourceText {
+  /** The full words, when the title holds only a part of them. null: the title says all. */
+  text: string | null;
+  options: string[];
+  lines: [name: string, value: string][];
+  /** The checks of a pull request, one by one. */
+  checks: { name: string; result: 'pass' | 'fail' | 'run' | 'skip' }[];
+}
+
 export interface WaitItem {
   id: string;
   kind: ItemKind;
@@ -105,6 +119,7 @@ export interface WaitItem {
   why: string;
   next: string;
   facts: [name: string, value: string][];
+  source: SourceText;
   answers: Answer[];
   url: string | null;
   runId: number | null;
@@ -184,7 +199,8 @@ function stepStatus(repo: RepoState, tile: PhaseView['tile'], tracker: string, p
   return tile === 'in-progress' && !/^pending\b/i.test(tracker) ? 'run' : 'todo';
 }
 
-const prNumbers = (text: string): number[] => [...text.matchAll(/#(\d+)/g)].map((m) => Number(m[1]));
+/** "#12" and "PR#12". Not the "#4" of "p-shop#4", which names a step of a plan. */
+const prNumbers = (text: string): number[] => [...text.matchAll(/(?<![\w-])(?:PR)?#(\d+)/gi)].map((m) => Number(m[1]));
 
 function planFromFile(repo: RepoState, file: PlanFile, phases: Map<string, PhaseView>): PlanView {
   const name = planStemOf(file.path);
@@ -197,6 +213,8 @@ function planFromFile(repo: RepoState, file: PlanFile, phases: Map<string, Phase
     path: file.path,
     changedAt: file.changedAt === null ? null : new Date(file.changedAt * 1000).toISOString(),
     overlay: file.overlay ?? null,
+    goal: file.goal ?? null,
+    decisions: file.decisions ?? null,
     steps: file.rows.map((row) => {
       const phase = phases.get(`${name}#${row.key}`.toLowerCase());
       const prs = [...new Set([...prNumbers(row.status), ...(phase?.prs.map((p) => p.number) ?? [])])];
@@ -228,6 +246,8 @@ function planFromRoadmap(repo: RepoState, name: string, phases: PhaseView[]): Pl
     path: null,
     changedAt: null,
     overlay: null,
+    goal: null,
+    decisions: null,
     steps: phases.map((p) => {
       const prs = p.prs.map((x) => x.number);
       return {
@@ -304,6 +324,12 @@ function readPrs(state: HubState, plans: PlanView[]): PrView[] {
     // The hub reads the open list first. A pull request that merges between the two reads is in both: it is merged.
     const merged = new Map((repo.github?.merged ?? []).map((m) => [m.number, m]));
     const queued = new Set(queueOf(repo).filter((q) => q.state !== 'blocked').map((q) => q.pr));
+    // A hub that is older than this page has only `merges`.
+    for (const m of repo.github?.merges ?? []) {
+      if (merged.has(m.number)) continue;
+      const url = `https://github.com/${label}/pull/${m.number}`;
+      merged.set(m.number, { number: m.number, title: m.title, url, created_at: null, merged_at: m.merged_at, tests_green_at: null, reviewed_at: null });
+    }
     for (const p of repo.github?.prs ?? []) {
       if (merged.has(p.number)) continue;
       const checks = countChecks(p.checks);
@@ -313,12 +339,6 @@ function readPrs(state: HubState, plans: PlanView[]): PrView[] {
         id: id(p.number), repo: label, number: p.number, title: plainTitle(p.title), url: p.url, draft: p.draft, checks, times,
         stage: openStage({ checks, draft: p.draft, times }, ready), updatedAt: p.updated_at, step: stepOf(label, p.number),
       });
-    }
-    // A hub that is older than this page has only `merges`.
-    for (const m of repo.github?.merges ?? []) {
-      if (merged.has(m.number)) continue;
-      const url = `https://github.com/${label}/pull/${m.number}`;
-      merged.set(m.number, { number: m.number, title: m.title, url, created_at: null, merged_at: m.merged_at, tests_green_at: null, reviewed_at: null });
     }
     for (const m of merged.values()) {
       out.push({
@@ -348,8 +368,9 @@ function answersOf(state: HubState, i: InboxItem): Answer[] {
     const specs = ownerSpecs(repo, owner);
     if (specs.length > 0) return specs.map((spec) => ({ kind: 'act', label: spec.label, spec, disabled: ownerDisabledReason(repo, owner) }));
   }
-  const label = i.kind === 'waiting' ? 'Copy the session name' : `Copy ${i.cmd.length > 28 ? 'the command' : i.cmd}`;
-  return [{ kind: 'copy', label, text: i.cmd || ANSWERED_BY_SESSION }, NOT_NOW];
+  const text = i.cmd || ANSWERED_BY_SESSION;
+  const label = i.kind === 'waiting' ? 'Copy the session name' : `Copy ${text.length > 28 ? 'the command' : text}`;
+  return [{ kind: 'copy', label, text }, NOT_NOW];
 }
 
 function factsOf(i: InboxItem, prs: PrView[], now: number): WaitItem['facts'] {
@@ -360,13 +381,49 @@ function factsOf(i: InboxItem, prs: PrView[], now: number): WaitItem['facts'] {
     facts.push(['Test on UAT', { passed: 'Passed', skipped: 'Skipped', none: 'None for this run' }[f.uat ?? ''] ?? 'Not known']);
   } else facts.push(['Repo', i.repo]);
   const pr = prs.find((p) => p.id === i.id);
-  if (pr) facts.push(['Checks', pr.checks.pass > 0 ? `${pr.checks.pass} green` : prNote(pr)]);
+  if (pr) facts.push(['Checks', pr.checks.pass > 0 && pr.checks.fail + pr.checks.run === 0 ? `${pr.checks.pass} green` : prNote(pr)]);
   if (f?.answers.length && i.kind === 'question') facts.push(['Your options', f.answers.join(', ')]);
   const advice = f?.recommendation ?? i.owner?.recommendation?.reason;
   if (advice) facts.push(['Advice', advice]);
   if (i.owner?.from) facts.push(['Asked by', i.owner.from]);
   if (i.since) facts.push([i.kind === 'question' ? 'Asked' : 'Since', `${dayText(i.since)}, ${ageText(i.since, now, true)}`]);
   return facts;
+}
+
+const result = (c: { status: string; conclusion: string | null }): SourceText['checks'][number]['result'] =>
+  c.conclusion === 'skipped' ? 'skip' : c.status !== 'completed' ? 'run' : RED.has(c.conclusion ?? '') ? 'fail' : 'pass';
+
+/** The words and facts of the source that the list has no room for. */
+function sourceOf(state: HubState, i: InboxItem): SourceText {
+  const f = i.feed;
+  const lines: SourceText['lines'] = [];
+  const add = (name: string, value: string | null | undefined): void => {
+    if (value) lines.push([name, value]);
+  };
+  const owner = i.owner;
+  const advice = owner?.recommendation;
+  add('Advice', f?.recommendation ?? (advice ? [advice.decision, advice.reason].filter(Boolean).join(': ') : null));
+  add('Evidence', advice?.evidence);
+  add('Asked by', owner?.from);
+  // The list's own reason says where a question is written. For the other kinds the page says it already.
+  if (i.kind === 'question') add('Source note', f?.why);
+  if (i.kind === 'waiting') {
+    const session = state.sessions.find((s) => i.id === `waiting:${s.session_id}`);
+    add('Waits for', session?.waiting_for ?? f?.why);
+    add('Agent', session?.agent);
+    add('Folder', session?.cwd);
+  }
+  if (owner?.source === 'relay' || i.kind === 'blocked') add('Next step', i.next);
+  const repo = i.kind === 'pr' ? state.repos.find((r) => repoLabel(r) === i.repo) : undefined;
+  const pr = repo?.github?.prs?.find((p) => i.id === `pr:${i.repo}:${p.number}`);
+  add('Author', pr?.author);
+  add('Branch', pr?.head_ref);
+  return {
+    text: i.kind === 'question' ? i.title.replaceAll('`', '') : null,
+    options: i.kind === 'question' ? (f?.answers ?? []) : [],
+    lines,
+    checks: (pr?.checks ?? []).map((c) => ({ name: c.name, result: result(c) })),
+  };
 }
 
 const firstSentence = (text: string): [string, string] => {
@@ -383,7 +440,7 @@ function waitItem(state: HubState, i: InboxItem, prs: PrView[], now: number): Wa
   return {
     id: i.id, kind: i.kind, label: KIND_LABEL[i.kind], title, repo: i.repo, since: i.since,
     why: why.charAt(0).toUpperCase() + why.slice(1) + (/[.?!…]$/.test(why) ? '' : '.'),
-    next: i.next, facts: factsOf(i, prs, now), answers: answersOf(state, i), url: i.feed?.url ?? null,
+    next: i.next, facts: factsOf(i, prs, now), source: sourceOf(state, i), answers: answersOf(state, i), url: i.feed?.url ?? null,
     runId: i.feed?.run_id ?? null, stale: i.stale === true,
   };
 }

@@ -133,6 +133,15 @@ export interface PlanView {
   changedAt: number | null;
   /** The open PR whose branch Tracker this plan shows (collector `overlay`); null when the plan comes from main. */
   overlay?: PlanOverlay | null;
+  /** The first paragraph under `## Goal` in the plan file; not set when the plan or the collector gives none. */
+  goal?: string;
+  /** The owner decisions of the plan file; not set when the collector is too old to read them. */
+  decisions?: PlanDecision[];
+}
+export interface PlanDecision {
+  text: string;
+  /** The date in the heading of the list, as written. */
+  date: string | null;
 }
 export interface PlanOverlay {
   pr: number;
@@ -524,6 +533,10 @@ function planViews(raw: unknown): PlanView[] {
         open: int(p.open_rows),
         changedAt: typeof p.changed_at === 'number' && Number.isFinite(p.changed_at) ? p.changed_at : null,
         overlay: planOverlay(p.overlay),
+        ...(str(p.goal) && { goal: str(p.goal) }),
+        ...(Array.isArray(p.decisions) && {
+          decisions: p.decisions.map((d) => ({ text: str(rec(d).text), date: str(rec(d).date) || null })).filter((d) => d.text),
+        }),
       };
     });
 }

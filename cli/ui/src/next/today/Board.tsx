@@ -5,8 +5,11 @@ import { tones, type PipeCard, type StageDef } from './Pipeline';
 
 const SHOWN = 5;
 
-/** The flat view of the same cards, for people who do not want depth. */
-export function Board({ stages, cards }: { stages: StageDef[]; cards: PipeCard[] }): JSX.Element {
+/**
+ * The flat view of the same cards, for people who do not want depth. `drawer`: a stage of Today has a list of all its
+ * cards. The stages of a plan have none: the plan below lists every step.
+ */
+export function Board({ stages, cards, drawer = true }: { stages: StageDef[]; cards: PipeCard[]; drawer?: boolean }): JSX.Element {
   return (
     <section className="board" aria-label="Board" data-testid="board" style={{ '--n': stages.length } as CSSProperties}>
       {stages.map((s) => {
@@ -22,7 +25,7 @@ export function Board({ stages, cards }: { stages: StageDef[]; cards: PipeCard[]
               </a>
             ))}
             {mine.length === 0 && <p>Nothing here now</p>}
-            {mine.length > SHOWN && <a className="lk" href={stageHref(s.id)}>All {mine.length}</a>}
+            {mine.length > SHOWN && (drawer ? <a className="lk" href={stageHref(s.id)}>All {mine.length}</a> : <p>{mine.length - SHOWN} more, in the plan below</p>)}
           </div>
         );
       })}

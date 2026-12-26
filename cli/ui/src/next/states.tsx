@@ -1,3 +1,4 @@
+import { Component, type ReactNode } from 'react';
 import type { HubStateResult } from '../useHubState';
 import { Mark, Wordmark } from './brand/Brand';
 import { useHub } from './hub';
@@ -36,6 +37,37 @@ export function NoData({ error, loading, refresh }: HubStateResult): JSX.Element
       </div>
     </main>
   );
+}
+
+/** A crash in what it holds gives a short message, not an empty page. A new address tries again. */
+export class Boundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  override state = { failed: false };
+  static getDerivedStateFromError = (): { failed: boolean } => ({ failed: true });
+  private reset = (): void => (this.state.failed ? this.setState({ failed: false }) : undefined);
+
+  override componentDidMount(): void {
+    window.addEventListener('hashchange', this.reset);
+  }
+
+  override componentWillUnmount(): void {
+    window.removeEventListener('hashchange', this.reset);
+  }
+
+  override render(): ReactNode {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <div className="state" role="alert">
+        <Mark />
+        <div>
+          <h1>This page stopped with an error</h1>
+          <p>
+            <button type="button" className="b p" onClick={() => window.location.reload()}>Load again</button>{' '}
+            <a className="lk" href="/">Open the present hub</a>
+          </p>
+        </div>
+      </div>
+    );
+  }
 }
 
 /** One line when the numbers can be old or not complete, with the reasons behind it. */

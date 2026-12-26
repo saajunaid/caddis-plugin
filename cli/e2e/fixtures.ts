@@ -1,7 +1,10 @@
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test as base, type Page } from '@playwright/test';
+import { createNotes } from '../src/hub/notes';
 import { startServer, type HubServer } from '../src/hub/server';
 
 export type FixtureName = 'full' | 'empty' | 'no-coordinator' | 'degraded';
@@ -70,6 +73,7 @@ const KEY_HEADER = 'x-caddis-hub-key';
 export const test = base.extend<Fixtures>({
   openHub: async ({ page }, use) => {
     const servers: HubServer[] = [];
+    const noteDirs: string[] = [];
     await use(async (name, tweak, hash = '', benchmarks) => {
       const state = loadFixture(name);
       tweak?.(state);
@@ -78,8 +82,13 @@ export const test = base.extend<Fixtures>({
       let syncs = 0;
       let syncWork: () => Promise<void> = async () => {};
       let answer: (body: Record<string, unknown>, s: State) => ActionReply = acceptAction;
+      // The notes of the new hub go to a temporary folder, never to the user's home.
+      const noteDir = mkdtempSync(path.join(tmpdir(), 'caddis-e2e-notes-'));
+      noteDirs.push(noteDir);
+      const notes = createNotes(noteDir);
       const start = (port: number): Promise<HubServer> => startServer({
         port,
+        notes,
         key,
         getState: () => state,
         ...(benchmarks === undefined ? {} : { getBenchmarks: () => benchmarks }),
@@ -130,6 +139,7 @@ export const test = base.extend<Fixtures>({
       };
     });
     for (const s of servers) await s.close();
+    for (const d of noteDirs) rmSync(d, { recursive: true, force: true });
   },
 });
 

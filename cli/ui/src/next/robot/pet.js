@@ -30,7 +30,7 @@ function update(s){Object.assign(st,s);const k=(st.waiting?'wait':st.running?'wo
 function fly(word,laneBox){if(!shown||!api||busy)return;busy=1;say(word);const end=()=>{busy=0;say(T[key](st));settle()};
  if(!FX.on()){settle();setTimeout(end,2500);return}
  api.look({hue:0,gaze:0});api.setMode('flight',{rate:4.6}).then(()=>api&&api.play('hover'));
- const up=-(parseFloat(box.style.top)+parseFloat(box.style.height)+20);
+ const up=-((parseFloat(box.style.top)||0)+(parseFloat(box.style.height)||0)+20);
  const a=cv.animate([{transform:'none',easing:'cubic-bezier(.6,0,.9,.5)'},{transform:'translateY(3px)',offset:.2,easing:'cubic-bezier(.6,0,.9,.5)'},{transform:'translateY('+up+'px) scale(.9)',offset:.42},{transform:'translateY('+up+'px) scale(.9)',offset:.74,easing:'cubic-bezier(.1,.6,.3,1)'},{transform:'none'}],{duration:1580});a.onfinish=()=>setTimeout(end,120);a.oncancel=end;
  if(laneBox)down(laneBox)}
 /* the second picture of the robot, inside the depth of the pipeline: it is made when the owner is asked "to PROD now?" */
