@@ -360,7 +360,8 @@ report — do not redo completed work.
    - **EXECUTION** — read the phase's `Execution:` line. A missing line means `inline` (older plans
      have none). `inline`: run the steps below for the whole phase, as before. `Execution: per-task`:
      run the phase's tasks in order. Give each task a fresh implementer: a subagent on the phase's
-     lane and model, with a brief that holds the task's `Files:`, `Interfaces:` and steps, the plan's
+     lane and model (pass the model AND the effort of its `**Model:**` line in the Agent call: they always win,
+     and the router fills in only what you leave out), with a brief that holds the task's `Files:`, `Interfaces:` and steps, the plan's
      Global Constraints and the test-economy lines (Multi-lane item 7b). If you cannot dispatch a
      subagent, implement the task yourself and note that in the review file. After each task, run
      the author self-check (no model review between tasks). Record each task (name, commit, self-check

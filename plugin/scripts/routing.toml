@@ -267,7 +267,7 @@ never = ["critical"]
 # Work that is in no list is "strong", also a general helper with no kind. Levels, strictest last: light, standard, main, strong, review, critical.
 
 [router]
-enabled = false                 # the one switch: false turns the hook off
+enabled = true                  # the one switch: false turns the hook off (owner, 26 Dec 2026: on, after the router test)
 
 [router.levels.light]
 kinds = ["status", "lookup", "commit-text", "ci-summary"]

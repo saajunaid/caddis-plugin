@@ -15,6 +15,9 @@ from pathlib import Path
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
 
 _GENERAL = ("general-purpose", "claude")  # these types say nothing about the work
+_HINT = ("[caddis router] This helper had no model and no Kind line, so it counts as unclear work. When a plan names the "
+         "model and effort, pass both. Else start the brief with a line `Kind: <kind>`, such as spec-and-tests, "
+         "reproduced-bug, docs, lookup or feature.")
 _KIND = re.compile(r"\s*Kind:[ \t]*([\w-]+)([ \t]+after failure)?[ \t]*(?:\r?\n|$)", re.IGNORECASE)
 
 
@@ -40,6 +43,8 @@ def decide(tool_input: dict, config: dict) -> dict | None:
     new = {**tool_input, "model": given or pick["model"], "effort": tool_input.get("effort") or pick["effort"]}
     if new == tool_input:
         return None
+    if agent in _GENERAL and not line and not given:
+        out["additionalContext"] = _HINT
     return {"systemMessage": f"[caddis router] {agent}: {new['model']} {new['effort']}, {pick['reason']}",
             "hookSpecificOutput": {**out, "updatedInput": new}}
 
