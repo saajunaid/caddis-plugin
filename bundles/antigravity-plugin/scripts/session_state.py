@@ -987,6 +987,7 @@ def write_live(cwd: object, session_id: object, tool: str, state: dict | None = 
             work = None
         if not work and not str(old.get("work") or "branch.").startswith("branch."):
             work = old["work"]  # the name that a person gave earlier
+        work = work or ws.find_note(facts["worktree"], sid)[1]  # the relay that this session wrote
         started = old.get("pid_started") if same else None
         if pid and not started:
             born = _script_module("caddis_roadmap").process_start_time(pid)

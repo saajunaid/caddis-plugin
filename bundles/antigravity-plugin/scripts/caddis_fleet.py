@@ -355,13 +355,17 @@ def capture_summary(relay_text: str) -> str:
 
 
 def one_line(text: str) -> str:
-    """One line with no `'` (it ends a quoted word in bash) and no `"` (Windows PowerShell 5.1 drops it)."""
-    return " ".join(text.split()).replace("'", "’").replace('"', "”")
+    """The text on one line, quotes unchanged: for a chat window, where no shell reads it."""
+    return " ".join(text.split())
 
 
 def shell_arg(text: str) -> str:
-    """One word that PowerShell and bash read the same: single quotes, no expansion in either."""
-    return "'" + one_line(text) + "'"
+    """One word that PowerShell and bash read the same: single quotes, no expansion in either.
+    PowerShell also ends the word at a typographic single quote, so each one becomes U+02BC, a letter to both.
+    Windows PowerShell 5.1 drops a `"`: a path with no space loses its pair, so the command in it still runs."""
+    text = re.sub(r"['\u2018-\u201b]", "\u02bc", one_line(text))
+    text = re.sub(r'"([^"]*)"', lambda m: m[1] if m[1] and not re.search(r"\s", m[1]) else f"\u201d{m[1]}\u201d", text)
+    return "'" + text.replace('"', "\u201d") + "'"
 
 
 ANNOUNCE_ID = "<your session id>"
@@ -369,7 +373,7 @@ ANNOUNCE_ID = "<your session id>"
 
 def announce_text(name: str, folder: str) -> str:
     """The sentence that makes the resumed session name itself. The launcher path stays unquoted on purpose:
-    `shell_arg` turns a `"` into a typographic one. So a home folder with a space does not work here."""
+    `shell_arg` cannot keep a `"` around a path with a space. So a home folder with a space does not work here."""
     py = f"python {caddis_run.launcher_path().as_posix()} caddis_fleet.py"
     return (f"Then announce yourself once. Run `{py} whoami --session-id {ANNOUNCE_ID} --name {name} --root .` and "
             f"`{py} peers --session-id {ANNOUNCE_ID} --root .` (your session id is printed at session start). "

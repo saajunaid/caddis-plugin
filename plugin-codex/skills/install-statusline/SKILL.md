@@ -33,16 +33,16 @@ agy (Antigravity):
 
 Find the renderer in this install and run the first path that exists:
 
-- `${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.277/scripts/caddis_statusline.py`
+- `${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.278/scripts/caddis_statusline.py`
 - `claude-harness/scripts/caddis_statusline.py` (inside the caddis source repo)
 
 Then:
 
 ```bash
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.277/scripts/caddis_statusline.py" --install          # both hosts
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.277/scripts/caddis_statusline.py" --install --host claude
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.277/scripts/caddis_statusline.py" --install --host agy
-python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.277/scripts/caddis_statusline.py" --install --dry-run # print, write nothing
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.278/scripts/caddis_statusline.py" --install          # both hosts
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.278/scripts/caddis_statusline.py" --install --host claude
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.278/scripts/caddis_statusline.py" --install --host agy
+python "${HOME}/.codex/plugins/cache/caddis/caddis-codex/1.3.278/scripts/caddis_statusline.py" --install --dry-run # print, write nothing
 ```
 
 `--install` does four things:
