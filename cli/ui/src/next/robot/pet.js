@@ -34,7 +34,7 @@ function fly(word,laneBox){if(!shown||!api||busy)return;busy=1;say(word);const e
  const a=cv.animate([{transform:'none',easing:'cubic-bezier(.6,0,.9,.5)'},{transform:'translateY(3px)',offset:.2,easing:'cubic-bezier(.6,0,.9,.5)'},{transform:'translateY('+up+'px) scale(.9)',offset:.42},{transform:'translateY('+up+'px) scale(.9)',offset:.74,easing:'cubic-bezier(.1,.6,.3,1)'},{transform:'none'}],{duration:1580});a.onfinish=()=>setTimeout(end,120);a.oncancel=end;
  if(laneBox)down(laneBox)}
 /* the second picture of the robot, inside the depth of the pipeline: it is made when the owner is asked "to PROD now?" */
-function arm(){disarm();if(!shown||!FX.on()||!$('.pipe .box')||$('.pipe').classList.contains('cam'))return;const e=document.createElement('div');e.className='flier';$('.pipe .box').append(e);flier={e,api:Caddis.mount(e,{mode:'flight',theme,idle:false,shadow:false,maxRatio:.85,half:true})}}
+function arm(){disarm();if(!shown||!FX.on()||!$('.pipe .box')||$('.pipe').classList.contains('cam'))return;const e=document.createElement('div');e.className='flier';$('.pipe .box').append(e);flier={e,api:Caddis.mount(e,{mode:'flight',theme,idle:false,shadow:false,maxRatio:1.5,half:true})}}
 function disarm(){if(flier){flier.api.destroy();flier.e.remove();flier=null}}
 function down(L){if(!flier||!flier.e.isConnected)return;const f=flier,{x,w,rem,h}=L,W=w*.98,H=W*.84;Object.assign(f.e.style,{width:W+'px',height:H+'px'});
  /* it stays in its own free lane, under the panel edge: from the depth to the front, a turn, and back into the depth */

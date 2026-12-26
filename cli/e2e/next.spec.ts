@@ -97,6 +97,26 @@ test('the first effect plays to its end, and nothing in the effects breaks the C
   await expect.poll(() => errors(hub).length).toBe(1);
 });
 
+test('the robot stays sharp while it moves on a slow page', async ({ page, openHub }) => {
+  await openNext(page, openHub);
+  await expect(page.locator('#pet canvas')).toBeVisible({ timeout: 20_000 });
+  const least = await page.evaluate(async () => {
+    const canvas = document.querySelector<HTMLCanvasElement>('#pet canvas')!;
+    let small = 1;
+    for (let i = 0; i < 40; i++) {
+      const until = performance.now() + 45;
+      while (performance.now() < until);
+      // The antennae follow the pointer, so each frame has something to draw.
+      const box = canvas.getBoundingClientRect();
+      dispatchEvent(new PointerEvent('pointermove', { clientX: box.x + (i % 2) * box.width, clientY: box.y }));
+      await new Promise(requestAnimationFrame);
+      small = Math.min(small, canvas.width / canvas.clientWidth);
+    }
+    return small;
+  });
+  expect(least).toBeGreaterThan(0.95);
+});
+
 test('the robot engine ends its changes and takes its listeners away', async ({ page, openHub }) => {
   await openNext(page, openHub);
   await expect(page.locator('#pet canvas')).toBeVisible({ timeout: 20_000 });
