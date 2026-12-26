@@ -150,3 +150,25 @@ describe('the live file of a chat', () => {
     expect(readLive(tree, 'demo-1', tree)).toBeNull();
   });
 });
+
+describe('small gaps', () => {
+  it('hides no repo when the temp folder does not exist', () => {
+    expect(isOwnerRepo(dir('src', 'shop'), path.join(home, 'no-temp'))).toBe(true);
+  });
+
+  it('finds the branch from a folder inside a repo or a worktree, and reads nothing above the repo', () => {
+    const shop = dir('shop');
+    const deep = dir('shop', 'src', 'a');
+    mkdirSync(path.join(shop, '.git'));
+    writeFileSync(path.join(shop, '.git', 'HEAD'), 'ref: refs/heads/feat/basket\n');
+    expect(readLive(shop, 'demo-1', deep)?.branch).toBe('feat/basket');
+    // A worktree stands outside the repo.
+    const inTree = dir('tree', 'src');
+    writeFileSync(path.join(home, 'tree', '.git'), `gitdir: ${path.join(shop, '.git')}\n`);
+    expect(readLive(shop, 'demo-1', inTree)?.branch).toBe('feat/basket');
+    // The repo itself has no .git: the folder above it does not count.
+    const inner = dir('shop', 'inner');
+    expect(readLive(inner, 'demo-1', inner)).toBeNull();
+    expect(readLive(shop, 'demo-1', dir('shop', ...Array.from({ length: 13 }, () => 'd')))).toBeNull();
+  });
+});

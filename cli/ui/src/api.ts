@@ -109,6 +109,10 @@ export const getPlanPhase = (repo: string, plan: string, key: string): Promise<P
       encodeURIComponent(key),
   );
 
+export const getGuides = (): Promise<{ guides: { repo: string; name: string; title: string }[] }> => getJson('/api/guides');
+export const getGuide = (repo: string, name: string): Promise<{ title: string; text: string }> =>
+  getJson(`/api/guide?repo=${encodeURIComponent(repo)}&name=${encodeURIComponent(name)}`);
+
 let csrfCache: string | null = null;
 
 /** The session's CSRF token, read once from `/api/session` and kept for this page. */

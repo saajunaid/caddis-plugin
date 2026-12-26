@@ -2,7 +2,7 @@
  * What an open chat works on, from `<repo>/.caddis/session-state/<session id>.live.json` (session_state.py writes it).
  * The file can hold private text, so only these fields leave the server. A link is refused.
  */
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { repoKey } from './config.js';
 
@@ -45,8 +45,23 @@ function gitLine(file: string): string {
   return readFileSync(file, 'utf8');
 }
 
+const MAX_UP = 12;
+
+/** The checkout that holds `cwd`: the first folder up with `.git`, never above the repo. A worktree stands outside it. */
+function checkoutOf(cwd: string, repo: string): string | null {
+  let dir = path.resolve(cwd);
+  const top = repoKey(path.resolve(repo));
+  for (let i = 0; i < MAX_UP; i++) {
+    if (existsSync(path.join(dir, '.git'))) return dir;
+    if (repoKey(dir) === top || path.dirname(dir) === dir) return null;
+    dir = path.dirname(dir);
+  }
+  return null;
+}
+
 /** The branch that a checkout is on. A worktree has a `.git` file with the place of its git folder. */
-function branchOf(cwd: string): string | null {
+function branchOf(cwd: string | null): string | null {
+  if (!cwd) return null;
   const git = path.join(cwd, '.git');
   const folder = lstatSync(git).isDirectory() ? git : /^gitdir:\s*(.+)/.exec(gitLine(git))?.[1]?.trim();
   return folder ? text(/^ref: refs\/heads\/(.+)$/m.exec(gitLine(path.join(path.resolve(cwd, folder), 'HEAD')))?.[1]) : null;
@@ -64,6 +79,6 @@ const quiet = <T>(read: () => T | null): T | null => {
 export function readLive(repo: string, sessionId: string, cwd: string | null): LiveWork | null {
   const live = quiet(() => readFile(repo, sessionId));
   if (live || !cwd) return live;
-  const branch = quiet(() => branchOf(cwd));
+  const branch = quiet(() => branchOf(checkoutOf(cwd, repo)));
   return branch ? { work: null, phase: null, goal: null, branch, updated_at: null } : null;
 }

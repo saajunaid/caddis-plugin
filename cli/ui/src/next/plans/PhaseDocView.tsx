@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ApiError, getPlanPhase } from '../../api';
 import { Icon } from '../icons';
 import type { PlanView } from '../model';
+import { outside } from '../route';
 import { parsePhase, type PhaseDoc } from './phaseDoc';
 
 export interface DocLoad {
@@ -51,14 +52,62 @@ export function Inline({ text }: { text: string }): JSX.Element {
   return <>{plain.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part))}</>;
 }
 
-export function DocBlocks({ doc }: { doc: PhaseDoc }): JSX.Element {
+const unescape = (text: string): string => text.replace(/\\([\\`*_{}[\]()#+\-.!|<>~])/g, '$1');
+/** The words of a line, with no marks. */
+export const plain = (text: string): string => unescape(text.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\*\*|`/g, ''));
+
+/** Code, a picture or a link, bold, italic, or an address in angle brackets. */
+const MARKS = /(`+)(.+?)\1|!?\[((?:\\.|[^\]\\])*)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)|\*\*(.+?)\*\*|(?<![\\\w*])\*(?![\s*])(.+?)(?<![\s\\])\*(?![\w*])|<(https?:\/\/[^\s>]+)>/g;
+
+/** A line of a written guide. All text goes through React, so no text of a file becomes HTML. */
+function Rich({ text, link }: { text: string; link: Linker }): JSX.Element {
+  const out: (string | JSX.Element)[] = [];
+  let from = 0;
+  for (const m of text.matchAll(MARKS)) {
+    const [all, , code, label, to, bold, italic, address] = m;
+    if (m.index > from) out.push(unescape(text.slice(from, m.index)));
+    from = m.index + all.length;
+    const inner = (t: string): JSX.Element => <Rich text={t} link={link} />;
+    if (code !== undefined) out.push(<code key={from}>{code}</code>);
+    else if (bold !== undefined) out.push(<b key={from}>{inner(bold)}</b>);
+    else if (italic !== undefined) out.push(<em key={from}>{inner(italic)}</em>);
+    else {
+      // A picture shows as its name.
+      const target = all.startsWith('!') ? null : link(address ?? to!);
+      const words = address ?? (label || to!);
+      out.push(target ? <a key={from} href={target} {...outside(target)}>{inner(words)}</a> : <span key={from}>{inner(words)}</span>);
+    }
+  }
+  out.push(unescape(text.slice(from)));
+  return <>{out}</>;
+}
+
+type Linker = (to: string) => string | null;
+
+export function DocBlocks({ doc, link }: { doc: PhaseDoc; link?: Linker }): JSX.Element {
+  const line = (text: string): JSX.Element => (link ? <Rich text={text} link={link} /> : <Inline text={text} />);
   return (
-    <div className="doc-text">
+    <div className={link ? 'guide' : 'doc-text'}>
       {doc.blocks.map((b, i) => {
-        if (b.kind === 'head') return <h4 key={i}><Inline text={b.text} /></h4>;
-        if (b.kind === 'code') return <pre key={i}>{b.text}</pre>;
+        if (b.kind === 'head') {
+          const Tag = !b.level ? 'h4' : b.level < 3 ? 'h2' : b.level === 3 ? 'h3' : 'h4';
+          return <Tag key={i} id={b.level ? `h-${i}` : undefined}>{line(b.text)}</Tag>;
+        }
+        if (b.kind === 'code') return <pre key={i} tabIndex={link ? 0 : undefined}>{b.text}</pre>;
+        if (b.kind === 'quote') return <blockquote key={i}>{line(b.text)}</blockquote>;
+        if (b.kind === 'table') {
+          const [head = [], ...rows] = b.rows;
+          return (
+            <div key={i} className="tw" tabIndex={0} role="region" aria-label="Table">
+              <table>
+                <thead><tr>{head.map((c, k) => <th key={k}>{line(c)}</th>)}</tr></thead>
+                <tbody>{rows.map((row, r) => <tr key={r}>{row.map((c, k) => <td key={k}>{line(c)}</td>)}</tr>)}</tbody>
+              </table>
+            </div>
+          );
+        }
         if (b.kind === 'p') {
-          if (!b.label) return <p key={i}><Inline text={b.text} /></p>;
+          if (!b.label) return <p key={i}>{line(b.text)}</p>;
           return (
             <div key={i}>
               <h4>{b.label}</h4>
@@ -69,9 +118,9 @@ export function DocBlocks({ doc }: { doc: PhaseDoc }): JSX.Element {
         return (
           <ul key={i} className="stp">
             {b.items.map((item, k) => (
-              <li key={k}>
-                {item.done === null ? <span className="dot" aria-hidden="true" /> : <Icon name={item.done ? 'done' : 'todo'} />}
-                <span><Inline text={item.text} />{item.done && <span className="sr"> (done)</span>}</span>
+              <li key={k} className={item.depth ? `d${item.depth}` : undefined}>
+                {item.done !== null ? <Icon name={item.done ? 'done' : 'todo'} /> : item.mark ? <span className="num">{item.mark}</span> : <span className="dot" aria-hidden="true" />}
+                <span>{line(item.text)}{item.done && <span className="sr"> (done)</span>}</span>
               </li>
             ))}
           </ul>

@@ -209,7 +209,7 @@ def phase_sections(text: str) -> dict[str, dict]:
     return out
 
 
-_GOAL_HEADING = re.compile(r"^##[ \t]+Goal\b(?!-).*$", re.M)
+_GOAL_HEADING = re.compile(r"^##[ \t]+(?:\d+[.)]?[ \t]+)?Goal\b(?!-).*$", re.M)
 _DECISIONS_HEADING = re.compile(r"^##[ \t]+Owner decisions\b(.*)$", re.M)
 _ITEM = re.compile(r"(?:[-*+]|\d+[.)])[ \t]+(.*)")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}|(?:\d{1,2}(?: and |, ))*\d{1,2} "

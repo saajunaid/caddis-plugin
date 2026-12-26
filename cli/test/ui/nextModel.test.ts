@@ -212,3 +212,12 @@ describe('links and words', () => {
     expect(plainTitle('feat(cart): save the `basket` (#214)')).toBe('Save the basket');
   });
 });
+
+describe('the title of a release', () => {
+  it('has at most 80 characters in total', () => {
+    const m = model((s) => { s.inbox.items[0].title = 'search '.repeat(30); });
+    const title = m.waiting[0]!.title;
+    expect(title.length).toBeLessThanOrEqual(80);
+    expect(title).toMatch(/^Release “Search .*…” to PROD$/);
+  });
+});

@@ -10,6 +10,7 @@ import { gzip } from 'node:zlib';
 import type { Actions } from './actions.js';
 import { MAX_ACTION_BODY_BYTES } from './actions.js';
 import { AuthStore, SESSION_MAX_MS, hostAllowed, hubProof, originAllowed, parseCookies, safeEqual } from './auth.js';
+import { listGuides, readGuide } from './guideDocs.js';
 import { MAX_NOTE_BODY_BYTES, notesRequest, type NoteStore } from './notes.js';
 import { findPhaseSection, stripPhaseText } from './phaseText.js';
 
@@ -111,6 +112,8 @@ export interface ServerOptions {
   actions?: Actions;
   /** Review scoreboards from the hub's repos. Not set: `GET /api/benchmarks` answers 404. */
   getBenchmarks?: () => unknown;
+  /** The owner's repos, for the written guides. Not set: `/api/guides` and `/api/guide` answer 404. */
+  guideRepos?: () => string[];
   /** The notes of the new hub (`notes.ts`). Not set: the routes under `/api/notes` answer 404. */
   notes?: NoteStore;
   /** The items that the owner hid, in the same kind of store, under `/api/hidden`. */
@@ -258,6 +261,7 @@ function keyOk(req: http.IncomingMessage, key: string): boolean {
  * - `POST /api/hub/sync` ("Sync now"): those three, plus the per-tab token like `/api/actions`.
  * - `GET /api/session`, `GET /api/state`: a session cookie AND its tab token in `X-Caddis-Hub-Tab`.
  * - `GET /api/plan-phase`: one plan phase section, with the same session cookie AND tab token check.
+ * - `GET /api/guides` and `GET /api/guide`: the written guides of the owner's repos, with the same check.
  * - `GET /api/benchmarks`: review scoreboards of the hub's repos, with the same session cookie AND tab token check.
  * - `/api/notes` and `/api/hidden`: GET with the session cookie AND tab token; POST, PUT and DELETE with Origin, session, CSRF and tab token.
  */
@@ -497,6 +501,14 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
       if (!tabSessionOf(req)) return fail(res, 401, 'unauthorized');
       const reply = await notesRequest(store, method, noteRest, null);
       return send(res, reply.status, reply.body);
+    }
+    if (path === '/api/guides' || path === '/api/guide') {
+      if (!tabSessionOf(req)) return fail(res, 401, 'unauthorized');
+      const repos = opts.guideRepos?.();
+      if (!repos) return fail(res, 404, 'not_found');
+      if (path === '/api/guides') return sendState(req, res, { schema: 1, guides: listGuides(repos) });
+      const guide = readGuide(repos, url.searchParams.get('repo') ?? '', url.searchParams.get('name') ?? '');
+      return guide ? sendState(req, res, { schema: 1, ...guide }) : fail(res, 404, 'not_found');
     }
     if (path === '/api/benchmarks') {
       if (!tabSessionOf(req)) return fail(res, 401, 'unauthorized');

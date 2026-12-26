@@ -19,11 +19,12 @@ export function Working(): JSX.Element {
   const { chats } = useHub().model;
   const busy = chats.filter((c) => c.state === 'run');
   const idle = chats.filter((c) => c.state === 'idle').map((c) => c.name);
+  const shown = chats.filter((c) => c.state !== 'idle');
   return (
     <section className="working" aria-label="Working now" data-testid="working">
       <h3 className="t-run"><Icon name="run" />Working now <em>{busy.length}</em></h3>
       {busy.length === 0 && <p className="q">No chat works now.</p>}
-      <ul className="wk">{chats.filter((c) => c.state !== 'idle').map((c) => <Row key={c.id} chat={c} />)}</ul>
+      {shown.length > 0 && <ul className="wk">{shown.map((c) => <Row key={c.id} chat={c} />)}</ul>}
       {idle.length > 0 && (
         <p className="q">
           {plural(idle.length, 'chat')} {idle.length === 1 ? 'is' : 'are'} idle: {idle.slice(0, NAMES).join(', ')}{idle.length > NAMES ? ` and ${idle.length - NAMES} more` : ''}

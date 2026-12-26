@@ -87,6 +87,8 @@ export function WaitList({ link = false }: { link?: boolean }): JSX.Element {
         onClick={() => (!link && (isPhone() || w.id === selected?.id) ? go(itemHref(w.id)) : select(w.id))}
       >
         <b>{w.title}</b>
+        {/* A long question is never only a cut title. */}
+        {w.kind === 'question' && w.title.endsWith('…') && <span className="full">{w.why}</span>}
         <small><span>{repoName(w.repo)}</span><span>{ageText(w.since, now)}</span></small>
       </button>
       {w.group === 'older' && <HideButton item={w} className="lk put" />}

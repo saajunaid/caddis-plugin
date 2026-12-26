@@ -318,7 +318,7 @@ function readRepoPlans(repo: RepoState): { plans: PlanView[]; blocked: BlockedIt
   // Often a gate waits because its plans are done, so the finished and the closed ones count too.
   const dates: [string, string | null][] = [
     ...plans.map((p): [string, string | null] => [p.name, p.changedAt]),
-    ...r.done.map((d): [string, string | null] => [/([^/]+)\.md$/.exec(d.path)?.[1] ?? '', d.closedAt === null ? null : new Date(d.closedAt * 1000).toISOString()]),
+    ...r.done.map((d): [string, string | null] => [planStemOf(d.path), d.closedAt === null ? null : new Date(d.closedAt * 1000).toISOString()]),
   ];
   const gates = r.roadmaps.flatMap((map) => map.milestones.map((m): [string, string | null] => [
     `rmgate:${repo.path}:${map.slug}:${m.id}`,
@@ -476,7 +476,8 @@ function wordsOf(i: InboxItem): { title: string; why: string } {
   const why = i.why || 'The source gives no reason.';
   if (i.kind === 'prod') {
     const clean = i.why.startsWith('waits only at approve_prod');
-    return { title: `Release “${cut(plainTitle(i.title), 64)}” to PROD`, why: clean ? 'Every earlier check is green. The run waits only for you.' : why };
+    // The words around the name take 18 of the 80 characters.
+    return { title: `Release “${cut(plainTitle(i.title), 62)}” to PROD`, why: clean ? 'Every earlier check is green. The run waits only for you.' : why };
   }
   if (i.kind === 'pr') {
     const name = i.title.replace(/^#\d+ /, '');
@@ -488,7 +489,7 @@ function wordsOf(i: InboxItem): { title: string; why: string } {
   if (gate) return { title: cut(`Decide: ${spaced(gate[1]!)}, step ${gate[2]}`), why: plainWords(gate[3]!) || why };
   const step = /^owner gate (\S+) \((.+)\)$/.exec(i.owner?.what ?? '');
   if (step) return { title: cut(`Decide: ${spaced(step[2]!)}, step ${step[1]}`), why };
-  if (i.kind === 'blocked') return { title: cut(`Decide: ${spaced(/([^/]+)\.md$/.exec(i.cmd)?.[1] ?? i.repo)}`), why };
+  if (i.kind === 'blocked') return { title: cut(`Decide: ${spaced(i.cmd.endsWith('.md') ? planStemOf(i.cmd) : i.repo)}`), why };
   if (i.kind === 'question') return { title: questionTitle(i.title), why: plainWords(i.title) };
   return { title: cut(`Decide: ${plainWords(i.owner?.what ?? i.title)}`), why };
 }

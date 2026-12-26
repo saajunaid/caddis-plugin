@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createElement, type ComponentType } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, getPlanPhase, postAction } from '../../ui/src/api';
@@ -16,7 +16,7 @@ import { SAMPLE_NOW, SAMPLE_SHA, sampleState, type Json } from './nextSample';
 const current = vi.hoisted(() => {
   // The effects ask the system about less motion when their module loads.
   window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
-  return { state: null as unknown, hidden: [] as string[] };
+  return { state: null as unknown, hidden: [] as string[], run: async (_work: unknown): Promise<boolean> => true };
 });
 vi.mock('../../ui/src/useHubState', () => ({ useHubState: () => ({ state: current.state, error: null, loading: false, refresh: () => undefined }) }));
 vi.mock('../../ui/src/api', async (load) => ({
@@ -26,7 +26,7 @@ vi.mock('../../ui/src/api', async (load) => ({
 }));
 vi.mock('../../ui/src/next/notes/api', async (load) => ({
   ...(await load<typeof import('../../ui/src/next/notes/api')>()),
-  useNotes: () => ({ list: { notes: current.hidden.map((text) => ({ id: text, text })) }, error: null, reload: async () => undefined, run: async () => true }),
+  useNotes: () => ({ list: { notes: current.hidden.map((text) => ({ id: text, text })) }, error: null, reload: async () => undefined, run: (work: unknown) => current.run(work) }),
 }));
 const phase = vi.mocked(getPlanPhase);
 const post = vi.mocked(postAction);
@@ -48,6 +48,7 @@ beforeEach(() => {
   vi.setSystemTime(new Date(SAMPLE_NOW));
   localStorage.clear();
   current.hidden = [];
+  current.run = async () => true;
   post.mockReset();
   phase.mockReset();
   phase.mockResolvedValue({ schema: 1, title: 'Search filters', text: '**Model:** opus\n**Reverse:** revert the PR.\n- add the `filter` row' });
@@ -283,5 +284,34 @@ describe('the open fan of a stack', () => {
     top = 100;
     expect(under(300)).toBe('review');
     expect(under(600)).toBeNull();
+  });
+});
+
+describe('small fixes of Today', () => {
+  it('takes a second click on "Not needed any more" only when the first has ended', async () => {
+    let end = (_ok: boolean): void => undefined;
+    const run = vi.fn(() => new Promise<boolean>((r) => (end = r)));
+    current.run = run;
+    show(Today, '#/today', (s) => { s.inbox.items[1].since = '2026-09-01T09:00:00Z'; });
+    fireEvent.click(screen.getByRole('button', { name: /^Older/ }));
+    const put = screen.getAllByRole('button', { name: /^Not needed any more/ })[0]!;
+    fireEvent.click(put);
+    fireEvent.click(put);
+    expect(run).toHaveBeenCalledTimes(1);
+    await act(async () => end(true));
+    fireEvent.click(put);
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('has no empty list of chats', () => {
+    show(Today, '#/today', (s) => { s.sessions = []; });
+    expect(screen.getByTestId('working').querySelector('ul')).toBeNull();
+  });
+
+  it('shows the whole question under a title that is cut', () => {
+    const long = 'Which currency do we show first when a product has two prices and the shopper has not chosen a country yet in the shop?';
+    show(Today, '#/today', (s) => { s.inbox.items[1].title = long; s.inbox.items[1].since = SAMPLE_NOW; });
+    const row = screen.getAllByTestId('wait-item').find((r) => r.querySelector('b')!.textContent!.endsWith('…'))!;
+    expect(row.querySelector('.full')!.textContent).toBe(long);
   });
 });

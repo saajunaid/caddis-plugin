@@ -33,6 +33,9 @@ export interface Chat {
   onStep: boolean;
 }
 
+/** The words of a live file. Empty is not known. */
+const word = (v: string | null | undefined): string | null => v?.trim() || null;
+
 const BUSY = new Set(['busy', 'running', 'working']);
 const OVER = new Set(['done', 'failed', 'stopped']);
 const ORDER = { run: 0, you: 1, idle: 2 };
@@ -48,18 +51,22 @@ export function readWork(state: HubState, plans: PlanView[], prs: PrView[], now:
     chat.onStep = true;
   };
   const unnamed: [Chat, PlanView[]][] = [];
-  for (const s of state.sessions) {
+  // Chats that name a phase take their step first. A chat with no phase takes a step that is free then.
+  const sessions = [...state.sessions].sort((a, b) => Number(!word(a.live?.phase)) - Number(!word(b.live?.phase)));
+  const order = state.sessions.map((s) => s.session_id);
+  for (const s of sessions) {
     const repo = state.repos.find((r) => samePath(r.path, s.repo_path));
     if (!repo || OVER.has(s.status) || chats.has(s.session_id)) continue;
     const label = repoLabel(repo);
     const mine = plans.filter((p) => samePath(p.repoPath, repo.path));
     const live = s.live;
-    const onBranch = live?.work?.startsWith('branch.') ? live.work.slice(7) : null;
-    const named = onBranch === null ? (live?.work ?? null) : null;
-    const phase = live?.phase?.replace(/^(phase|step)\s+/i, '') ?? null;
+    const work = word(live?.work);
+    const onBranch = work?.startsWith('branch.') ? word(work.slice(7)) : null;
+    const named = work?.startsWith('branch.') ? null : work;
+    const phase = word(live?.phase)?.replace(/^(phase|step)\s+/i, '') ?? null;
     const plan = mine.find((p) => p.name === named);
-    const step = plan?.steps.find((x) => (phase === null ? x.status === 'run' : x.key.toLowerCase() === phase.toLowerCase()));
-    const branch = live?.branch ?? onBranch;
+    const step = plan?.steps.find((x) => (phase === null ? x.status === 'run' && !held.has(`${plan.id}#${x.key}`) : x.key.toLowerCase() === phase.toLowerCase()));
+    const branch = word(live?.branch) ?? onBranch;
     // `prs` says which are open: one that merged between two reads of GitHub is in the open list too.
     const numbers = branch === null ? [] : (repo.github?.prs ?? []).filter((p) => p.head_ref === branch).map((p) => p.number);
     const pr = prs.find((p) => p.repo === label && numbers.includes(p.number) && p.stage !== 'done');
@@ -71,7 +78,7 @@ export function readWork(state: HubState, plans: PlanView[], prs: PrView[], now:
       text: named !== null ? `${named}${phase === null || step?.status === 'done' ? '' : `, phase ${phase}`}${step && step.status !== 'done' ? `: ${step.title}` : ''}`
         : pr ? `#${pr.number}: ${pr.title}`
           : branch !== null && !/^(main|master)$/.test(branch) ? `Branch ${branch}` : 'Its work is not named',
-      href: doing === 'you' ? itemHref(`waiting:${s.session_id}`) : plan ? planHref(plan.id, step?.key) : (pr?.url ?? null),
+      href: doing === 'you' ? itemHref(`waiting:${s.session_id}`) : plan ? planHref(plan.id, step?.status === 'done' ? undefined : step?.key) : (pr?.url ?? null),
     };
     chats.set(chat.id, chat);
     if (plan && step && (step.status === 'run' || step.status === 'todo')) hold(`${plan.id}#${step.key}`, chat, 'works on it');
@@ -83,7 +90,7 @@ export function readWork(state: HubState, plans: PlanView[], prs: PrView[], now:
     if (id) hold(id, chat, 'works in this repo');
   }
   return {
-    chats: [...chats.values()].sort((a, b) => ORDER[a.state] - ORDER[b.state]),
+    chats: [...chats.values()].sort((a, b) => ORDER[a.state] - ORDER[b.state] || order.indexOf(a.id) - order.indexOf(b.id)),
     plans: plans.map((p) => {
       const pr = prs.find((x) => x.repo === p.repo && x.number === p.overlay?.pr && x.stage !== 'done');
       const active = pr && isRecent(pr.updatedAt, now, PR_RUNS_MS) ? pr : null;

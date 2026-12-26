@@ -330,3 +330,14 @@ test('nothing waits', async ({ page, openHub }) => {
   await expect(page.locator('.allclear')).toContainText('Nothing needs you now.');
   expect(errors(hub)).toEqual([]);
 });
+
+test.describe('on a touch screen', () => {
+  test.use({ hasTouch: true });
+  test('the Undo button of the message is at least 44 px high', async ({ page, openHub }) => {
+    await openNext(page, openHub, withOld);
+    await page.getByRole('button', { name: /^Older/ }).click();
+    await page.getByRole('button', { name: /^Not needed any more: Which currency/ }).click();
+    const undo = page.locator('#toast').getByRole('button', { name: 'Undo' });
+    expect((await undo.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  });
+});

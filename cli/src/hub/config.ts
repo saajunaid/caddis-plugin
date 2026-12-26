@@ -179,6 +179,15 @@ const holds = (folder: string, p: string): boolean => {
   return !path.isAbsolute(rel) && rel.split(path.sep)[0] !== '..';
 };
 
+/** The real path of a folder, or the path as written when it is not there. */
+const realOr = (p: string): string => {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+
 /**
  * A repo of the owner: a folder that is there, not temporary, not a worktree and not made by a test.
  * `caddis_inbox.py` has the same rule. An entry that fails is hidden, never deleted: its drive can come back.
@@ -190,7 +199,7 @@ export function isOwnerRepo(p: string, temp: string = tempRoot()): boolean {
   try {
     const real = realpathSync.native(p);
     if (made(real)) return false;
-    return statSync(real).isDirectory() && !holds(temp, path.resolve(p)) && !holds(realpathSync.native(temp), real);
+    return statSync(real).isDirectory() && !holds(temp, path.resolve(p)) && !holds(realOr(temp), real);
   } catch {
     return false;
   }

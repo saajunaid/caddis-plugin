@@ -197,9 +197,14 @@ export function HubProvider({ children, fallback }: { children: ReactNode; fallb
     const next = onItem && found < 0 ? null : list[index + by];
     if (next) select(next.id);
   };
+  /** The items with a change on its way: a second click does nothing. */
+  const hiding = useRef(new Set<string>());
   const hide = async (item: WaitItem, put: boolean): Promise<void> => {
+    if (hiding.current.has(item.id)) return;
+    hiding.current.add(item.id);
     const notes = away.list?.notes.filter((n) => n.text === item.mark) ?? [];
     const ok = await away.run(() => (put ? addNote({ text: item.mark, repo: item.repo }, 'hidden') : Promise.all(notes.map((n) => deleteNote(n.id, 'hidden')))));
+    hiding.current.delete(item.id);
     if (!ok) setToast({ text: 'It did not work: the hub could not save this.' });
     else setToast(put ? { text: 'Hidden here only. Nothing is deleted.', undo: () => void hideNow.current(item, false) } : { text: 'It is in the list again.' });
   };

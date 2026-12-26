@@ -366,6 +366,7 @@ export async function startHub(deps: HubDeps = {}): Promise<RunningHub> {
       key,
       getState: () => state.getState(),
       getBenchmarks: () => readBenchmarks(state.repoPaths()),
+      guideRepos: () => state.repoPaths(),
       actions: createActions({ home, getState: () => state.getState(), now }),
       notes: createNotes(notesDir(home)),
       hidden: createNotes(hiddenDir(home)),

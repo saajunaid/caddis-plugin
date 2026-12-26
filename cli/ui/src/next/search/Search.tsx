@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import { useHub } from '../hub';
 import { Icon } from '../icons';
 import { guideDocs, guideRefs } from '../learn/guides';
+import { useWritten } from '../learn/written';
 import { useNotes } from '../notes/api';
 import { startReplay } from '../replay/Replay';
 import { go } from '../route';
@@ -33,7 +34,11 @@ export default function Search({ onClose, onTheme }: { onClose: () => void; onTh
     { label: prefs.robot ? 'Hide the robot' : 'Show the robot', icon: 'fx', run: () => setPrefs({ robot: !prefs.robot }) },
     { label: prefs.board ? 'Show the depth' : 'Show as board', icon: prefs.board ? 'depth' : 'board', run: () => setPrefs({ board: !prefs.board }) },
   ];
-  const guides = useMemo(() => guideRefs(guideDocs(state.guide)), [state.guide]);
+  const written = useWritten().list;
+  const guides = useMemo(
+    () => [...guideRefs(guideDocs(state.guide)), ...(written ?? []).map(({ id, title }) => ({ id, title, entries: [] }))],
+    [state.guide, written],
+  );
   const hits = buildHits(model, list?.notes ?? [], guides, commands);
   const found = findHits(hits, query);
   const at = Math.min(active, found.length - 1);

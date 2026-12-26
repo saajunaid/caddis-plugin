@@ -1,4 +1,4 @@
-/** The guides, `#/learn/<guide>` and `#/learn/<guide>/<entry>`. */
+/** The guides, `#/learn/<guide>` and `#/learn/<guide>/<entry>`. A written guide is `doc:<repo>:<file>`. */
 import { useEffect, useMemo } from 'react';
 import { guideStatus } from '../../guide/model';
 import { isTyping } from '../../shell/keys';
@@ -7,8 +7,9 @@ import { Icon } from '../icons';
 import { go } from '../route';
 import { plural } from '../text';
 import { guideDocs, type GuideDoc, type Part } from './guides';
+import { learnHref, useWritten } from './written';
+import { Unread, WrittenSheet } from './WrittenSheet';
 
-const href = (id: string): string => `#/learn/${id}`;
 const isPhone = (): boolean => window.innerWidth < 761;
 const show = (id: string): void => document.getElementById(id)?.scrollIntoView?.({ block: 'start' });
 
@@ -83,9 +84,16 @@ function Sheet({ doc, version }: { doc: GuideDoc; version: string | null }): JSX
 export default function LearnPage(): JSX.Element {
   const { state, route } = useHub();
   const docs = useMemo(() => guideDocs(state.guide), [state.guide]);
+  const written = useWritten();
   const [wanted, entry] = route.args;
   // A phone shows the list first. A wide page shows the first guide beside the list.
   const doc = docs.find((d) => d.id === wanted) ?? (wanted === undefined && !isPhone() ? docs[0] : undefined);
+  const file = written.list?.find((g) => g.id === wanted);
+  const open = file?.id ?? doc?.id;
+  const ids = [...docs, ...(written.list ?? [])].map((d) => d.id);
+  const many = new Set(written.list?.map((g) => g.repo)).size > 1;
+  /** The address names a written guide, and the list of them is not here. */
+  const waiting = !!wanted?.startsWith('doc:') && (written.list === null || written.failed);
   const version = (state.guide as { version?: unknown } | null)?.version;
 
   useEffect(() => {
@@ -96,33 +104,47 @@ export default function LearnPage(): JSX.Element {
     const key = (e: KeyboardEvent): void => {
       const by = e.key.toLowerCase() === 'j' ? 1 : e.key.toLowerCase() === 'k' ? -1 : 0;
       if (!by || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target) || document.querySelector('[role=dialog]')) return;
-      const next = docs[docs.findIndex((d) => d.id === doc?.id) + by];
+      const next = ids[ids.indexOf(open ?? '') + by];
       e.preventDefault();
-      if (next) go(href(next.id));
+      if (next) go(learnHref(next));
     };
     // In the capture phase: the shell leaves a used key alone.
     document.addEventListener('keydown', key, true);
     return () => document.removeEventListener('keydown', key, true);
-  }, [docs, doc?.id]);
+  });
 
-  if (docs.length === 0) return <NoGuide raw={state.guide} />;
+  if (ids.length === 0 && !waiting) return <NoGuide raw={state.guide} />;
+  const row = (id: string, title: string, under: string | null): JSX.Element => (
+    <li key={id}>
+      <a className="it" href={learnHref(id)} aria-current={id === open}>
+        <b>{title}</b>
+        {under && <small>{under}</small>}
+      </a>
+    </li>
+  );
+  const groups = !!written.list?.length;
   return (
-    <div className={`read lrn${wanted && doc ? ' has' : ''}`}>
+    <div className={`read lrn${wanted && (open || waiting) ? ' has' : ''}`}>
       <aside className="side">
-        <h2>Learn <em>{plural(docs.length, 'guide')}</em></h2>
-        {wanted && !doc && <p className="q">There is no guide with that name.</p>}
+        <h2>Learn <em>{plural(ids.length, 'guide')}</em></h2>
+        {wanted && !open && !waiting && <p className="q">There is no guide with that name.</p>}
         <ol className="list">
-          {docs.map((d) => (
-            <li key={d.id}>
-              <a className="it" href={href(d.id)} aria-current={d.id === doc?.id}>
-                <b>{d.title}</b>
-                <small>{plural(d.parts.length, 'part')}</small>
-              </a>
-            </li>
-          ))}
+          {groups && docs.length > 0 && <li className="gh">caddis</li>}
+          {docs.map((d) => row(d.id, d.title, plural(d.parts.length, 'part')))}
+          {groups && <li className="gh">Written guides</li>}
+          {written.list?.map((g) => row(g.id, g.title, many ? g.label : null))}
         </ol>
       </aside>
       {doc && <Sheet doc={doc} version={typeof version === 'string' ? version : null} />}
+      {file && <WrittenSheet key={file.id} guide={file} all={written.list!} />}
+      {waiting && (
+        <article className="sheet">
+          <header className="sh"><a className="lk back mob" href="#/learn">All guides</a></header>
+          <div className="body">
+            <div className="mainc">{written.failed ? <Unread retry={written.retry} /> : <p className="q" role="status">Reading the guide…</p>}</div>
+          </div>
+        </article>
+      )}
     </div>
   );
 }

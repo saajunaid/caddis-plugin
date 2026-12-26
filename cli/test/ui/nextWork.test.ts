@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { planHref } from '../../ui/src/next/route';
 import { deriveInbox } from '../../ui/src/inbox/derive';
 import { buildModel, NEEDS_YOU_MS, type HubModel, type WaitItem } from '../../ui/src/next/model';
 import { snapshotOf } from '../../ui/src/next/replay/changes';
@@ -272,5 +273,34 @@ describe('running, paused and in review', () => {
     const m = model((s) => { shopPr(s, 223).updated_at = '2026-10-01T09:00:00Z'; });
     expect(m.counts.review).toBe(all - 1);
     expect(m.cards.filter((c) => c.stage === 'review').at(-1)).toMatchObject({ id: 'pr:acme/shop:223', status: 'pause', sub: 'No change since 1 October' });
+  });
+});
+
+describe('which step a chat takes', () => {
+  const two = (first: Json, second: Json) => (s: Json) => {
+    const plan = s.repos[0].plans.plans[0];
+    plan.tracker[4] = { phase: '5', status: 'in progress', state: 'in-progress' };
+    Object.assign(web(s), first);
+    s.sessions.push({ ...web(s), session_id: 'demo-two', name: 'demo-two', ...second });
+  };
+  const live = (more: Json) => ({ live: { work: 'p-shop', phase: null, branch: null, ...more } });
+
+  it('lets a chat that names a phase take it first; a chat with no phase takes a free one', () => {
+    const m = model(two(live({}), live({ phase: '4' })));
+    expect(chat(m, 'demo-two')?.href).toBe(planHref('acme/shop/p-shop', '4'));
+    expect(chat(m, 'demo-session-web')?.href).toBe(planHref('acme/shop/p-shop', '5'));
+    expect(m.chats.map((c) => c.id).indexOf('demo-session-web')).toBeLessThan(m.chats.map((c) => c.id).indexOf('demo-two'));
+  });
+
+  it('trims the words of a live file, and reads empty ones as not known', () => {
+    const spaced = model((s) => { web(s).live = { work: ' p-shop ', phase: ' phase 4 ', branch: ' ' }; });
+    expect(chat(spaced, 'demo-session-web')?.href).toBe(planHref('acme/shop/p-shop', '4'));
+    const empty = model((s) => { web(s).live = { work: 'branch.', phase: '', branch: '' }; });
+    expect(chat(empty, 'demo-session-web')?.text).toBe('Its work is not named');
+  });
+
+  it('links to the plan, not to a step that is done', () => {
+    const m = model((s) => { web(s).live = { work: 'p-shop', phase: '1', branch: null }; });
+    expect(chat(m, 'demo-session-web')?.href).toBe(planHref('acme/shop/p-shop'));
   });
 });

@@ -3,6 +3,7 @@ import type { PaletteItem } from '../../palette/items';
 import { rankItems } from '../../palette/match';
 import type { Note } from '../../../../src/hub/notes.js';
 import type { IconName } from '../icons';
+import { learnHref } from '../learn/written';
 import { STATUS_LABEL, type HubModel } from '../model';
 import { itemHref, planHref } from '../route';
 import { clockText, plainTitle, repoName } from '../text';
@@ -57,7 +58,7 @@ export function buildHits(model: HubModel, notes: Note[], guides: GuideRef[], co
     ...notes.map((n) =>
       hit(`note:${n.id}`, n.text.trim().split('\n')[0]!, ['Note', n.repo ? repoName(n.repo) : null].filter(Boolean).join(', '), 'note', `#/notes/${n.id}`, [n.text]),
     ),
-    ...guides.map((g) => hit(`guide:${g.id}`, plainTitle(g.title), 'Guide', 'learn', `#/learn/${g.id}`)),
+    ...guides.map((g) => hit(`guide:${g.id}`, plainTitle(g.title), 'Guide', 'learn', learnHref(g.id))),
     ...guides.flatMap((g) =>
       g.entries.map((e) => hit(`guide:${g.id}:${e.anchor}`, e.name, `Guide: ${g.title}`, 'learn', `#/learn/${g.id}/${e.anchor}`)),
     ),
