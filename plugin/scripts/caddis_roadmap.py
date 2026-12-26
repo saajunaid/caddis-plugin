@@ -119,6 +119,7 @@ import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 try:
     import caddis_exit
@@ -1190,18 +1191,31 @@ def _env_state(env, name: str) -> str:
     return "set" if env[name] else "empty"
 
 
-def _owner_chat_candidate(env=None, now: datetime.datetime | None = None) -> tuple[tuple[str, str], ...]:
-    """Read the newest real AskUserQuestion answer from this Claude Code session's saved history.
+class ChatAnswer(NamedTuple):
+    """One AskUserQuestion answer: its pairs, its tool_use id, the tool input the agent sent and the whole result."""
+    pairs: tuple[tuple[str, str], ...]
+    tool_use_id: str
+    asked: object
+    result: dict
 
-    Returns every `(question, answer)` pair of `toolUseResult.answers`, in dict order, so callers record all pairs
-    and search every question and answer for `block --check`.
+
+def _owner_chat_candidate(env=None, now: datetime.datetime | None = None) -> tuple[tuple[str, str], ...]:
+    """Every `(question, answer)` pair of the newest answer, in dict order, so callers record all pairs and search
+    every question and answer for `block --check`."""
+    return _owner_chat_record(env=env, now=now).pairs
+
+
+def _owner_chat_record(env=None, now: datetime.datetime | None = None,
+                       max_age_min: int = CHAT_ANSWER_MAX_AGE_MIN) -> ChatAnswer:
+    """Read the newest real AskUserQuestion answer from this Claude Code session's saved history (also used by
+    caddis_protect.py, with a shorter `max_age_min`).
 
     Looks up `<config>/projects/*/<CLAUDE_CODE_SESSION_ID>.jsonl` (`<config>` = `CLAUDE_CONFIG_DIR` or `~/.claude`),
     reads it line by line in one pass, maps non-sidechain assistant `tool_use` ids to tool names, and accepts a
     non-sidechain user line only when it has a parseable timestamp, a non-error `tool_result` whose `tool_use_id`
     maps to `AskUserQuestion`, and a top-level `toolUseResult` dict whose `answers` is a non-empty `dict[str, str]`.
     Refuses when no answer is found, the newest answer is more than CHAT_ANSWER_MAX_FUTURE_MIN minutes in the future
-    or more than CHAT_ANSWER_MAX_AGE_MIN minutes old (against `now`, UTC), or every answer in it is empty.
+    or more than `max_age_min` minutes old (against `now`, UTC), or every answer in it is empty.
     """
     env = os.environ if env is None else env
     sid = (env.get("CLAUDE_CODE_SESSION_ID") or "").strip()
@@ -1221,7 +1235,8 @@ def _owner_chat_candidate(env=None, now: datetime.datetime | None = None) -> tup
     transcript = matches[0]
 
     tool_names: dict[str, str] = {}
-    candidates: list[tuple[datetime.datetime, int, tuple[tuple[str, str], ...]]] = []
+    asked: dict[str, object] = {}
+    candidates: list[tuple[datetime.datetime, int, ChatAnswer]] = []
     order = 0
     try:
         with open(transcript, encoding="utf-8", errors="replace") as fh:
@@ -1247,21 +1262,23 @@ def _owner_chat_candidate(env=None, now: datetime.datetime | None = None) -> tup
                         tid, name = item.get("id"), item.get("name")
                         if isinstance(tid, str) and tid and isinstance(name, str):
                             tool_names[tid] = name
+                            if name == "AskUserQuestion":
+                                asked[tid] = item.get("input")
                     continue
                 if line_type != "user":
                     continue
                 ts = _parse_utc(obj.get("timestamp"))
                 if ts is None:
                     continue
-                has_ask_result = any(
-                    isinstance(item, dict)
+                ask_id = next((
+                    item["tool_use_id"] for item in content
+                    if isinstance(item, dict)
                     and item.get("type") == "tool_result"
                     and isinstance(item.get("tool_use_id"), str)
                     and tool_names.get(item["tool_use_id"]) == "AskUserQuestion"
                     and not bool(item.get("is_error"))
-                    for item in content
-                )
-                if not has_ask_result:
+                ), None)
+                if ask_id is None:
                     continue
                 result = obj.get("toolUseResult")
                 if not isinstance(result, dict):
@@ -1272,13 +1289,13 @@ def _owner_chat_candidate(env=None, now: datetime.datetime | None = None) -> tup
                     continue
                 pairs = tuple(answers.items())
                 order += 1
-                candidates.append((ts, order, pairs))
+                candidates.append((ts, order, ChatAnswer(pairs, ask_id, asked.get(ask_id), result)))
     except OSError as exc:
         raise RoadmapError(f"--owner-approved-in-chat: cannot read session history {transcript}: {exc}") from exc
 
     if not candidates:
         raise RoadmapError("--owner-approved-in-chat: no answer from the owner in this session's history")
-    ts, _order, pairs = max(candidates, key=lambda c: (c[0], c[1]))
+    ts, _order, answer = max(candidates, key=lambda c: (c[0], c[1]))
     current = datetime.datetime.now(datetime.timezone.utc) if now is None else now
     if current.tzinfo is None:
         current = current.replace(tzinfo=datetime.timezone.utc)
@@ -1290,15 +1307,15 @@ def _owner_chat_candidate(env=None, now: datetime.datetime | None = None) -> tup
         ahead_text = f"{mins} min" if secs == 0 else f"{mins} min {secs} s"
         raise RoadmapError(f"--owner-approved-in-chat: the owner's newest answer has a timestamp {ahead_text} "
                            f"in the future (max {CHAT_ANSWER_MAX_FUTURE_MIN} min clock skew)")
-    if age > datetime.timedelta(minutes=CHAT_ANSWER_MAX_AGE_MIN):
+    if age > datetime.timedelta(minutes=max_age_min):
         mins = int(age.total_seconds() // 60)
         secs = int(age.total_seconds() % 60)
         age_text = f"{mins} min" if secs == 0 else f"{mins} min {secs} s"
         raise RoadmapError(f"--owner-approved-in-chat: the owner's newest answer is {age_text} old "
-                           f"(max {CHAT_ANSWER_MAX_AGE_MIN} min); ask the owner again")
-    if not any(_collapse_ws(a) for _q, a in pairs):
+                           f"(max {max_age_min} min); ask the owner again")
+    if not any(_collapse_ws(a) for _q, a in answer.pairs):
         raise RoadmapError("--owner-approved-in-chat: the owner's newest answer in this session is empty")
-    return pairs
+    return answer
 
 
 def owner_chat_answer(env=None, now: datetime.datetime | None = None) -> tuple[str, str]:
@@ -1309,13 +1326,19 @@ def owner_chat_answer(env=None, now: datetime.datetime | None = None) -> tuple[s
 
 def _check_chat_approval(what: str, env=None,
                          now: datetime.datetime | None = None) -> tuple[tuple[str, str], ...]:
-    """Refuse (RoadmapError, exit 4) unless this is an interactive Claude Code session with a recent owner answer.
+    """Refuse (RoadmapError, exit 4) unless this is an interactive Claude Code session (_check_chat_session) with a
+    recent owner answer (_owner_chat_candidate)."""
+    _check_chat_session(what, env)
+    return _owner_chat_candidate(env=env, now=now)
+
+
+def _check_chat_session(what: str, env=None) -> None:
+    """Refuse (RoadmapError, exit 4) unless this is an interactive Claude Code session.
 
     - CADDIS_HEADLESS in the environment (any value, even empty): a caddis headless run. Refused.
     - CLAUDECODE set (not empty) and CLAUDE_CODE_ENTRYPOINT exactly `cli` (interactive Claude Code). Anything else is
       refused. That `claude -p` and the Agent SDK set another value (the binary holds `sdk-cli`, `sdk-ts`,
       `sdk-py`) is unverified (docs/known-limits.md).
-    - Reads the newest real AskUserQuestion answer from this session's saved history via _owner_chat_candidate.
     The stdin console test of is_headless() is NOT used: Claude Code's Bash tool has no console stdin.
 
     Known limits: a subagent or a bot (wave/core) session of an interactive Claude Code session has the same
@@ -1333,7 +1356,6 @@ def _check_chat_approval(what: str, env=None,
                            f"and CLAUDE_CODE_ENTRYPOINT={CHAT_ENTRYPOINT} (here CLAUDECODE is "
                            f"{_env_state(env, 'CLAUDECODE')}, CLAUDE_CODE_ENTRYPOINT is "
                            f"{entrypoint if entrypoint else _env_state(env, 'CLAUDE_CODE_ENTRYPOINT')})")
-    return _owner_chat_candidate(env=env, now=now)
 
 
 def _require_owner(by_owner: bool, what: str, chat_approval: bool = False, verb: str = "set",

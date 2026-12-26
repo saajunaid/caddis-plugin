@@ -1669,9 +1669,10 @@ def _headless_publish_safe(text: str) -> str:
 # Agents use an org-admin GitHub login, so an agent could change the `main` ruleset, the merge queue or a `production`
 # environment that are meant to control it. This rule denies an agent `gh api` WRITE to those objects, in every
 # session (interactive and headless; CADDIS_ALLOW_PUBLISH does not lift it). Reads stay free, and so do
-# `gh ruleset list/view/check`. The owner runs a planned change in their own shell (`! <command>` in Claude Code),
-# which the guard does not see. A write is -X/--method with any value but GET or, with no method, a field or --input
-# (gh then sends POST). Paths: repos/<o>/<r>/rulesets, orgs/<o>/rulesets, repos/<o>/<r>/branches/<b>/protection and
+# `gh ruleset list/view/check`. A planned change goes through a Claude Code chat (scripts/caddis_protect.py: agy has no
+# question dialog that it can read), or the owner runs it in their own shell, which the guard does not see.
+# A write is -X/--method with any value but GET or, with no method, a field or --input (gh then sends POST).
+# Paths: repos/<o>/<r>/rulesets, orgs/<o>/rulesets, repos/<o>/<r>/branches/<b>/protection and
 # repos/<o>/<r>/environments, each with every sub-path, with or without a leading `/`, as a full URL, or with the gh
 # placeholders {owner}/{repo}/{branch} or a shell variable in place of a segment; dot segments are resolved and a
 # `-i` short-flag bundle (`-iX PUT`) is read. `gh api graphql` denies when its query names a mutation on these
@@ -1680,8 +1681,8 @@ def _headless_publish_safe(text: str) -> str:
 # The gh reading (_gh_args) and the tokenizer (_tool_calls) are the ones the publish rule uses. Known limits (it
 # catches accidents; a limited agent token is the boundary): a gh alias, curl or a script that calls the API, a query
 # in a shell variable, `repositories/<id>/...` paths and a URL-encoded path are not read.
-_WHY_RULE_WRITE = ("{what} changes a ruleset, branch protection or an environment; that needs the owner. Ask the "
-                   "owner to run it in their own shell: `! <command>`")
+_WHY_RULE_WRITE = ("{what} changes a ruleset, branch protection or an environment; that needs the owner. Do "
+                   "it from a Claude Code chat with `caddis_protect.py`, or the owner runs it by hand in their own shell")
 _RULE_PATH = re.compile(r"(?:repos/[^/]+/[^/]+/(?:rulesets|environments)|orgs/[^/]+/rulesets"
                         r"|repos/[^/]+/[^/]+/branches/.+/protection)(?:/|$)")
 _RULE_MUTATION_NAMED = re.compile(r"\b(?:create|update|delete)(?:BranchProtectionRule|RepositoryRuleset|Environment)\b",
@@ -2200,10 +2201,22 @@ def _shell_env_access(command: str) -> tuple[str, str]:
     return "allow", ""
 
 
+_CONTINUED = re.compile(r"[\\`^]\r?\n|\$(?=[\"'])|\^")  # a line continuation, the $ of $'...', a cmd escape
+
+
+def _protect_apply_texts(command: str) -> list[str]:
+    """The lower-case spellings of a command that names `caddis_protect` and its approval flag, with quotes and escapes
+    removed. Else []."""
+    texts = [t.lower() for t in _hub_spellings(_CONTINUED.sub("", command), True)]
+    return texts if any("caddis_protect" in t for t in texts) and any("--owner-approved-in-chat" in t for t in texts) else []
+
+
 def classify_bash(command: str, root: str | None = None) -> tuple[str, str]:
     """Risk tier (deny|ask|allow) + reason for a shell command. ``root`` is the cwd the command runs in
     (default: this process's cwd); `git add <dir>` resolves against it."""
     c = command.strip()
+    if _protect_apply_texts(c):  # agy has no question dialog, so no click of the owner can stand behind this call
+        return "deny", "caddis_protect.py apply runs only in a Claude Code chat, where the owner clicked Approve"
     data_free = _without_heredoc_bodies(c)
     cl = c.lower()
     n = _strip_quotes(c)          # quote-normalized: defeats `rm '-rf' "/"` evasion

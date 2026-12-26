@@ -1749,9 +1749,10 @@ def _headless_publish_safe(text: str) -> str:
 # Agents use an org-admin GitHub login, so an agent could change the `main` ruleset, the merge queue or a `production`
 # environment that are meant to control it. This rule denies an agent `gh api` WRITE to those objects, in every
 # session (interactive and headless; CADDIS_ALLOW_PUBLISH does not lift it). Reads stay free, and so do
-# `gh ruleset list/view/check`. The owner runs a planned change in their own shell (`! <command>` in Claude Code),
-# which the guard does not see. A write is -X/--method with any value but GET or, with no method, a field or --input
-# (gh then sends POST). Paths: repos/<o>/<r>/rulesets, orgs/<o>/rulesets, repos/<o>/<r>/branches/<b>/protection and
+# `gh ruleset list/view/check`. A planned change goes through scripts/caddis_protect.py, after the owner clicked Approve
+# in the chat, or the owner runs it in their own shell (`! <command>` in Claude Code), which the guard does not see.
+# A write is -X/--method with any value but GET or, with no method, a field or --input (gh then sends POST).
+# Paths: repos/<o>/<r>/rulesets, orgs/<o>/rulesets, repos/<o>/<r>/branches/<b>/protection and
 # repos/<o>/<r>/environments, each with every sub-path, with or without a leading `/`, as a full URL, or with the gh
 # placeholders {owner}/{repo}/{branch} or a shell variable in place of a segment; dot segments are resolved and a
 # `-i` short-flag bundle (`-iX PUT`) is read. `gh api graphql` denies when its query names a mutation on these
@@ -1760,8 +1761,16 @@ def _headless_publish_safe(text: str) -> str:
 # The gh reading (_gh_args) and the tokenizer (_tool_calls) are the ones the publish rule uses. Known limits (it
 # catches accidents; a limited agent token is the boundary): a gh alias, curl or a script that calls the API, a query
 # in a shell variable, `repositories/<id>/...` paths and a URL-encoded path are not read.
-_WHY_RULE_WRITE = ("{what} changes a ruleset, branch protection or an environment; that needs the owner. Ask the "
-                   "owner to run it in their own shell: `! <command>`")
+_WHY_RULE_WRITE = ("{what} changes a ruleset, branch protection or an environment; that needs the owner. For one repo, run "
+                   "`caddis_protect.py prepare`, ask the owner its question, then run `apply`: only the owner's click on "
+                   "Approve makes it work. Or the owner runs it in their own shell: `! <command>`")
+# caddis_protect.py trusts the environment and the history of the main session, so two plain ways round it deny here.
+# Read after quotes and escapes are gone. `$HOME/x` is a plain read and stays free; every other use of HOME is a change.
+_HOME_READ = re.compile(r"\$\{?(?:env:)?(?:home|userprofile)\b\}?(?![},\s]*[-+*/%?:]{0,2}=)|%(?:home|userprofile)%")
+_PROTECT_ENV = re.compile(r"\b(?:claude_config_dir|claude_code_session_id|claude_code_entrypoint|claudecode|caddis_headless"
+                          r"|homedrive|homepath|pythonpath|pythonhome)\b|(?<![${])\benv:|(?<![\w-])path\}?\s*\+?="
+                          r"|-u(?:home|userprofile)\b"
+                          r"|(?<![/\\\w.~-])(?:home|userprofile)\b(?![/\\.])")
 _RULE_PATH = re.compile(r"(?:repos/[^/]+/[^/]+/(?:rulesets|environments)|orgs/[^/]+/rulesets"
                         r"|repos/[^/]+/[^/]+/branches/.+/protection)(?:/|$)")
 _RULE_MUTATION_NAMED = re.compile(r"\b(?:create|update|delete)(?:BranchProtectionRule|RepositoryRuleset|Environment)\b",
@@ -2827,7 +2836,8 @@ def deny_only(root: str) -> bool:
 
 
 # A shell or write call is denied when the guard itself fails; a read stays open (robustness #13).
-_FAIL_CLOSED_TOOLS = frozenset({"Bash", "PowerShell", "Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch"})
+_FAIL_CLOSED_TOOLS = frozenset({"Bash", "PowerShell", "Monitor", "Write", "Edit", "MultiEdit", "NotebookEdit",
+                                "apply_patch"})
 _HOOK_SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 
 
@@ -2989,10 +2999,35 @@ def _owner_switch_recheck(data: dict, tool_name: str, tool_input, allow: list, r
         _switch_rules_off = False
 
 
+_CONTINUED = re.compile(r"[\\`^]\r?\n|\$(?=[\"'])|\^")  # a line continuation, the $ of $'...', a cmd escape
+
+
+def _protect_apply_texts(command: str) -> list[str]:
+    """The lower-case spellings of a command that names `caddis_protect` and its approval flag, with quotes and escapes
+    removed. Else []."""
+    texts = [t.lower() for t in _hub_spellings(_CONTINUED.sub("", command), True)]
+    return texts if any("caddis_protect" in t for t in texts) and any("--owner-approved-in-chat" in t for t in texts) else []
+
+
+def protect_apply_reason(data: dict, command: str) -> str:
+    """The deny reason when `caddis_protect.py apply` runs in a subagent, or in a command that also names a variable the
+    approval check reads. Else ''. A script or an alias that hides the call is not read (a known limit)."""
+    texts = _protect_apply_texts(command)
+    if not texts:
+        return ""
+    if any(data.get(key) not in (None, "") for key in _SUBAGENT_KEYS):
+        return "caddis_protect.py apply runs only in the main session, where the owner clicked Approve; not in a subagent"
+    if any(_PROTECT_ENV.search(_HOME_READ.sub("", text)) for text in texts):
+        return "caddis_protect.py apply must run with the session's own environment, in a command that changes none of it"
+    return ""
+
+
 def hook_decision(data: dict) -> tuple[str, str]:
     """The tier and reason for one PreToolUse payload. Raises on an internal error; main() decides what then."""
     tool_name = data.get("tool_name", "")
     tool_input = data.get("tool_input", {})
+    if tool_name == "Monitor":  # its `command` runs in the same shell as Bash
+        tool_name = "Bash"
     root = data.get("cwd") or os.getcwd()
     if guard_disabled(root):
         return "allow", ""  # interactive env kill switch: bypass every tier, defer to normal permission handling
@@ -3001,6 +3036,9 @@ def hook_decision(data: dict) -> tuple[str, str]:
     if tier == "deny" and _WHY_SWITCH in reason and not reason.startswith("guard error"):
         tier, reason = _owner_switch_recheck(data, tool_name, tool_input, allow, root, tier, reason)
     if tier != "deny" and tool_name in ("Bash", "PowerShell") and isinstance(tool_input, dict):
+        protect = protect_apply_reason(data, str(tool_input.get("command", "")))
+        if protect:
+            return "deny", protect
         lock_tier, lock = tree_lock_check(str(tool_input.get("command", "")), root)
         if lock_tier == "deny" or (lock_tier == "ask" and tier == "allow"):
             tier, reason = lock_tier, lock

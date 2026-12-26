@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "version": "1.3.282",
- "generated": "2026-12-26 16:56 UTC",
+ "version": "1.3.283",
+ "generated": "2026-12-26 20:46 UTC",
  "commands": [
   {
    "name": "add-rules",
@@ -2065,7 +2065,7 @@
  "hooks": [
   {
    "event": "PreToolUse",
-   "matcher": "Bash|PowerShell|Edit|Write|MultiEdit|Read|Grep",
+   "matcher": "Bash|PowerShell|Monitor|Edit|Write|MultiEdit|Read|Grep",
    "handler": "guard.py"
   },
   {
