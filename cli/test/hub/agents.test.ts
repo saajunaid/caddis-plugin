@@ -70,6 +70,26 @@ describe('agents source', () => {
     expect(data.find((d) => d.session_id === 's-idle')!.waiting_class).toBeNull();
   });
 
+  it('says at once that a blocked chat waits for the owner', async () => {
+    const src = make({ v: fixture.replace('"status":"waiting","waitingFor":"permission prompt"', '"status":"blocked"') }, { t: Date.parse('2026-10-24T10:00:00Z') });
+    await src.refresh();
+    expect(src.get().data!.find((d) => d.session_id === 's-wait')).toMatchObject({ status: 'blocked', waiting_class: 'owner', waiting_since: null });
+  });
+
+  it('forgets a blocked chat with no process that started more than 14 days ago', async () => {
+    const t = Date.parse('2026-10-24T10:00:00Z');
+    const of = async (more: object) => {
+      const src = make({ v: JSON.stringify([{ sessionId: 's-old', kind: 'background', state: 'blocked', ...more }]) }, { t });
+      await src.refresh();
+      return src.get().data![0]!.waiting_class;
+    };
+    const day = 24 * 3_600_000;
+    expect(await of({ startedAt: t - 15 * day })).toBeNull();
+    expect(await of({ startedAt: t - 13 * day })).toBe('owner');
+    expect(await of({ startedAt: t - 15 * day, pid: 12 })).toBe('owner');
+    expect(await of({})).toBeNull();
+  });
+
   it('resets the debounce when the session stops waiting', async () => {
     const clock = { t: Date.parse('2026-10-24T10:00:00Z') };
     const out = { v: fixture };

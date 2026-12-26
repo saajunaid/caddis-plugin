@@ -122,13 +122,14 @@ describe('the note store', () => {
   });
 });
 
-describe('the note routes', () => {
+// The hidden items use the same store and the same checks.
+describe.each([['notes', '/api/notes'], ['hidden', '/api/hidden']] as const)('the routes of %s', (name, base) => {
   let srv: { port: number; close: () => Promise<void> };
   let auth: Record<string, string>;
   const key = randomBytes(32).toString('base64url');
 
   beforeEach(async () => {
-    srv = await startServer({ port: 0, key, getState: () => ({}), versions: {}, notes: store });
+    srv = await startServer({ port: 0, key, getState: () => ({}), versions: {}, [name]: store });
     const minted = JSON.parse((await send(srv.port, 'POST', '/api/hub/code', { 'x-caddis-hub-key': key })).body) as { code: string };
     const login = await send(srv.port, 'GET', `/login?code=${minted.code}`);
     const cookie = String(login.headers['set-cookie']).split(';')[0]!;
@@ -149,18 +150,18 @@ describe('the note routes', () => {
   const without = (name: string): Record<string, string> => Object.fromEntries(Object.entries(auth).filter(([k]) => k !== name));
 
   it('creates, lists, changes, deletes and restores', async () => {
-    const made = await call('POST', '/api/notes', { text: '<img src=x onerror=alert(1)>' });
+    const made = await call('POST', base, { text: '<img src=x onerror=alert(1)>' });
     expect(made.status).toBe(201);
     const id = made.body.note!.id;
-    expect((await call('PUT', `/api/notes/${id}`, { done: true })).body.note).toMatchObject({ done: true });
-    expect((await call('DELETE', `/api/notes/${id}`)).status).toBe(200);
-    expect((await call('GET', '/api/notes')).body.notes).toEqual([]);
-    expect((await call('POST', `/api/notes/${id}/restore`)).status).toBe(200);
-    expect((await call('GET', '/api/notes')).body.notes).toMatchObject([{ id, text: '<img src=x onerror=alert(1)>' }]);
+    expect((await call('PUT', `${base}/${id}`, { done: true })).body.note).toMatchObject({ done: true });
+    expect((await call('DELETE', `${base}/${id}`)).status).toBe(200);
+    expect((await call('GET', base)).body.notes).toEqual([]);
+    expect((await call('POST', `${base}/${id}/restore`)).status).toBe(200);
+    expect((await call('GET', base)).body.notes).toMatchObject([{ id, text: '<img src=x onerror=alert(1)>' }]);
   });
 
   it('writes nothing without the Origin, the session, the CSRF token or the tab token', async () => {
-    const note = (await call('POST', '/api/notes', { text: 'a' })).body.note!;
+    const note = (await call('POST', base, { text: 'a' })).body.note!;
     const bad: [Record<string, string>, number, string][] = [
       [without('origin'), 403, 'bad_origin'],
       [{ ...auth, origin: 'http://localhost:1' }, 403, 'bad_origin'],
@@ -170,7 +171,7 @@ describe('the note routes', () => {
       [without('x-caddis-hub-tab'), 401, 'unauthorized'],
     ];
     for (const [headers, status, error] of bad) {
-      for (const [method, route] of [['POST', '/api/notes'], ['PUT', `/api/notes/${note.id}`], ['DELETE', `/api/notes/${note.id}`]] as const) {
+      for (const [method, route] of [['POST', base], ['PUT', `${base}/${note.id}`], ['DELETE', `${base}/${note.id}`]] as const) {
         const r = await call(method, route, method === 'DELETE' ? undefined : { text: 'b' }, headers);
         expect([r.status, r.body.error]).toEqual([status, error]);
       }
@@ -179,24 +180,24 @@ describe('the note routes', () => {
   });
 
   it('reads nothing without the cookie and the tab token, or at another host', async () => {
-    expect((await call('GET', '/api/notes', undefined, without('cookie'))).status).toBe(401);
-    expect((await call('GET', '/api/notes', undefined, without('x-caddis-hub-tab'))).status).toBe(401);
-    expect((await call('GET', '/api/notes', undefined, { ...auth, host: `127.0.0.1:${srv.port}` })).status).toBe(403);
+    expect((await call('GET', base, undefined, without('cookie'))).status).toBe(401);
+    expect((await call('GET', base, undefined, without('x-caddis-hub-tab'))).status).toBe(401);
+    expect((await call('GET', base, undefined, { ...auth, host: `127.0.0.1:${srv.port}` })).status).toBe(403);
   });
 
   it('refuses a body that is too large, not JSON, or has another type', async () => {
-    expect((await call('POST', '/api/notes', { text: 'a'.repeat(MAX_NOTE_BYTES + 1) })).body.error).toBe('note_too_large');
+    expect((await call('POST', base, { text: 'a'.repeat(MAX_NOTE_BYTES + 1) })).body.error).toBe('note_too_large');
     // The declared length is enough: the hub answers before it reads.
-    expect((await call('POST', '/api/notes', undefined, { ...auth, 'content-length': String(MAX_NOTE_BODY_BYTES + 1) })).status).toBe(413);
-    expect((await call('POST', '/api/notes', '{')).body.error).toBe('bad_json');
-    expect((await call('POST', '/api/notes', { text: 'a' }, { ...auth, 'content-type': 'text/plain' })).status).toBe(415);
+    expect((await call('POST', base, undefined, { ...auth, 'content-length': String(MAX_NOTE_BODY_BYTES + 1) })).status).toBe(413);
+    expect((await call('POST', base, '{')).body.error).toBe('bad_json');
+    expect((await call('POST', base, { text: 'a' }, { ...auth, 'content-type': 'text/plain' })).status).toBe(415);
     expect(files()).toEqual([]);
   });
 
   it('refuses path tricks in the address', async () => {
     writeFileSync(path.join(home, 'secret.md'), 'secret');
-    await call('POST', '/api/notes', { text: 'a' });
-    for (const route of ['/api/notes/..%2f..%2fsecret', '/api/notes/..%5c..%5csecret', '/api/notes/secret.md', '/api/notes/%00', '/api/notes/a/b/c']) {
+    await call('POST', base, { text: 'a' });
+    for (const route of [base + '/..%2f..%2fsecret', base + '/..%5c..%5csecret', base + '/secret.md', base + '/%00', base + '/a/b/c']) {
       const r = await call('DELETE', route);
       expect([400, 404]).toContain(r.status);
     }
@@ -204,9 +205,9 @@ describe('the note routes', () => {
     expect(files()).toHaveLength(1);
   });
 
-  it('answers 404 when the hub has no notes', async () => {
+  it('answers 404 when the hub has no such store', async () => {
     const plain = await startServer({ port: 0, key, getState: () => ({}), versions: {} });
-    expect((await send(plain.port, 'GET', '/api/notes')).status).toBe(404);
+    expect((await send(plain.port, 'GET', base)).status).toBe(404);
     await plain.close();
   });
 });

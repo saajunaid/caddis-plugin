@@ -970,7 +970,9 @@ def write_live(cwd: object, session_id: object, tool: str, state: dict | None = 
         pid = heartbeat.agent_pid("agy") if tool == "agy" else heartbeat.session_pid()
         path = os.path.join(folder, slug + _LIVE)
         old, ws = _live_read(path), _script_module("caddis_workstreams")
-        request = request or (state or {}).get("last_request", "")
+        request = request or (state or {}).get("last_request") or ""
+        if request.lstrip().startswith(("<task-notification", "[SYSTEM NOTIFICATION")):
+            request = ""  # the harness wrote it, not the owner
         if tool == "agy" and not (request or old):
             return ""  # a helper: nobody asked it anything
         facts = ws.checkout_facts(cwd)

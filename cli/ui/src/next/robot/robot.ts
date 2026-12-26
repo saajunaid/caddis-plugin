@@ -21,7 +21,7 @@ function load(): Promise<typeof Pet | null> {
   return loading;
 }
 
-/** What the robot shows is true: amber when something waits, cyan when work runs, the closed case when nothing does. */
+/** What the robot shows is true: amber when something needs the owner, cyan when work runs, the closed case when nothing does. */
 export function useRobot(theme: string): void {
   const { model, prefs, setPrefs, route, offline, selected } = useHub();
   const { waiting, running } = model.counts;

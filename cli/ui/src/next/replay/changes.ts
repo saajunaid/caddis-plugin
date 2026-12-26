@@ -13,9 +13,12 @@ export type Snapshot = Record<string, string>;
 
 const stepId = (plan: string, key: string): string => `step:${plan}#${key}`;
 
+/** A step that nobody works on now is still "in progress" in its plan, so a pause is no change. */
+const written = (s: Status): Status => (s === 'pause' ? 'run' : s);
+
 export const snapshotOf = (model: HubModel): Snapshot =>
   Object.fromEntries([
-    ...model.plans.flatMap((p) => p.steps.map((s) => [stepId(p.id, s.key), s.status])),
+    ...model.plans.flatMap((p) => p.steps.map((s) => [stepId(p.id, s.key), written(s.status)])),
     ...model.prs.map((p) => [p.id, p.stage]),
     ...model.waiting.map((w) => [`wait:${w.id}`, 'you']),
   ]);
@@ -46,7 +49,7 @@ function stepChanges(base: Snapshot, model: HubModel): Change[] {
   for (const p of model.plans) {
     for (const s of p.steps) {
       const old = base[stepId(p.id, s.key)] as Status | undefined;
-      if (old === undefined || old === s.status) continue;
+      if (old === undefined || old === written(s.status)) continue;
       out.push({
         id: stepId(p.id, s.key), tone: s.status, title: s.title, label: `${p.name}, step ${s.key}`, at: null, from: STATUS_LABEL[old],
         to: STATUS_LABEL[s.status], href: planHref(p.id, s.key), kind: s.status === 'done' ? 'phase' : 'other',
@@ -88,7 +91,7 @@ export function changesSince(base: Snapshot, model: HubModel, since: string): Ch
   const out = [...stepChanges(base, model), ...prChanges(base, model, since)];
   for (const w of model.waiting) {
     if (base[`wait:${w.id}`] || (w.since !== null && ms(w.since) <= ms(since)) || out.some((c) => c.id === w.id)) continue;
-    out.push({ id: w.id, tone: 'you', title: w.title, label: w.label, at: w.since, from: null, to: 'Waits for you', href: itemHref(w.id), kind: 'waiting' });
+    out.push({ id: w.id, tone: 'you', title: w.title, label: w.label, at: w.since, from: null, to: 'Needs you', href: itemHref(w.id), kind: 'waiting' });
   }
   for (const c of model.cards) {
     if (!c.id.startsWith('prod:') || c.status !== 'done' || c.changedAt === null || ms(c.changedAt) <= ms(since)) continue;

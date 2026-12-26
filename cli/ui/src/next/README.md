@@ -30,6 +30,13 @@
 5. Keys: the shell has J K Enter 1 2 Esc P Ctrl K. A page adds its own listener and calls `preventDefault()` when it uses a key;
    the shell ignores such a key.
 
+## What counts
+
+- `model.waiting` is what needs the owner now: a release, a chat, or something that changed in `NEEDS_YOU_MS`. The rest is
+  `model.older`. The owner puts an older item away (`hide`); the server keeps its mark in `~/.caddis/hidden`.
+- `work.ts` decides who works on what. A step "in progress" that no chat and no fresh pull request holds is `pause`: it is
+  grey, behind the others, and no number counts it (`activeIn`).
+
 ## Rules
 
 - CSP: no `style="..."` in HTML text and no inline script. The React `style` prop is fine.

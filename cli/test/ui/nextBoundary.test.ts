@@ -13,7 +13,7 @@ const current = vi.hoisted(() => {
   return { state: null as unknown };
 });
 vi.mock('../../ui/src/useHubState', () => ({ useHubState: () => ({ state: current.state, error: null, loading: false, refresh: () => undefined }) }));
-vi.mock('../../ui/src/next/robot/pet.js', () => ({ PET: { update: vi.fn(), show: vi.fn(), place: vi.fn(), theme: vi.fn(), calm: vi.fn(), happy: vi.fn() } }));
+vi.mock('../../ui/src/next/robot/pet.js', () => ({ PET: { update: vi.fn(), show: vi.fn(), place: vi.fn(), theme: vi.fn(), calm: vi.fn(), happy: vi.fn(), fly: vi.fn(), arm: vi.fn(), disarm: vi.fn() } }));
 vi.mock('../../ui/src/next/learn/LearnPage', () => ({
   default: () => {
     throw new Error('a page that breaks');

@@ -1,17 +1,18 @@
 import { statusLine, ownerDisabledReason, ownerSpecs, type ActionSpec } from '../actions/model';
-import { KIND_LABEL, queueOf, repoLabel, samePath, type InboxItem, type ItemKind } from '../inbox/derive';
+import { queueOf, repoLabel, samePath, type InboxItem, type ItemKind } from '../inbox/derive';
 import type { LocalAction } from '../actions/useActions';
 import { deriveRoadmaps, planStemOf, type DonePlanView, type PhaseView, type PlanDecision, type PlanOverlay, type PlanView as PlanFile } from '../repo/roadmap';
 import type { HubState, RepoState } from '../types';
 import { planHref } from './route';
-import { buildCards, prNote, type Card, type StageId } from './stages';
-import { ageText, dayText, plainTitle } from './text';
+import { activeIn, buildCards, prNote, type Card, type StageId } from './stages';
+import { ageText, cut, dayText, plainTitle, plainWords, questionTitle } from './text';
+import { isRecent, readWork, type Chat } from './work';
 
 /**
  * The view model that every page of the new hub reads. Pure: one state snapshot and one clock in, plain data out.
  * A value the hub does not know is `null`. A page shows that as "not known"; it never guesses.
  */
-export type Status = 'you' | 'run' | 'review' | 'done' | 'block' | 'todo';
+export type Status = 'you' | 'run' | 'review' | 'done' | 'block' | 'todo' | 'pause';
 
 export const STATUS_LABEL: Record<Status, string> = {
   you: 'Waits for you',
@@ -20,7 +21,11 @@ export const STATUS_LABEL: Record<Status, string> = {
   done: 'Done',
   block: 'Blocked',
   todo: 'Not started',
+  pause: 'Paused',
 };
+
+/** What waits and did not change in this time is maybe finished. It leaves "Needs you now" and the count of the reviews. */
+export const NEEDS_YOU_MS = 14 * 24 * 3_600_000;
 
 /** When a pull request reached each point. ISO times; null when the hub did not see it. */
 export interface PrTimes {
@@ -67,6 +72,10 @@ export interface StepView {
   model: string;
   risk: string;
   prs: number[];
+  /** Why it runs or is paused, in words (work.ts). */
+  note?: string;
+  /** The session id of the chat that works on it. */
+  chat?: string;
 }
 
 export interface PlanView {
@@ -92,7 +101,7 @@ export interface PlanView {
 export type Answer =
   /** The first click checks the release on GitHub. The second one, on the facts it found, approves it (prod.ts). */
   | { kind: 'prod'; label: string }
-  | { kind: 'act'; label: string; spec: ActionSpec; disabled: string | null }
+  | { kind: 'act'; label: string; spec: ActionSpec }
   | { kind: 'open'; label: string; href: string }
   | { kind: 'copy'; label: string; text: string }
   /** Nothing is sent. The next item comes forward. */
@@ -116,6 +125,10 @@ export interface WaitItem {
   title: string;
   repo: string;
   since: string | null;
+  /** `now` needs the owner. `older` is maybe finished, or a session can do it. `hidden` is one that the owner put away. */
+  group: 'now' | 'older' | 'hidden';
+  /** The id and the date of the last change. A hidden item comes back when this differs. */
+  mark: string;
   why: string;
   next: string;
   facts: [name: string, value: string][];
@@ -149,7 +162,12 @@ export type Approved = Record<string, { title: string; repo: string; at: string;
 
 export interface HubModel {
   readAt: string;
+  /** What needs the owner now. */
   waiting: WaitItem[];
+  older: WaitItem[];
+  hidden: WaitItem[];
+  /** The open chats of the owner's repos. */
+  chats: Chat[];
   blocked: BlockedItem[];
   prs: PrView[];
   /** Plans with an open step, the last change first. */
@@ -162,15 +180,15 @@ export interface HubModel {
 
 /** The groups of the waiting list, in order. */
 export const GROUPS: { title: string; kinds: ItemKind[] }[] = [
-  { title: 'PROD release', kinds: ['prod'] },
-  { title: 'Sessions', kinds: ['waiting'] },
-  { title: 'Decisions', kinds: ['owner-gate', 'blocked'] },
-  { title: 'Questions', kinds: ['question'] },
-  { title: 'Pull requests that can merge', kinds: ['pr'] },
-  { title: 'Hub problems', kinds: ['coordinator', 'hub'] },
+  { title: 'Releases', kinds: ['prod'] },
+  { title: 'Chats that wait', kinds: ['waiting'] },
+  { title: 'Decisions', kinds: ['owner-gate', 'blocked', 'question'] },
+  { title: 'Code to merge', kinds: ['pr'] },
 ];
+const LABEL: Partial<Record<ItemKind, string>> = {
+  prod: 'PROD release', waiting: 'Chat', 'owner-gate': 'Decision', blocked: 'Decision', question: 'Decision', pr: 'Code to merge',
+};
 
-const ANSWERED_BY_SESSION = '/caddis:catchup';
 const NOT_NOW: Answer = { kind: 'skip', label: 'Not now' };
 const REVIEW_CHECK = 'review-check';
 const RED = new Set(['failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure', 'stale']);
@@ -265,7 +283,8 @@ function planFromRoadmap(repo: RepoState, name: string, phases: PhaseView[]): Pl
   };
 }
 
-function readRepoPlans(repo: RepoState): { plans: PlanView[]; blocked: BlockedItem[]; done: DonePlanView[] } {
+/** `gates`: the last change of the plans behind each roadmap gate, by the start of its item id. A gate has no date of its own. */
+function readRepoPlans(repo: RepoState): { plans: PlanView[]; blocked: BlockedItem[]; done: DonePlanView[]; gates: [string, string | null][] } {
   const r = deriveRoadmaps(repo);
   const label = repoLabel(repo);
   const phases = r.roadmaps.flatMap((m) => m.milestones).flatMap((m) => m.phases);
@@ -296,7 +315,16 @@ function readRepoPlans(repo: RepoState): { plans: PlanView[]; blocked: BlockedIt
       });
     }
   }
-  return { plans: plans.filter((p) => p.steps.some((s) => s.status !== 'done')), blocked, done: r.done };
+  // Often a gate waits because its plans are done, so the finished and the closed ones count too.
+  const dates: [string, string | null][] = [
+    ...plans.map((p): [string, string | null] => [p.name, p.changedAt]),
+    ...r.done.map((d): [string, string | null] => [/([^/]+)\.md$/.exec(d.path)?.[1] ?? '', d.closedAt === null ? null : new Date(d.closedAt * 1000).toISOString()]),
+  ];
+  const gates = r.roadmaps.flatMap((map) => map.milestones.map((m): [string, string | null] => [
+    `rmgate:${repo.path}:${map.slug}:${m.id}`,
+    dates.flatMap(([name, at]) => (at !== null && m.phases.some((p) => p.plan === name) ? [at] : [])).sort().at(-1) ?? null,
+  ]));
+  return { plans: plans.filter((p) => p.steps.some((s) => s.status !== 'done')), blocked, done: r.done, gates };
 }
 
 // ---- pull requests ----
@@ -353,6 +381,17 @@ function readPrs(state: HubState, plans: PlanView[]): PrView[] {
 
 // ---- what waits for the owner ----
 
+/** The words for a chat that asks the owner: where the question is written, and which one it is. */
+function askPrompt(i: InboxItem): string {
+  const gate = /^Roadmap (.+), gate ([^:]+): /.exec(i.title);
+  const step = /^owner gate (\S+) /.exec(i.owner?.what ?? '')?.[1];
+  const [, parked = 'the files under .caddis/', number] = /(\.caddis\/\S+)(?: item (\d+))?/.exec(i.feed?.why ?? '') ?? [];
+  const [file, what] = gate ? [`.caddis/roadmaps/${gate[1]}/`, `the owner gate of milestone ${gate[2]}`]
+    : i.cmd.startsWith('.caddis/') ? [i.cmd, step ? `the owner gate ${step}` : 'what blocks it']
+      : [parked, `question${number ? ` ${number}` : ''}: "${cut(i.title.replace(/\s+/g, ' '), 200)}"`];
+  return `In the repo ${i.repo}, read ${file} and find ${what}. Check if it is still open. If it is, ask me with the question tool, then record my answer.`;
+}
+
 function answersOf(state: HubState, i: InboxItem): Answer[] {
   const url = i.feed?.url ?? null;
   if (i.kind === 'prod') {
@@ -362,15 +401,14 @@ function answersOf(state: HubState, i: InboxItem): Answer[] {
     return [...(clean ? [{ kind: 'prod', label: 'Approve release' } as const] : open), NOT_NOW];
   }
   if (i.kind === 'pr' && url) return [{ kind: 'open', label: 'Open on GitHub', href: url }, NOT_NOW];
+  if (i.kind === 'waiting') return [{ kind: 'copy', label: 'Copy the chat name', text: i.cmd || i.title }, NOT_NOW];
   const repo = i.owner ? state.repos.find((r) => samePath(r.path, i.repoPath)) : undefined;
-  if (i.owner && repo) {
-    const owner = i.owner;
-    const specs = ownerSpecs(repo, owner);
-    if (specs.length > 0) return specs.map((spec) => ({ kind: 'act', label: spec.label, spec, disabled: ownerDisabledReason(repo, owner) }));
+  // With no coordinator that answers, Approve and Decline reach nobody.
+  if (i.owner && repo && ownerDisabledReason(repo, i.owner) === null) {
+    const specs = ownerSpecs(repo, i.owner);
+    if (specs.length > 0) return specs.map((spec) => ({ kind: 'act', label: spec.label, spec }));
   }
-  const text = i.cmd || ANSWERED_BY_SESSION;
-  const label = i.kind === 'waiting' ? 'Copy the session name' : `Copy ${text.length > 28 ? 'the command' : text}`;
-  return [{ kind: 'copy', label, text }, NOT_NOW];
+  return [{ kind: 'copy', label: 'Copy the question', text: askPrompt(i) }, NOT_NOW];
 }
 
 function factsOf(i: InboxItem, prs: PrView[], now: number): WaitItem['facts'] {
@@ -407,6 +445,7 @@ function sourceOf(state: HubState, i: InboxItem): SourceText {
   add('Asked by', owner?.from);
   // The list's own reason says where a question is written. For the other kinds the page says it already.
   if (i.kind === 'question') add('Source note', f?.why);
+  if (i.id.startsWith('rmgate:') && i.cmd !== '/caddis:roadmap') add('Check', i.cmd);
   if (i.kind === 'waiting') {
     const session = state.sessions.find((s) => i.id === `waiting:${s.session_id}`);
     add('Waits for', session?.waiting_for ?? f?.why);
@@ -419,29 +458,55 @@ function sourceOf(state: HubState, i: InboxItem): SourceText {
   add('Author', pr?.author);
   add('Branch', pr?.head_ref);
   return {
-    text: i.kind === 'question' ? i.title.replaceAll('`', '') : null,
+    text: DECIDE.has(i.kind) ? (i.owner?.source === 'coordinator' ? i.owner.what : i.title) : null,
     options: i.kind === 'question' ? (f?.answers ?? []) : [],
     lines,
     checks: (pr?.checks ?? []).map((c) => ({ name: c.name, result: result(c) })),
   };
 }
 
-const firstSentence = (text: string): [string, string] => {
-  const m = /^(.{12,}?[.?!])\s+(.+)$/.exec(text);
-  return m ? [m[1]!.replace(/\.$/, ''), m[2]!] : [text.replace(/\.$/, ''), ''];
-};
+const DECIDE = new Set<ItemKind>(['owner-gate', 'blocked', 'question']);
+/** "p-shop_search" gives "p shop search". */
+const spaced = (name: string): string => name.replace(/^branch\.(?:[a-z]+\.)?/, '').replace(/[-_]+/g, ' ');
+const isDocs = (title: string): boolean => /^docs(\([^)]*\))?:/i.test(title);
+const sentence = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1) + (/[.?!…]$/.test(text) ? '' : '.');
 
-function waitItem(state: HubState, i: InboxItem, prs: PrView[], now: number): WaitItem {
-  const pr = i.kind === 'pr' ? /^#(\d+) (.*)$/.exec(i.title) : null;
-  const [head, rest] = i.kind === 'question' ? firstSentence(i.title.replaceAll('`', '')) : [i.title, ''];
-  const title = i.kind === 'prod' ? `Release “${plainTitle(i.title)}” to PROD` : pr ? `#${pr[1]} ${plainTitle(pr[2]!)}` : head;
-  const clean = i.kind === 'prod' && i.why.startsWith('waits only at approve_prod');
-  const why = clean ? 'Every earlier check is green. The run waits only for you.' : rest || i.why || 'The source gives no reason.';
+/** What the owner has to do, in plain words, and why. The words of the source stay in `source.text`. */
+function wordsOf(i: InboxItem): { title: string; why: string } {
+  const why = i.why || 'The source gives no reason.';
+  if (i.kind === 'prod') {
+    const clean = i.why.startsWith('waits only at approve_prod');
+    return { title: `Release “${cut(plainTitle(i.title), 64)}” to PROD`, why: clean ? 'Every earlier check is green. The run waits only for you.' : why };
+  }
+  if (i.kind === 'pr') {
+    const name = i.title.replace(/^#\d+ /, '');
+    const title = cut(`#${i.id.slice(i.id.lastIndexOf(':') + 1)}: ${plainTitle(name)}`, 74);
+    return isDocs(name) ? { title, why: 'A session can merge this' } : { title: `Merge ${title}`, why };
+  }
+  if (i.kind === 'waiting') return { title: cut(`Answer the chat ${i.cmd || i.title}`), why: 'The chat cannot go on until you answer' };
+  const gate = /^Roadmap (.+), gate ([^:]+): (.*)$/s.exec(i.title);
+  if (gate) return { title: cut(`Decide: ${spaced(gate[1]!)}, step ${gate[2]}`), why: plainWords(gate[3]!) || why };
+  const step = /^owner gate (\S+) \((.+)\)$/.exec(i.owner?.what ?? '');
+  if (step) return { title: cut(`Decide: ${spaced(step[2]!)}, step ${step[1]}`), why };
+  if (i.kind === 'blocked') return { title: cut(`Decide: ${spaced(/([^/]+)\.md$/.exec(i.cmd)?.[1] ?? i.repo)}`), why };
+  if (i.kind === 'question') return { title: questionTitle(i.title), why: plainWords(i.title) };
+  return { title: cut(`Decide: ${plainWords(i.owner?.what ?? i.title)}`), why };
+}
+
+/** `dates`: the last change of each roadmap gate. */
+function waitItem(state: HubState, i: InboxItem, prs: PrView[], now: number, dates: Map<string, string | null>, hidden: ReadonlySet<string>): WaitItem {
+  const { title, why } = wordsOf(i);
+  const changed = prs.find((p) => p.id === i.id)?.updatedAt ?? i.since ?? dates.get(i.id.replace(/:\d+$/, '')) ?? null;
+  const mark = `${i.id}\n${changed ?? 'no date'}`;
+  // A release and a chat stop until the owner answers, so they are never old.
+  const always = i.kind === 'prod' || i.kind === 'waiting';
+  const docs = i.kind === 'pr' && isDocs(i.title.replace(/^#\d+ /, ''));
+  const group = always || (!docs && isRecent(changed, now, NEEDS_YOU_MS)) ? 'now' : hidden.has(mark) ? 'hidden' : 'older';
   return {
-    id: i.id, kind: i.kind, label: KIND_LABEL[i.kind], title, repo: i.repo, since: i.since,
-    why: why.charAt(0).toUpperCase() + why.slice(1) + (/[.?!…]$/.test(why) ? '' : '.'),
-    next: i.next, facts: factsOf(i, prs, now), source: sourceOf(state, i), answers: answersOf(state, i), url: i.feed?.url ?? null,
-    runId: i.feed?.run_id ?? null, stale: i.stale === true,
+    id: i.id, kind: i.kind, label: LABEL[i.kind] ?? 'Decision', title, repo: i.repo, since: i.since ?? changed, group, mark, why: sentence(why),
+    next: i.next, facts: factsOf(i, prs, now), source: sourceOf(state, i), url: i.feed?.url ?? null,
+    // A hidden item is put away already.
+    answers: answersOf(state, i).filter((a) => group !== 'hidden' || a.kind !== 'skip'), runId: i.feed?.run_id ?? null, stale: i.stale === true,
   };
 }
 
@@ -474,23 +539,35 @@ function readGaps(state: HubState): Gap[] {
 
 /**
  * `items` are the open items of `useInbox`, which keeps the items of a source that fails. `approved` are the releases
- * that the server accepted since the last read: they leave the list and are done.
+ * that the server accepted since the last read: they leave the list and are done. `hidden` are the marks of the items that
+ * the owner put away.
  */
-export function buildModel(state: HubState, items: InboxItem[], now: number, approved: Approved = {}): HubModel {
+export function buildModel(state: HubState, items: InboxItem[], now: number, approved: Approved = {}, hidden: ReadonlySet<string> = new Set()): HubModel {
   const read = state.repos.map(readRepoPlans);
-  const plans = read.flatMap((r) => r.plans).sort((a, b) => (b.changedAt ?? '').localeCompare(a.changedAt ?? ''));
+  const inFiles = read.flatMap((r) => r.plans).sort((a, b) => (b.changedAt ?? '').localeCompare(a.changedAt ?? ''));
   const blocked = read.flatMap((r) => r.blocked);
-  const prs = readPrs(state, plans);
+  const prs = readPrs(state, inFiles);
+  const { chats, plans } = readWork(state, inFiles, prs, now);
+  const dates = new Map(read.flatMap((r) => r.gates));
   const order = GROUPS.flatMap((g) => g.kinds);
-  const waiting = items
+  // A bot that does not answer and a source that fails are no work for the owner: `gaps` names a source.
+  const all = items
     .filter((i) => order.includes(i.kind) && (!approved[i.id] || approved[i.id]!.left))
-    .map((i) => waitItem(state, i, prs, now))
+    .map((i) => waitItem(state, i, prs, now, dates, hidden))
     .sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
-  const cards = buildCards({ state, plans, prs, waiting, approved, now });
-  const count = (stage: StageId): number => cards.filter((c) => c.stage === stage).length;
+  // Two gates of one step have the same words, so the reason tells them apart.
+  const same = all.filter((x) => all.some((y) => y !== x && y.title === x.title && y.repo === x.repo));
+  for (const w of same) w.title = cut(`${w.title}: ${w.why}`);
+  const [waiting, older, away] = (['now', 'older', 'hidden'] as const).map((g) => all.filter((w) => w.group === g)) as [WaitItem[], WaitItem[], WaitItem[]];
+  const isOld = (iso: string | null): boolean => iso !== null && !isRecent(iso, now, NEEDS_YOU_MS);
+  const cards = buildCards({ state, plans, prs, chats, waiting, items: new Set(all.map((w) => w.id)), isOld, approved, now });
+  const count = (stage: StageId): number => activeIn(cards, stage).length;
   return {
     readAt: state.generated_at,
     waiting,
+    older,
+    hidden: away,
+    chats,
     blocked,
     prs,
     plans,

@@ -104,7 +104,7 @@ function RepoContext({ item }: { item: WaitItem }): JSX.Element {
   return (
     <section>
       <h3>{item.repo}</h3>
-      {waiting.length === 0 && <p className="q">Nothing else waits for you in this repo.</p>}
+      {waiting.length === 0 && <p className="q">Nothing else needs you in this repo.</p>}
       <ul className="mini">
         {waiting.slice(0, SHOWN_HERE).map((w) => (
           <li key={w.id}><a href={itemHref(w.id)}><Icon name="you" /><span>{w.title}</span></a></li>
@@ -134,8 +134,8 @@ function RepoContext({ item }: { item: WaitItem }): JSX.Element {
 }
 
 function Sheet({ item }: { item: WaitItem }): JSX.Element {
-  const { model, prod, now, step, at } = useHub();
-  const place = model.waiting.findIndex((w) => w.id === item.id) + 1;
+  const { model, prod, now, step, at, list } = useHub();
+  const place = list.findIndex((w) => w.id === item.id) + 1;
   const pr = model.prs.find((p) => p.id === item.id);
   const confirm = prod?.id === item.id && (prod.step === 'confirm' || prod.step === 'approving');
   const facts = item.facts.filter(([name]) => !IN_SOURCE.has(name));
@@ -144,11 +144,11 @@ function Sheet({ item }: { item: WaitItem }): JSX.Element {
     <article className="sheet" aria-label="The full item" data-testid="sheet">
       <header className="sh">
         <a className="lk back" href="#/today"><Icon name="prev" plain />Today</a>
-        <span className="pos">{place} of {model.waiting.length}</span>
+        <span className="pos">{place > 0 ? `${place} of ${list.length}` : 'Hidden'}</span>
         <button type="button" className="tb" aria-label="Previous item" disabled={place <= 1 || at !== null} onClick={() => step(-1)}>
           <Icon name="prev" plain />
         </button>
-        <button type="button" className="tb" aria-label="Next item" disabled={place >= model.waiting.length || at !== null} onClick={() => step(1)}>
+        <button type="button" className="tb" aria-label="Next item" disabled={place === 0 || place >= list.length || at !== null} onClick={() => step(1)}>
           <Icon name="next" plain />
         </button>
       </header>
@@ -157,12 +157,14 @@ function Sheet({ item }: { item: WaitItem }): JSX.Element {
         <div className="mainc">
           <Gaps />
           <div className="kick">
-            <Icon name="you" /><span className="t-you">{item.label}</span>
+            <Icon name={item.group === 'now' ? 'you' : 'pause'} /><span className={item.group === 'now' ? 't-you' : 't-pause'}>{item.label}</span>
             <span>{[item.repo, ageText(item.since, now, true)].filter(Boolean).join(', ')}</span>
+            {item.group !== 'now' && <span>{item.group === 'older' ? 'Older, maybe finished' : 'Hidden here only'}</span>}
             {item.stale && <span className="sample">Old: the source does not answer</span>}
           </div>
           <h1>{item.title}</h1>
-          <p className="lead">{item.why}</p>
+          {/* The words of a question stand below, as they were written. */}
+          {item.kind !== 'question' && <p className="lead">{item.why}</p>}
           <Road item={item} pr={pr} />
           {factOf(item, 'Test on UAT') === 'Skipped' && (
             <p className="warn"><Icon name="block" plain /><span><b>UAT was skipped.</b> Nobody tested this release on UAT.</span></p>
@@ -213,7 +215,7 @@ function Gone(): JSX.Element {
         <div className="body">
           <div className="mainc">
             <Gaps />
-            <h1>{first ? 'This one is answered, or it is gone.' : complete ? 'Nothing waits for you.' : 'The hub found nothing that waits.'}</h1>
+            <h1>{first ? 'This one is answered, or it is gone.' : complete ? 'Nothing needs you now.' : 'The hub found nothing that needs you.'}</h1>
             <p className="more-link">
               {first && <a className="lk" href={itemHref(first.id)}>Open the next one: {first.title}</a>}
             </p>
@@ -231,8 +233,8 @@ export default function ItemPage(): JSX.Element {
   if (!selected) return <Gone />;
   return (
     <div className="read">
-      <aside className="side" aria-label="Waits for you">
-        <h2>Waits for you <em>{model.waiting.length}</em></h2>
+      <aside className="side" aria-label="Needs you now">
+        <h2>Needs you now <em>{model.waiting.length}</em></h2>
         <WaitList link />
       </aside>
       <Sheet item={selected} />

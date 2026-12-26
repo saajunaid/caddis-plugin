@@ -3,19 +3,20 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { createElement, type ComponentType } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, getPlanPhase, postAction } from '../../ui/src/api';
-import { HubProvider } from '../../ui/src/next/hub';
+import { HubProvider, useHub } from '../../ui/src/next/hub';
 import ItemPage from '../../ui/src/next/item/ItemPage';
 import PlanPage from '../../ui/src/next/plans/PlanPage';
 import PlansPage from '../../ui/src/next/plans/PlansPage';
 import { itemHref, planHref } from '../../ui/src/next/route';
 import { SEEN_KEY } from '../../ui/src/next/replay/seen';
+import { Today } from '../../ui/src/next/today/Today';
 import { stageUnder, type Layout } from '../../ui/src/next/today/place';
 import { SAMPLE_NOW, SAMPLE_SHA, sampleState, type Json } from './nextSample';
 
 const current = vi.hoisted(() => {
   // The effects ask the system about less motion when their module loads.
   window.matchMedia = ((query: string) => ({ matches: true, media: query, addEventListener: () => undefined, removeEventListener: () => undefined })) as never;
-  return { state: null as unknown };
+  return { state: null as unknown, hidden: [] as string[] };
 });
 vi.mock('../../ui/src/useHubState', () => ({ useHubState: () => ({ state: current.state, error: null, loading: false, refresh: () => undefined }) }));
 vi.mock('../../ui/src/api', async (load) => ({
@@ -23,9 +24,19 @@ vi.mock('../../ui/src/api', async (load) => ({
   getPlanPhase: vi.fn(),
   postAction: vi.fn(),
 }));
+vi.mock('../../ui/src/next/notes/api', async (load) => ({
+  ...(await load<typeof import('../../ui/src/next/notes/api')>()),
+  useNotes: () => ({ list: { notes: current.hidden.map((text) => ({ id: text, text })) }, error: null, reload: async () => undefined, run: async () => true }),
+}));
 const phase = vi.mocked(getPlanPhase);
 const post = vi.mocked(postAction);
 
+/** The step of the J and K keys, which the shell calls. */
+const useNext = { step: (_by: 1 | -1): void => undefined };
+const Probe = () => {
+  useNext.step = useHub().step;
+  return null;
+};
 function show(page: ComponentType, hash: string, change?: (s: Json) => void): void {
   current.state = sampleState(change);
   window.location.hash = hash;
@@ -36,6 +47,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(SAMPLE_NOW));
   localStorage.clear();
+  current.hidden = [];
   post.mockReset();
   phase.mockReset();
   phase.mockResolvedValue({ schema: 1, title: 'Search filters', text: '**Model:** opus\n**Reverse:** revert the PR.\n- add the `filter` row' });
@@ -48,7 +60,7 @@ afterEach(() => {
 describe('the item page', () => {
   it('shows the list, the release, what the hub checked and what the button does', () => {
     show(ItemPage, itemHref('prod:acme/shop:501'));
-    expect(screen.getAllByTestId('wait-item')).toHaveLength(8);
+    expect(screen.getAllByTestId('wait-item')).toHaveLength(7);
     const sheet = within(screen.getByTestId('sheet'));
     expect(sheet.getByRole('heading', { level: 1 }).textContent).toBe('Release “Search filters” to PROD');
     expect(sheet.getByText('What the hub checked')).toBeTruthy();
@@ -75,7 +87,7 @@ describe('the item page', () => {
     const sheet = within(screen.getByTestId('sheet'));
     expect(sheet.getByText('Which currency do we show first? The catalog has two prices for each product.')).toBeTruthy();
     expect(within(sheet.getByRole('list', { name: 'Your options' })).getAllByRole('listitem')).toHaveLength(2);
-    expect(screen.getByTestId('sheet').querySelector('.pos')!.textContent).toBe('6 of 8');
+    expect(screen.getByTestId('sheet').querySelector('.pos')!.textContent).toBe('6 of 7');
     fireEvent.click(sheet.getByLabelText('Next item'));
     await waitFor(() => expect(window.location.hash).toBe(itemHref('pr:acme/shop:213')));
   });
@@ -92,6 +104,63 @@ describe('the item page', () => {
     show(ItemPage, itemHref('question:acme/shop:old'));
     expect(screen.getByRole('heading', { level: 1 }).textContent).toContain('answered, or it is gone');
     expect(screen.getByText('Back to Today')).toBeTruthy();
+  });
+});
+
+describe('the older items', () => {
+  const OLD = '2026-09-01T09:00:00Z';
+  const old = (s: Json): void => { s.inbox.items[1].since = OLD; };
+  /** Only one old question is left, so nothing needs the owner now. */
+  const onlyOld = (s: Json): void => {
+    old(s);
+    s.inbox.items = [s.inbox.items[1]];
+    s.sessions = [];
+    s.repos = [];
+  };
+  const fold = () => screen.getByRole('button', { name: /^Older, maybe finished/ });
+  // The pipeline asks for its size, which this DOM does not have.
+  beforeEach(() => vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('close again after one was chosen, also when nothing waits', () => {
+    for (const change of [old, onlyOld]) {
+      show(Today, '#/today', change);
+      const panel = () => document.querySelector('.ask')!.textContent;
+      const top = panel();
+      fireEvent.click(fold());
+      fireEvent.click(screen.getByTestId('older-item'));
+      expect(panel()).toContain('Older, maybe finished');
+      fireEvent.click(fold());
+      expect(fold().getAttribute('aria-expanded')).toBe('false');
+      expect(screen.queryByTestId('older-item')).toBeNull();
+      expect(panel()).toBe(top);
+      cleanup();
+    }
+  });
+
+  it('close beside the item page, and the page keeps its item', () => {
+    show(ItemPage, itemHref('question:acme/shop:catalog-q1'), old);
+    expect(fold().getAttribute('aria-expanded')).toBe('true');
+    fireEvent.click(fold());
+    expect(screen.queryByTestId('older-item')).toBeNull();
+    expect(screen.getByTestId('sheet').querySelector('.pos')!.textContent).toBe('7 of 7');
+  });
+
+  it('a hidden item has no "Not now", and its keys do nothing when the list is empty', () => {
+    current.hidden = [`question:acme/shop:catalog-q1\n${OLD}`];
+    show(ItemPage, itemHref('question:acme/shop:catalog-q1'), onlyOld);
+    expect(screen.getByTestId('sheet').querySelector('.pos')!.textContent).toBe('Hidden');
+    expect(screen.queryByText('Not now')).toBeNull();
+    expect(screen.getByRole('button', { name: /^Show again/ })).toBeTruthy();
+    expect(screen.queryByTestId('answer-2')).toBeNull();
+  });
+
+  it('a hidden item has no next item, also when others wait', () => {
+    current.hidden = [`question:acme/shop:catalog-q1\n${OLD}`];
+    const hash = itemHref('question:acme/shop:catalog-q1');
+    show(() => createElement('div', null, createElement(ItemPage), createElement('button', { onClick: () => useNext.step(1) }, 'step'), createElement(Probe)), hash, old);
+    fireEvent.click(screen.getByText('step'));
+    expect(window.location.hash).toBe(hash);
   });
 });
 
@@ -122,7 +191,7 @@ describe('the plans pages', () => {
     expect(await screen.findByText('filter')).toBeTruthy();
     const body = within(open.closest('section')!);
     expect(body.getByText('revert the PR')).toBeTruthy();
-    expect(body.getByText('This phase waits for you: #213 Search filters')).toBeTruthy();
+    expect(body.getByText('This phase waits for you: Merge #213: Search filters')).toBeTruthy();
     expect(body.getByText('not known')).toBeTruthy();
     expect(screen.getByText('What you decided')).toBeTruthy();
   });

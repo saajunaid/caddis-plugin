@@ -21,6 +21,8 @@ const KEEP_DELETED_MS = 24 * 60 * 60 * 1000;
 const ID = /^\d{8}-\d{6}-[0-9a-f]{8}$/;
 
 export const notesDir = (home: string = caddisHome()): string => path.join(home, '.caddis', 'notes');
+/** The items that the owner hid, one note for each: the same store and checks, in a folder beside the notes. */
+export const hiddenDir = (home: string = caddisHome()): string => path.join(home, '.caddis', 'hidden');
 
 export interface Note {
   id: string;
@@ -257,7 +259,7 @@ export function createNotes(dir: string, now: () => number = Date.now): NoteStor
   };
 }
 
-/** The routes under `/api/notes`. The server checks the Host, Origin, session, CSRF and tab tokens before this. */
+/** The routes under `/api/notes` and `/api/hidden`. The server checks the Host, Origin, session, CSRF and tab tokens before this. */
 export async function notesRequest(store: NoteStore, method: string, rest: string, body: unknown): Promise<{ status: number; body: unknown }> {
   const [, id, action, ...extra] = rest.split('/');
   const note = async (status: number, work: Promise<Note>) => ({ status, body: { schema: 1, note: await work } });

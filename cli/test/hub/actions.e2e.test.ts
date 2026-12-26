@@ -207,6 +207,8 @@ describe.skipIf(PY === null)('H3 gate: actions end to end through a fixture coor
       collector: quiet({ update_needed: false, data: { schema: 1, generated_at: new Date().toISOString(), repos: [], spend: {}, guide: {} } }) as unknown as CollectorSource,
       coordinator: createCoordinatorSource({ home, now }),
       versions: () => ({ hub: '0.0.0-e2e', pool: null, plugin: null }),
+      // The repo of this test is a temporary folder, which the real rule leaves out.
+      ownerRepo: () => true,
     });
     const key = randomBytes(32).toString('hex');
     srv = await startServer({ port: 0, key, getState: () => state.getState(), versions: {}, actions: createActions({ home, getState: () => state.getState(), now }) });

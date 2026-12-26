@@ -38,6 +38,7 @@ const hit = (id: string, label: string, hint: string, icon: IconName, href: stri
 export function buildHits(model: HubModel, notes: Note[], guides: GuideRef[], commands: Command[]): Hit[] {
   return [
     ...model.waiting.map((w) => hit(`item:${w.id}`, w.title, `${w.label}, ${repoName(w.repo)}`, 'you', itemHref(w.id), [w.repo, 'waits'])),
+    ...model.older.map((w) => hit(`item:${w.id}`, w.title, `Older, ${repoName(w.repo)}`, 'pause', itemHref(w.id), [w.repo])),
     ...model.plans.map((p) => {
       const done = p.steps.filter((s) => s.status === 'done').length;
       return hit(`plan:${p.id}`, p.title || p.name, `Plan, ${done} of ${p.steps.length} done`, 'plan', planHref(p.id), [p.name, p.repo]);

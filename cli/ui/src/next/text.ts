@@ -2,6 +2,8 @@
 const MONTHS = 'January February March April May June July August September October November December'.split(' ');
 const DAY_MS = 86_400_000;
 
+/** A name such as "check_basket" keeps its small letter. */
+const upper = (t: string): string => (/^[a-z]+(?![\w.-]*[-_.]\w)/.test(t) ? t.charAt(0).toUpperCase() + t.slice(1) : t);
 const parse = (iso: string): Date | null => {
   // A plain date is a local day, not midnight UTC.
   const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso) ? `${iso}T00:00:00` : iso);
@@ -44,7 +46,39 @@ export function plainTitle(title: string): string {
     .replace(/\s+\((pending|done|not started|in progress)\)$/i, '')
     .replaceAll('`', '')
     .trim();
-  return t.charAt(0).toUpperCase() + t.slice(1);
+  return upper(t);
+}
+
+/** "docs/how-to.md" gives "how-to". */
+const baseName = (path: string): string => (path.split(/[\\/]/).filter(Boolean).pop() ?? path).replace(/(.)\.\w{1,5}$/, '$1');
+
+/** The words of a source with no shell command and no path in them. */
+export const plainWords = (text: string): string =>
+  text
+    .replace(/https?:\/\/\S+/g, 'a link')
+    // The source can be cut inside the marks.
+    .replace(/`([^`]*)(?:`|$)/g, (_, code: string) => (/\s/.test(code.trim()) ? 'a command' : /[\\/]/.test(code) ? baseName(code) : code))
+    .replace(/(?:[A-Za-z]:)?(?:[\w.~-]*[\\/]){2,}[\w.-]*\w|[\w.-]+[\\/][\w.-]+\.\w{1,5}\b/g, (p) => (/[A-Za-z]/.test(p) ? baseName(p) : p))
+    .trim();
+
+const MAX_TITLE = 80;
+/** Cut at a word. */
+export function cut(text: string, max = MAX_TITLE): string {
+  if (text.length <= max) return text;
+  const part = text.slice(0, max - 1);
+  return `${part.slice(0, Math.max(part.lastIndexOf(' '), max / 2)).replace(/[\s,;:.(-]+$/, '')}…`;
+}
+
+/** What the owner decides, from a parked question: its subject and what it asks. */
+export function questionTitle(text: string): string {
+  // A code of a list ("AB-12 (also C3) - ") says nothing to a reader.
+  const words = plainWords(text).replace(/^[A-Z][A-Z\d]*(?:-[A-Z\d]+)+(?: \([^)]*\))? [-–:] /, '');
+  const parts = words.split(/(?<=[.?!])\s+/);
+  const asks = parts.find((p) => p.endsWith('?'));
+  const subject = parts[0]!.replace(/\.$/, '');
+  if (!asks || asks === parts[0]) return cut(asks ? upper(asks) : `Decide: ${subject}`);
+  const long = `${upper(subject)}: ${asks}`;
+  return cut(long.length <= MAX_TITLE ? long : `${upper(subject.replace(/\s*\([^)]*\)/g, ''))}: ${asks}`);
 }
 
 /** The short name of a repo, for lists: "acme/shop" gives "shop". */

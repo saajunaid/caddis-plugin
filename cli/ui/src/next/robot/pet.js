@@ -6,7 +6,7 @@ import './caddis.js';
 const { Caddis } = window;
 const $=(s,r=document)=>r.querySelector(s),$$=(s,r=document)=>[...r.querySelectorAll(s)];
 let box,cv,btn,tip,api=null,st={waiting:0,running:0},key='',busy=0,flier=null,shown=true,theme='dark',said='';
-const T={wait:s=>s.waiting+(s.waiting===1?' waits':' wait')+' for you. Press to open the first one.',work:s=>'Nothing waits for you. '+s.running+' running.',rest:()=>'Nothing waits for you, and nothing runs.'};
+const T={wait:s=>s.waiting+(s.waiting===1?' needs':' need')+' you now. Press to open the first one.',work:s=>'Nothing needs you now. '+s.running+' running.',rest:()=>'Nothing needs you now, and nothing runs.'};
 function build(){if(box)return;box=document.createElement('div');box.id='pet';box.innerHTML='<button class="pb"><span class="cv"></span></button><button class="px" aria-label="Hide the robot" title="Hide the robot"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button><span class="tip" aria-hidden="true"></span>';
  document.body.append(box);cv=$('.cv',box);btn=$('.pb',box);tip=$('.tip',box);btn.onclick=()=>{api&&api.play('wave');PET.onpress&&PET.onpress()};$('.px',box).onclick=()=>{PET.onhide&&PET.onhide()}}
 const calm=()=>!FX.on();

@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { configPath, registryPath } from './paths.js';
@@ -167,6 +168,33 @@ export function normalizeRepoPath(p: string): string {
 
 /** The compare key of a normalized repo path: case-insensitive on Windows only. */
 export const repoKey = (p: string): string => (isWin() ? p.toLowerCase() : p);
+
+/** The folder of all temporary files. Windows can give each session its own `Temp\<number>`. */
+function tempRoot(): string {
+  const t = path.resolve(tmpdir());
+  return /^\d+$/.test(path.basename(t)) ? path.dirname(t) : t;
+}
+const holds = (folder: string, p: string): boolean => {
+  const rel = path.relative(folder, p);
+  return !path.isAbsolute(rel) && rel.split(path.sep)[0] !== '..';
+};
+
+/**
+ * A repo of the owner: a folder that is there, not temporary, not a worktree and not made by a test.
+ * `caddis_inbox.py` has the same rule. An entry that fails is hidden, never deleted: its drive can come back.
+ */
+export function isOwnerRepo(p: string, temp: string = tempRoot()): boolean {
+  if (!p) return false;
+  const made = (folder: string): boolean => folder.toLowerCase().split(/[\\/]/).some((part) => part === '.worktrees' || part.startsWith('pytest-of-'));
+  if (made(path.resolve(p))) return false;
+  try {
+    const real = realpathSync.native(p);
+    if (made(real)) return false;
+    return statSync(real).isDirectory() && !holds(temp, path.resolve(p)) && !holds(realpathSync.native(temp), real);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Add repo folders to the registry. Duplicates are skipped (case-insensitive on Windows only).

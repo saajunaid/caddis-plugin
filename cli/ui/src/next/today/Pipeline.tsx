@@ -5,7 +5,7 @@ import { Icon } from '../icons';
 import { STATUS_LABEL, type Checks } from '../model';
 import { robot } from '../robot/robot';
 import { go, stageHref } from '../route';
-import { stageAt, type Card } from '../stages';
+import { activeIn, stageAt, type Card } from '../stages';
 import { clockText } from '../text';
 import { assemble, cardOf, placeCards, playMoment, SHOWN, stageUnder, travel, type Lanes, type Layout } from './place';
 
@@ -48,7 +48,7 @@ function CardView({ card, fresh, onOpen }: { card: PipeCard; fresh: boolean; onO
   return (
     <button
       type="button"
-      className={card.status === 'todo' ? 'card dash' : 'card'}
+      className={card.status === 'todo' ? 'card dash' : card.status === 'pause' ? 'card old' : 'card'}
       data-card={card.id}
       data-testid="card"
       style={tones(card.status)}
@@ -222,6 +222,8 @@ export function Pipeline({ kind, stages, cards, noteOf }: Props): JSX.Element {
     const [dx, dy] = [e.clientX - start.x, e.clientY - start.y];
     if (Math.abs(dx) > SWIPE_PX && Math.abs(dx) > 1.4 * Math.abs(dy)) move(front + (dx < 0 ? 1 : -1));
   };
+  /** On Today a paused card is not counted. A plan counts all its steps. */
+  const countOf = (id: string): number => (kind === 'home' ? activeIn(lanes.get(id)!, id) : lanes.get(id)!).length;
   const more = fan ? (lanes.get(fan)?.length ?? 0) - SHOWN : 0;
 
   return (
@@ -244,7 +246,7 @@ export function Pipeline({ kind, stages, cards, noteOf }: Props): JSX.Element {
         <div className="box">
           <div className="floor">
             {stages.map((s) => {
-              const lit = (lanes.get(s.id)?.length ?? 0) > 0;
+              const lit = countOf(s.id) > 0;
               const live = s.tone === 'run';
               return <i key={s.id} data-floor={s.id} style={tones(s.tone)} className={[live && 'live', lit && 'lit'].filter(Boolean).join(' ')} />;
             })}
@@ -265,15 +267,16 @@ export function Pipeline({ kind, stages, cards, noteOf }: Props): JSX.Element {
       </div>
       <div className="stages">
         {stages.map((s, k) => {
-          const count = lanes.get(s.id)!.length;
-          const note = count > 0 ? noteOf?.(s.id) : null;
+          const count = countOf(s.id);
+          const paused = lanes.get(s.id)!.length - count;
+          const note = count + paused > 0 ? noteOf?.(s.id) : null;
           return (
             <button
               key={s.id}
               type="button"
               className={count === 0 ? 'zero' : ''}
               style={tones(s.tone)}
-              aria-label={`${s.name}, ${count}. Open the list`}
+              aria-label={`${s.name}, ${count}${paused > 0 ? `, and ${paused} paused` : ''}. Open the list`}
               aria-current={k === front}
               data-testid={`stage-${s.id}`}
               onClick={() => openStage(k)}

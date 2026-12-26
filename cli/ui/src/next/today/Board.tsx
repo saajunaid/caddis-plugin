@@ -1,5 +1,6 @@
 import { Icon } from '../icons';
 import { outside, stageHref } from '../route';
+import { activeIn } from '../stages';
 import type { CSSProperties } from 'react';
 import { tones, type PipeCard, type StageDef } from './Pipeline';
 
@@ -16,7 +17,7 @@ export function Board({ stages, cards, drawer = true }: { stages: StageDef[]; ca
         const mine = cards.filter((c) => c.stage === s.id);
         return (
           <div key={s.id} className="bcol" style={tones(s.tone)}>
-            <h3><span>{s.name}</span><b>{mine.length}</b></h3>
+            <h3><span>{s.name}</span><b>{drawer ? activeIn(mine, s.id).length : mine.length}</b></h3>
             {mine.slice(0, SHOWN).map((c) => (
               <a key={c.id} className="bcard" href={c.href} {...outside(c.href)}>
                 <span className="l1"><Icon name={c.status} />{c.label}</span>

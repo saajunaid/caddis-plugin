@@ -85,10 +85,12 @@ export const test = base.extend<Fixtures>({
       // The notes of the new hub go to a temporary folder, never to the user's home.
       const noteDir = mkdtempSync(path.join(tmpdir(), 'caddis-e2e-notes-'));
       noteDirs.push(noteDir);
-      const notes = createNotes(noteDir);
+      const notes = createNotes(path.join(noteDir, 'notes'));
+      const hidden = createNotes(path.join(noteDir, 'hidden'));
       const start = (port: number): Promise<HubServer> => startServer({
         port,
         notes,
+        hidden,
         key,
         getState: () => state,
         ...(benchmarks === undefined ? {} : { getBenchmarks: () => benchmarks }),

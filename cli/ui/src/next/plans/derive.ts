@@ -26,11 +26,11 @@ export function stepsOf(plan: PlanView, model: HubModel): Step[] {
 }
 
 /** The order of the segments of a bar. */
-export const ORDER: Status[] = ['done', 'review', 'run', 'you', 'block', 'todo'];
+export const ORDER: Status[] = ['done', 'review', 'run', 'you', 'pause', 'block', 'todo'];
 export type Counts = Record<Status, number>;
 
 export function tally(steps: Step[]): Counts {
-  const counts: Counts = { done: 0, review: 0, run: 0, you: 0, block: 0, todo: 0 };
+  const counts: Counts = { done: 0, review: 0, run: 0, you: 0, pause: 0, block: 0, todo: 0 };
   for (const s of steps) counts[s.now] += 1;
   return counts;
 }
@@ -47,6 +47,7 @@ export function flags(c: Counts): [Status, string][] {
     ['run', 'running'],
     ['review', 'in review'],
     ['you', c.you === 1 ? 'waits for you' : 'wait for you'],
+    ['pause', 'paused'],
     ['block', 'blocked'],
   ];
   return words.filter(([k]) => c[k] > 0).map(([k, word]) => [k, `${c[k]} ${word}`]);
@@ -54,7 +55,7 @@ export function flags(c: Counts): [Status, string][] {
 
 /** The step that a plan is about now: what waits, then what is in review or runs, then the first that is not done. */
 export function currentStep(steps: Step[]): Step | null {
-  for (const status of ['you', 'review', 'run', 'block', 'todo'] as const) {
+  for (const status of ['you', 'review', 'run', 'pause', 'block', 'todo'] as const) {
     const found = steps.find((s) => s.now === status);
     if (found) return found;
   }
@@ -69,7 +70,7 @@ export const PLAN_STAGES: StageDef[] = STAGES.filter((s) => s.id !== 'prod').map
 function stageFor(s: Step, open: PrView | undefined): StageId {
   if (s.now === 'done') return 'done';
   if (open) return open.stage;
-  if (s.now === 'run') return 'code';
+  if (s.now === 'run' || s.now === 'pause') return 'code';
   return s.now === 'review' || s.now === 'you' ? 'review' : 'plan';
 }
 
@@ -77,7 +78,7 @@ export function planCards(plan: PlanView, steps: Step[]): PipeCard[] {
   const cards = steps.map((s): PipeCard => {
     const open = s.pulls.find((p) => p.stage !== 'done');
     const numbers = s.prs.map((n) => `#${n}`).join(', ');
-    const sub = s.why ?? (open ? `#${open.number}: ${prNote(open)}` : numbers || s.tracker);
+    const sub = s.why ?? (open ? `#${open.number}: ${prNote(open)}` : numbers || s.note || s.tracker);
     return {
       id: `step:${plan.id}#${s.key}`,
       stage: stageFor(s, open),

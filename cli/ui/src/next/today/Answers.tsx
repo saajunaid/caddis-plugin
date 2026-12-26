@@ -40,6 +40,13 @@ export function ProdQuestion({ item }: { item: WaitItem }): JSX.Element | null {
   );
 }
 
+/** Put an older item away, or show it again. */
+export function HideButton({ item, className = 'b' }: { item: WaitItem; className?: string }): JSX.Element {
+  const { hide, at } = useHub();
+  const words = item.group === 'hidden' ? 'Show again' : 'Not needed any more';
+  return <button type="button" className={className} disabled={at !== null} aria-label={`${words}: ${item.title}`} onClick={() => void hide(item, item.group !== 'hidden')}>{words}</button>;
+}
+
 /** The buttons of one item and the result of the last press. Every page uses this one. */
 export function Answers({ item }: { item: WaitItem }): JSX.Element {
   const { prod, answer, confirmProd, cancelProd, noteOf, at } = useHub();
@@ -57,7 +64,7 @@ export function Answers({ item }: { item: WaitItem }): JSX.Element {
     );
   }
   const note = mine?.step === 'refused' ? { text: mine.reason, tone: 'bad' } : noteOf(item);
-  const why = item.answers.find((a) => a.kind === 'act' && a.disabled);
+  const inChat = item.answers[0]?.kind === 'copy' && item.kind !== 'waiting';
   return (
     <>
       {item.answers.map((a, i) => {
@@ -67,7 +74,7 @@ export function Answers({ item }: { item: WaitItem }): JSX.Element {
             key={a.label}
             type="button"
             className={i === 0 ? 'b p' : 'b'}
-            disabled={at !== null || reading || (a.kind === 'act' && a.disabled !== null)}
+            disabled={at !== null || reading}
             onClick={() => answer(i)}
             data-testid={`answer-${i + 1}`}
           >
@@ -76,8 +83,11 @@ export function Answers({ item }: { item: WaitItem }): JSX.Element {
           </button>
         );
       })}
+      {item.group !== 'now' && <HideButton item={item} />}
       {note && <p className={`note-line ${note.tone}`} role="status" data-testid="answer-note">{note.text}</p>}
-      {!note && why?.kind === 'act' && <p className="note-line">{why.disabled}</p>}
+      {!note && (inChat || item.group === 'older') && (
+        <p className="note-line">{[inChat && 'Answer this in a chat.', item.group === 'older' && '“Not needed any more” only hides it here.'].filter(Boolean).join(' ')}</p>
+      )}
     </>
   );
 }

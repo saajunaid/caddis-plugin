@@ -35,13 +35,6 @@ export function roadOf(item: WaitItem, pr: PrView | undefined): RoadStep[] | nul
   ];
 }
 
-/** `item.next` of these kinds repeats the advice and the options, which the page shows already. */
-const HOW: Partial<Record<WaitItem['kind'], string>> = {
-  question: 'Answer it in a session: /caddis:catchup asks the open questions one by one.',
-  'owner-gate': 'Decide it in a session with /caddis:catchup.',
-  blocked: 'Read the relay file, then decide in a session.',
-};
-
 /** What the first button does, in order. */
 export function afterOf(item: WaitItem): { title: string; lines: string[] } {
   const first = item.answers[0];
@@ -68,16 +61,22 @@ export function afterOf(item: WaitItem): { title: string; lines: string[] } {
   if (first?.kind === 'open') {
     return { title: 'What happens next', lines: ['The button opens the pull request on GitHub.', 'The hub merges nothing. You merge it there, or you leave it.'] };
   }
-  return { title: 'How to answer', lines: ['The button copies the text. The hub sends nothing.', HOW[item.kind] ?? item.next] };
+  const chat = item.kind === 'waiting';
+  return {
+    title: 'How to answer',
+    lines: chat
+      ? ['The button copies the name of the chat. The hub sends nothing.', 'Open the chat with this name and answer there.']
+      : ['The button copies a question for a chat. The hub sends nothing.', 'Paste it in a chat in this repo.', 'The chat reads the file, and asks you if it is still open.'],
+  };
 }
 
 /** The heading over the words of the source. */
 export const SOURCE_TITLE: Partial<Record<WaitItem['kind'], string>> = {
   question: 'The question',
-  'owner-gate': 'What it asks',
-  blocked: 'What it asks',
+  'owner-gate': 'What the source says',
+  blocked: 'What the source says',
   pr: 'The pull request',
-  waiting: 'The session',
+  waiting: 'The chat',
 };
 
 export const LINK_TEXT: Partial<Record<WaitItem['kind'], string>> = { prod: 'Open the run on GitHub', pr: 'Read it on GitHub' };

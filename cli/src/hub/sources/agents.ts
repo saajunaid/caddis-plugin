@@ -14,11 +14,13 @@ import { findBin } from '../../util/which.js';
 import { withTimeout } from '../bounded.js';
 import { spawnBounded, type SpawnFn } from '../spawn.js';
 import { normalizeRepoPath } from '../config.js';
+import type { LiveWork } from '../live.js';
 import { pidAlive } from '../../util/sessions.js';
 import { readAgentBeats } from './beats.js';
 
 export const STALE_AFTER_MS = 3 * 60_000;
 export const WAIT_DEBOUNCE_MS = 45_000;
+const FORGOTTEN_MS = 14 * 24 * 3_600_000;
 const RUN_TIMEOUT_MS = 10_000;
 /** A PATH lookup reads the disk; a dead network folder on PATH must not hold the latch forever. */
 const FIND_TIMEOUT_MS = 10_000;
@@ -38,6 +40,8 @@ export interface SessionEntry {
   waiting_class: 'owner' | 'peer' | null;
   waiting_since: string | null;
   copies: number;
+  /** What the chat works on (live.ts). Not set: not known. */
+  live?: LiveWork;
 }
 export interface AgentsState {
   ok: boolean;
@@ -181,7 +185,9 @@ export function createAgentsSource(opts: AgentsOptions = {}): AgentsSource {
         repo_path: repoPathFor(cwd),
         status,
         waiting_for: waitingFor,
-        waiting_class: confirmed ? classifyWaiting(waitingFor) : null,
+        // A background session that is `blocked` waits for its owner. Claude Code does not say since when, so one with no
+        // process that started long ago is forgotten: it does not wait.
+        waiting_class: status === 'blocked' ? (pid !== null || t - Number(e.startedAt ?? 0) <= FORGOTTEN_MS ? 'owner' : null) : confirmed ? classifyWaiting(waitingFor) : null,
         waiting_since: since === null ? null : new Date(since).toISOString(),
         copies: 1,
       });

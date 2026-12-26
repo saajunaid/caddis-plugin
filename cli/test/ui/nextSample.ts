@@ -52,6 +52,12 @@ export function sampleState(change?: (s: Json) => void): Json {
   shop.roadmaps.roadmaps[0].milestones[1].phases[1] = { ...shop.roadmaps.roadmaps[0].milestones[1].phases[1], tile: 'in-progress', tracker: 'in progress' };
   shop.plans.plans[0].tracker[3] = { phase: '4', status: 'in progress', state: 'in-progress' };
 
+  // One chat works on it.
+  shop.plans.plans[0].changed_at = Date.parse('2026-10-24T09:00:00Z') / 1000;
+  s.sessions.find((x: Json) => x.session_id === 'demo-session-web').live = {
+    work: 'p-shop', phase: '4', goal: 'Save the basket on the server', branch: 'feat/basket', updated_at: '2026-10-24T10:48:00Z',
+  };
+
   s.inbox = {
     items: [
       feed('prod', 'prod:acme/shop:501', 'Search filters', {

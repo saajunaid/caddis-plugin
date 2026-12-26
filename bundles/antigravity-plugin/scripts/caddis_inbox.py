@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One list of what waits for the owner, from all repos. No AI, and it writes no file.
 
-Repos: the hub registry (~/.caddis/hub) and the repo of the current folder. Sources: open parking-lot files
+Repos: the hub registry (~/.caddis/hub) and the repo of the current folder, without temporary folders and worktrees. Sources: open parking-lot files
 `*owner-question*` / `*owner-ask*`; open PRs that are ready and green with no auto-merge; runs that wait at
 approve_prod; sessions that wait for the owner. It never approves anything.
 
@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -64,6 +65,18 @@ def _root(path: str) -> Path | None:
         return None
     common = common.resolve()
     return common.parent if common.name == ".git" else Path(top)
+
+
+def _owner_repo(repo: Path, temp: str | None = None) -> bool:
+    """A repo of the owner: a folder that is there, not temporary, not a worktree and not made by a test.
+    The hub has the same rule (`isOwnerRepo` in cli/src/hub/config.ts)."""
+    if any(part.lower() == ".worktrees" or part.lower().startswith("pytest-of-")
+           for part in (*repo.parts, *repo.resolve().parts)):
+        return False
+    root = Path(temp or tempfile.gettempdir()).resolve()
+    if root.name.isdigit():  # Windows can give each session its own Temp\\<number>
+        root = root.parent
+    return repo.is_dir() and not repo.resolve().is_relative_to(root)
 
 
 def _utc(seconds: float | None = None) -> str:
@@ -172,6 +185,8 @@ def sessions() -> tuple[list[dict], list[dict]]:
 
     def add(sid, name, cwd, why, since=None):
         root = _root(cwd) if cwd else None
+        if cwd and not _owner_repo(root or Path(cwd)):  # no root: no git repo, or a folder that is gone
+            return
         repo = (_origin(root)[1] or root.name) if root else "-"
         found.append(_item("session", repo, sid, str(name or sid), why, since=since))
 
@@ -227,7 +242,8 @@ def collect() -> dict:
         errors.append(_error("the hub repo list", None, exc))
     with ThreadPoolExecutor(max_workers=8) as pool:
         jobs = [pool.submit(sessions)]
-        jobs += [pool.submit(_repo_items, r) for r in dict.fromkeys(map(_root, map(str, roots))) if r and r not in hidden]
+        jobs += [pool.submit(_repo_items, r) for r in dict.fromkeys(map(_root, map(str, roots)))
+                 if r and r not in hidden and _owner_repo(r)]
         for job in jobs:
             more, failed = job.result()
             items += more

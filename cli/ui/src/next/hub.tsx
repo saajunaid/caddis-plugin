@@ -7,6 +7,7 @@ import { tryCopy } from '../shell/clipboard';
 import type { HubState } from '../types';
 import { useHubState, type HubStateResult } from '../useHubState';
 import { answerNote, buildModel, type Approved, type HubModel, type WaitItem } from './model';
+import { addNote, deleteNote, useNotes } from './notes/api';
 import { usePrefs, type Prefs } from './prefs';
 import type { Snapshot } from './replay/changes';
 import { useSeenAt } from './replay/seen';
@@ -31,8 +32,14 @@ export interface Hub {
   prefs: Prefs;
   setPrefs: (change: Partial<Prefs>) => void;
 
-  /** The item in the top panel and on the item page. null: nothing waits. */
+  /** The item in the top panel and on the item page. null: nothing needs the owner, and nothing was chosen. */
   selected: WaitItem | null;
+  /** The items that J and K walk: what needs the owner, then the older ones while their group is open. */
+  list: WaitItem[];
+  olderOpen: boolean;
+  setOlderOpen: (open: boolean) => void;
+  /** Put an older item away, in this hub only. `false`: show it again. */
+  hide: (item: WaitItem, away: boolean) => Promise<void>;
   select: (id: string) => void;
   /** Go to the next (1) or the previous (-1) item. */
   step: (by: 1 | -1) => void;
@@ -54,9 +61,9 @@ export interface Hub {
   /** The release that was approved just now: the pipeline plays its moment once. */
   moment: string | null;
   endMoment: () => void;
-  toast: string | null;
-  say: (text: string) => void;
+  toast: Toast | null;
 }
+type Toast = { text: string; undo?: () => void };
 
 const Context = createContext<Hub | null>(null);
 
@@ -127,10 +134,14 @@ export function HubProvider({ children, fallback }: { children: ReactNode; fallb
   const [chosen, setChosen] = useState<string | null>(null);
   const [at, setAt] = useState<number | null>(null);
   const [moment, setMoment] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<Toast | null>(null);
+  /** null: the owner did not press the fold, so it is open only for a chosen item in it. */
+  const [fold, setFold] = useState<boolean | null>(null);
+  const away = useNotes('hidden');
 
   const items = inbox.model.items;
-  const model = useMemo(() => (state ? buildModel(state, items, now, approved) : null), [state, items, now, approved]);
+  const marks = useMemo(() => new Set(away.list?.notes.map((n) => n.text)), [away.list]);
+  const model = useMemo(() => (state ? buildModel(state, items, now, approved, marks) : null), [state, items, now, approved, marks]);
   const { seenAt, base: seenBase } = useSeenAt(model);
 
   // An approved release that left the list can come back: somebody ran the same run again. Then it waits again.
@@ -151,21 +162,31 @@ export function HubProvider({ children, fallback }: { children: ReactNode; fallb
     if (window.location.hash.startsWith('#/item/')) go('#/today');
     setApproved((old) => ({ ...old, [item.id]: { title, repo: item.repo, at: time } }));
     setMoment(item.id);
-    setToast(`Release approved: ${title}. It runs now.`);
+    setToast({ text: `Release approved: ${title}. It runs now.` });
   }, []);
   const { prod, send, cancel } = useProd(refresh, onApproved);
 
   const waiting = model?.waiting ?? [];
+  const older = model?.older ?? [];
   const onItem = route.page === 'item';
   const wanted = onItem ? (route.args[0] ?? null) : chosen;
-  const found = waiting.findIndex((w) => w.id === wanted);
+  const inOlder = older.some((w) => w.id === wanted);
+  const olderOpen = fold ?? inOlder;
+  const setOlderOpen = (open: boolean): void => {
+    setFold(open);
+    if (!open && !waiting.some((w) => w.id === chosen)) setChosen(null);
+  };
+  // The item page keeps its item in the list, also with the fold closed.
+  const list = olderOpen || (onItem && inOlder) ? [...waiting, ...older] : waiting;
+  const found = list.findIndex((w) => w.id === wanted);
   // An answered item leaves the list: the one that takes its place comes forward. An item page says that it is answered.
   const lastIndex = useRef(0);
-  const index = found >= 0 ? found : Math.min(lastIndex.current, waiting.length - 1);
+  // With nothing chosen, an older item never comes forward by itself.
+  const index = found >= 0 ? found : wanted === null ? Math.min(0, waiting.length - 1) : Math.min(lastIndex.current, list.length - 1);
   useEffect(() => {
     if (found >= 0) lastIndex.current = found;
   }, [found]);
-  const selected = onItem && found < 0 ? null : (waiting[index] ?? null);
+  const selected = onItem && found < 0 ? (model?.hidden.find((w) => w.id === wanted) ?? null) : (list[index] ?? null);
 
   const select = (id: string): void => {
     if (id !== prod?.id) cancel();
@@ -173,17 +194,29 @@ export function HubProvider({ children, fallback }: { children: ReactNode; fallb
     if (onItem) replace(itemHref(id));
   };
   const step = (by: 1 | -1): void => {
-    const next = waiting[index + by];
+    const next = onItem && found < 0 ? null : list[index + by];
     if (next) select(next.id);
   };
+  const hide = async (item: WaitItem, put: boolean): Promise<void> => {
+    const notes = away.list?.notes.filter((n) => n.text === item.mark) ?? [];
+    const ok = await away.run(() => (put ? addNote({ text: item.mark, repo: item.repo }, 'hidden') : Promise.all(notes.map((n) => deleteNote(n.id, 'hidden')))));
+    if (!ok) setToast({ text: 'It did not work: the hub could not save this.' });
+    else setToast(put ? { text: 'Hidden here only. Nothing is deleted.', undo: () => void hideNow.current(item, false) } : { text: 'It is in the list again.' });
+  };
+  /** "Undo" comes after the next read, so it needs the list of that moment. */
+  const hideNow = useRef(hide);
+  hideNow.current = hide;
   const answer = (i: number): void => {
     const a = selected?.answers[i];
     if (!selected || !a || at !== null) return;
     if (a.kind === 'prod') void send(selected, null);
-    else if (a.kind === 'act' && !a.disabled) act.run(a.spec);
+    else if (a.kind === 'act') act.run(a.spec);
     else if (a.kind === 'open' && /^https?:/.test(a.href)) window.open(a.href, '_blank', 'noopener,noreferrer');
-    else if (a.kind === 'copy') void tryCopy(a.text).then((ok) => setToast(ok ? `Copied: ${a.text}` : 'The browser did not allow the copy.'));
-    else if (a.kind === 'skip') select((waiting[index + 1] ?? waiting[0])!.id);
+    else if (a.kind === 'copy') void tryCopy(a.text).then((ok) => setToast({ text: !ok ? 'The browser did not allow the copy.' : selected.kind === 'waiting' ? `Copied: ${a.text}` : 'Copied. Paste it in a chat.' }));
+    else if (a.kind === 'skip') {
+      const next = list[index + 1] ?? list[0];
+      if (next) select(next.id);
+    }
   };
   const confirmProd = (): void => {
     if (prod?.step !== 'confirm' || selected?.id !== prod.id || at !== null || performance.now() - prod.shownAt < CONFIRM_GUARD_MS) return;
@@ -192,9 +225,9 @@ export function HubProvider({ children, fallback }: { children: ReactNode; fallb
 
   if (!state || !model || error === 'unauthorized' || error === 'restarted') return fallback(result);
   const hub: Hub = {
-    state, model, now, offline: error === 'network', refresh, route, prefs, setPrefs, selected, select, step, answer,
+    state, model, now, offline: error === 'network', refresh, route, prefs, setPrefs, selected, list, olderOpen, setOlderOpen, hide, select, step, answer,
     prod, confirmProd, cancelProd: cancel, noteOf: (item) => answerNote(state, item, act.local), at, setAt, seenAt, seenBase,
-    moment, endMoment: () => setMoment(null), toast, say: setToast,
+    moment, endMoment: () => setMoment(null), toast,
   };
   return <Context.Provider value={hub}>{children}</Context.Provider>;
 }

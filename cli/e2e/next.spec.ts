@@ -25,7 +25,7 @@ for (const [name, theme, width, height] of [['dark', 'dark', 1440, 900], ['light
     await page.setViewportSize({ width, height });
     const hub = await openNext(page, openHub);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-    await expect(page.getByTestId('headline')).toHaveText('8 wait for you');
+    await expect(page.getByTestId('headline')).toHaveText('7 need you now');
     await expect(page.getByTestId('ask')).toContainText('Release “Search filters” to PROD');
     for (const [stage, count] of [['code', '1'], ['tests', '1'], ['review', '10'], ['merge', '3'], ['prod', '1'], ['done', '2']]) {
       await expect(page.getByTestId(`stage-${stage}`).locator('b')).toHaveText(count!);
@@ -179,7 +179,7 @@ test('a release needs two answers, and is done only after the server said so', a
   await expect(page.locator('#fx .fx-plate').first()).toBeAttached();
   await expect(release).toHaveAttribute('aria-label', /Done/);
   await expect(page.locator('#toast')).toContainText('Release approved');
-  await expect(page.getByTestId('headline')).toHaveText('7 wait for you');
+  await expect(page.getByTestId('headline')).toHaveText('6 need you now');
   expect(hub.posted).toEqual([
     { repo: 'acme/shop', run_id: 501, action: 'check_prod' },
     { repo: 'acme/shop', run_id: 501, action: 'approve_prod', head_sha: SAMPLE_SHA },
@@ -254,13 +254,79 @@ test('a note is written and found with Ctrl K, Learn opens, and Replay runs', as
   expect(errors(hub)).toEqual([]);
 });
 
+/** The sample day, with a question and a pull request that nobody touched for weeks. */
+const withOld = (s: State): void => {
+  s.inbox.items[1].since = '2026-09-01T09:00:00Z';
+  s.inbox.items[2].title = '#213 docs(plan): search filters';
+};
+
+test('an older item is put away in this hub, comes back with Undo, and can be shown again', async ({ page, openHub }) => {
+  const hub = await openNext(page, openHub, withOld);
+  await expect(page.getByTestId('headline')).toHaveText('5 need you now');
+  const older = page.getByTestId('older-item');
+  await expect(older).toHaveCount(0);
+  await page.getByRole('button', { name: 'Older, maybe finished (2)' }).click();
+  await expect(older).toHaveCount(2);
+  const put = page.getByRole('button', { name: /^Not needed any more: Which currency/ });
+  await put.click();
+  await expect(page.locator('#toast')).toContainText('Hidden here only. Nothing is deleted.');
+  await expect(older).toHaveCount(1);
+  await page.locator('#toast').getByRole('button', { name: 'Undo' }).click();
+  await expect(older).toHaveCount(2);
+  await put.click();
+  // The server keeps it.
+  await page.reload();
+  await page.getByRole('link', { name: 'Hidden (1)' }).click();
+  await expect(page.getByTestId('drawer')).toContainText('Which currency');
+  await page.getByRole('button', { name: /^Show again/ }).click();
+  await expect(page.getByTestId('drawer').locator('li')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Older, maybe finished (2)' })).toBeVisible();
+  await expect(page.getByTestId('headline')).toHaveText('5 need you now');
+  expect(errors(hub)).toEqual([]);
+});
+
+test('the item page of an older item has the same button, and the question can be copied', async ({ page, openHub, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await openNext(page, openHub, withOld);
+  await page.getByRole('button', { name: /^Older/ }).click();
+  await page.getByTestId('older-item').first().click();
+  await page.keyboard.press('Enter');
+  const sheet = page.getByTestId('sheet');
+  // The page opens in plates, which are copies.
+  await expect(sheet).toHaveCount(1);
+  await expect(sheet).toContainText('Older, maybe finished');
+  await expect(sheet).toContainText('Answer this in a chat.');
+  await page.getByRole('button', { name: /^Copy the question/ }).click();
+  await expect(page.locator('#toast')).toContainText('Paste it in a chat');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('ask me with the question tool');
+  await sheet.getByRole('button', { name: /^Not needed any more/ }).click();
+  await expect(sheet).toContainText('Hidden here only');
+  await sheet.getByRole('button', { name: /^Show again/ }).click();
+  await expect(sheet).toContainText('Older, maybe finished');
+});
+
+for (const [name, width, height] of [['phone', 390, 844], ['tablet', 834, 1112]] as const) {
+  test(`${name}: what needs you, then who works, then the lanes`, async ({ page, openHub }) => {
+    await page.setViewportSize({ width, height });
+    await openNext(page, openHub, withOld);
+    const working = page.getByTestId('working');
+    await expect(working).toContainText('demo-session-web');
+    await expect(working).toContainText('2 chats are idle: demo-session-peer, demo-session-new');
+    const top = async (l: ReturnType<Page['locator']>): Promise<number> => (await l.boundingBox())!.y;
+    const order = [await top(page.getByTestId('ask')), await top(working), await top(page.getByTestId('pipeline'))];
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(await wide(page)).toBe(0);
+  });
+}
+
 test('nothing waits', async ({ page, openHub }) => {
   const hub = await openNext(page, openHub, (s) => {
     s.inbox.items = [];
     s.sessions = [];
     s.repos = [];
   });
-  await expect(page.getByTestId('headline')).toHaveText('All clear');
-  await expect(page.locator('.allclear')).toContainText('Nothing waits for you.');
+  await expect(page.getByTestId('headline')).toHaveText('Nothing needs you now');
+  await expect(page.locator('.allclear')).toContainText('Nothing needs you now.');
   expect(errors(hub)).toEqual([]);
 });

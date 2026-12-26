@@ -143,6 +143,8 @@ function hub(over: Partial<HubOptions> = {}) {
     github: fakeGithub(() => ({ repos: [], rate: {} })),
     coordinator: fakeCoordinator(),
     versions: () => ({ hub: '0.0.0-test', pool: '1.0.0', plugin: null }),
+    // The repos of these tests are temporary folders, which the real rule leaves out.
+    ownerRepo: () => true,
     gitFetch: fakeFetcher(),
     ...over,
   });

@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { readAudit, type AuditEntry } from './audit.js';
-import { addRepos, normalizeRepoPath, readConfig, readRegistry, repoKey } from './config.js';
+import { addRepos, isOwnerRepo, normalizeRepoPath, readConfig, readRegistry, repoKey } from './config.js';
 import { createAgentsSource, type AgentsSource, type SessionEntry } from './sources/agents.js';
 import { createCollectorSource, type CollectorSource, type Slot } from './sources/collector.js';
 import { createCoordinatorSource, type CoordinatorEntry, type CoordinatorSource } from './sources/coordinator.js';
@@ -32,6 +32,7 @@ import {
 } from './sources/github.js';
 import { createGitFetcher, FETCH_CONCURRENCY, mapLimit, PERIODIC_FETCH_MS, type FetchResult, type GitFetcher } from './gitFetch.js';
 import { withTimeout } from './bounded.js';
+import { readLive } from './live.js';
 import { hubDir } from './paths.js';
 import { bundleManifest, packageInfo } from '../util/pkg.js';
 import { caddisHome } from '../util/sessions.js';
@@ -138,6 +139,8 @@ export interface HubOptions {
   versions?: () => Versions;
   /** The read-only `git fetch` of a repo. null: the hub never fetches. Default: the real `git`. */
   gitFetch?: GitFetcher | null;
+  /** Whether a folder is a repo of the owner. Tests give their own rule: their repos are temporary folders. */
+  ownerRepo?: (repoPath: string) => boolean;
 }
 export interface StateHub {
   start(): void;
@@ -295,6 +298,7 @@ export function ownerItems(
 export function createHub(opts: HubOptions = {}): StateHub {
   const home = opts.home ?? caddisHome();
   const now = opts.now ?? Date.now;
+  const ownerRepo = opts.ownerRepo ?? ((p: string) => isOwnerRepo(p));
 
   const repoPaths = (): string[] => {
     const cfg = readConfig(home).value;
@@ -304,7 +308,7 @@ export function createHub(opts: HubOptions = {}): StateHub {
     const add = (p: string): void => {
       const n = normalizeRepoPath(p);
       const k = repoKey(n);
-      if (hidden.has(k) || seen.has(k)) return;
+      if (hidden.has(k) || seen.has(k) || !ownerRepo(n)) return;
       seen.add(k);
       out.push(n);
     };
@@ -353,7 +357,7 @@ export function createHub(opts: HubOptions = {}): StateHub {
   /** Add the repo of every live session to the registry (design section 4). */
   const registerSessionRepos = (): void => {
     const sessions = agents.get().data ?? [];
-    const paths = sessions.map((s) => s.repo_path).filter((p): p is string => typeof p === 'string' && p !== '');
+    const paths = sessions.map((s) => s.repo_path).filter((p): p is string => typeof p === 'string' && p !== '' && ownerRepo(p));
     if (!paths.length) return;
     try {
       // A corrupt registry is not overwritten: addRepos returns its error and writes nothing.
@@ -540,7 +544,10 @@ export function createHub(opts: HubOptions = {}): StateHub {
       },
       update_needed: col.update_needed || coord.some((c) => c.update_needed),
       repos,
-      sessions: ag.data ?? [],
+      sessions: (ag.data ?? []).filter((s) => !s.repo_path || ownerRepo(s.repo_path)).map((s) => {
+        const live = s.repo_path ? readLive(s.repo_path, s.session_id, s.cwd) : null;
+        return live ? { ...s, live } : s;
+      }),
       spend: col.data?.spend ?? null,
       guide: col.data?.guide ?? null,
       github_rate: gh.data?.rate ?? {},

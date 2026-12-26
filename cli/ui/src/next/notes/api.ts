@@ -47,11 +47,13 @@ async function call<T>(method: string, path: string, body?: NoteInput): Promise<
   return data;
 }
 
-const at = (id: string): string => `/api/notes/${encodeURIComponent(id)}`;
-export const getNotes = (): Promise<NoteList> => call('GET', '/api/notes');
-export const addNote = (input: NoteInput): Promise<unknown> => call('POST', '/api/notes', input);
+/** The items that the owner put away are notes in a store of their own. */
+export type Store = 'notes' | 'hidden';
+const at = (id: string, store: Store = 'notes'): string => `/api/${store}/${encodeURIComponent(id)}`;
+export const getNotes = (store: Store = 'notes'): Promise<NoteList> => call('GET', `/api/${store}`);
+export const addNote = (input: NoteInput, store: Store = 'notes'): Promise<unknown> => call('POST', `/api/${store}`, input);
 export const changeNote = (id: string, input: NoteInput): Promise<unknown> => call('PUT', at(id), input);
-export const deleteNote = (id: string): Promise<unknown> => call('DELETE', at(id));
+export const deleteNote = (id: string, store: Store = 'notes'): Promise<unknown> => call('DELETE', at(id, store));
 export const restoreNote = (id: string): Promise<unknown> => call('POST', `${at(id)}/restore`);
 
 export interface Notes {
@@ -65,18 +67,18 @@ export interface Notes {
 
 const reason = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-export function useNotes(): Notes {
+export function useNotes(store: Store = 'notes'): Notes {
   const [list, setList] = useState<NoteList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const reload = useCallback(async () => {
     try {
-      const next = await getNotes();
+      const next = await getNotes(store);
       setList(next);
       setError(null);
     } catch (e) {
       setError(reason(e));
     }
-  }, []);
+  }, [store]);
   useEffect(() => void reload(), [reload]);
   const run = useCallback(
     async (work: () => Promise<unknown>) => {

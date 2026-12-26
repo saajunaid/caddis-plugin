@@ -1,8 +1,9 @@
-import { repoLabel, samePath } from '../inbox/derive';
+import { repoLabel } from '../inbox/derive';
 import type { HubState } from '../types';
 import type { Approved, Checks, PlanView, PrTimes, PrView, Status, WaitItem } from './model';
 import { itemHref, planHref, stageHref } from './route';
 import { ageText, clockText, dayText, isToday, plural, repoName } from './text';
+import type { Chat } from './work';
 
 /** The seven stages of the pipeline and the cards that stand in them. */
 export type StageId = 'plan' | 'code' | 'tests' | 'review' | 'merge' | 'prod' | 'done';
@@ -58,61 +59,67 @@ export function prNote(pr: PrView): string {
   return pass > 0 ? 'Checks are green' : 'No checks yet';
 }
 
-const BUSY = new Set(['busy', 'running', 'working']);
+/** The cards of a stage that count: a paused one stands at the back, and no number holds it. */
+export const activeIn = <T extends { stage: string; status: Status }>(cards: T[], stage: string): T[] =>
+  cards.filter((c) => c.stage === stage && c.status !== 'pause');
+
 const APPROVED = 'Approved by you';
 
 interface Input {
   state: HubState;
   plans: PlanView[];
   prs: PrView[];
+  chats: Chat[];
+  /** What needs the owner now. */
   waiting: WaitItem[];
+  /** The ids of everything that has an item page. */
+  items: Set<string>;
+  isOld: (iso: string | null) => boolean;
   approved: Approved;
   now: number;
 }
 
 /** Steps that no open pull request shows: the PR card tells more. */
-function stepCards({ state, plans, now }: Input): Card[] {
+function stepCards({ plans, prs, now }: Input): Card[] {
   return plans.flatMap((p) =>
     p.steps.flatMap((s): Card[] => {
-      if (s.status !== 'todo' && s.status !== 'run') return [];
-      const run = s.status === 'run';
-      const busy = state.sessions.filter((x) => BUSY.has(x.status) && samePath(x.repo_path, p.repoPath)).length;
-      const idle = p.changedAt ? `No change since ${dayText(p.changedAt)}` : 'No session works in this repo';
-      const sub = !run ? p.name : busy > 0 ? `${plural(busy, 'session')} ${busy === 1 ? 'works' : 'work'} in ${repoName(p.repo)}` : idle;
+      if (s.status !== 'todo' && s.status !== 'run' && s.status !== 'pause') return [];
+      const todo = s.status === 'todo';
+      if (!todo && !s.chat && overlayOf(p, prs)?.draft === false) return [];
       return [{
-        id: `step:${p.id}#${s.key}`, stage: run ? 'code' : 'plan', status: s.status, label: `Phase ${s.key}`, title: s.title, sub,
-        changedAt: isToday(p.changedAt, now) || run ? p.changedAt : null, href: planHref(p.id, s.key), checks: null, times: null,
+        id: `step:${p.id}#${s.key}`, stage: todo ? 'plan' : 'code', status: s.status, label: `Phase ${s.key}`, title: s.title, sub: s.note ?? p.name,
+        changedAt: isToday(p.changedAt, now) || !todo ? p.changedAt : null, href: planHref(p.id, s.key), checks: null, times: null,
       }];
     }),
   );
 }
+/** The open pull request whose branch gives the states of a plan. A step that runs shows a draft; one that is no draft has its own card. */
+const overlayOf = (p: PlanView, prs: PrView[]): PrView | undefined =>
+  prs.find((x) => x.repo === p.repo && x.number === p.overlay?.pr && x.stage !== 'done');
 
-/** Sessions that work in a repo with no running step: real work that no plan shows. */
-function sessionCards({ state, plans }: Input): Card[] {
-  return state.sessions
-    .filter((s) => BUSY.has(s.status) && !plans.some((p) => samePath(p.repoPath, s.repo_path) && p.steps.some((x) => x.status === 'run')))
-    .map((s) => {
-      const repo = state.repos.find((r) => samePath(r.path, s.repo_path));
-      return {
-        id: `session:${s.session_id}`, stage: 'code', status: 'run', label: 'Session', title: s.name ?? s.session_id.slice(0, 8),
-        sub: repo ? `Works in ${repoName(repoLabel(repo))}` : 'No repo', changedAt: null, href: stageHref('code'), checks: null, times: null,
-      };
-    });
-}
+/** Busy chats that no step card shows: real work that no plan names. */
+const chatCards = ({ chats }: Input): Card[] =>
+  chats.filter((c) => c.state === 'run' && !c.onStep).map((c) => ({
+    id: `session:${c.id}`, stage: 'code', status: 'run', label: `Chat in ${repoName(c.repo)}`, title: c.name, sub: c.text,
+    changedAt: null, href: c.href ?? stageHref('code'), checks: null, times: null,
+  }));
 
-function prCards({ prs, waiting, now }: Input): Card[] {
+function prCards({ plans, prs, waiting, items, isOld, now }: Input): Card[] {
   const waits = new Set(waiting.map((w) => w.id));
+  const shown = new Set(plans.filter((p) => p.steps.some((s) => s.status === 'run')).map((p) => overlayOf(p, prs)).filter((x) => x?.draft).map((x) => x!.id));
   return prs
-    .filter((p) => p.stage !== 'done' || isToday(p.times.merged, now))
+    .filter((p) => (p.stage !== 'done' || isToday(p.times.merged, now)) && !shown.has(p.id))
     .map((p) => {
       const mine = waits.has(p.id);
       const done = p.stage === 'done';
-      const sub = done ? `Merged ${clockText(p.times.merged)}` : mine ? [repoName(p.repo), ageText(p.times.opened, now)].filter(Boolean).join(', ') : prNote(p);
+      const old = !done && !mine && isOld(p.updatedAt);
+      const sub = old ? `No change since ${dayText(p.updatedAt)}` : done ? `Merged ${clockText(p.times.merged)}` : mine ? [repoName(p.repo), ageText(p.times.opened, now)].filter(Boolean).join(', ') : prNote(p);
       const step = p.step ? `, phase ${p.step.key}` : p.draft ? ', draft' : '';
-      const status: Status = done ? 'done' : mine ? 'you' : p.stage === 'tests' ? 'run' : 'review';
+      const status: Status = old ? 'pause' : done ? 'done' : mine ? 'you' : p.stage === 'tests' ? 'run' : 'review';
       return {
         id: p.id, stage: p.stage, status, label: `#${p.number}${step}`, title: p.title, sub, changedAt: p.updatedAt,
-        href: mine ? itemHref(p.id) : p.step ? planHref(p.step.plan, p.step.key) : p.url, checks: done || mine ? null : p.checks, times: p.times,
+        href: items.has(p.id) ? itemHref(p.id) : p.step ? planHref(p.step.plan, p.step.key) : p.url,
+        checks: done || mine || old ? null : p.checks, times: p.times,
       };
     });
 }
@@ -143,8 +150,8 @@ function releaseCards({ state, waiting, approved, now }: Input): Card[] {
   ];
 }
 
-/** All cards, the newest change first inside a stage. Cards with no time keep the order of their source. */
+/** All cards, the newest change first inside a stage, and the paused ones behind. Cards with no time keep the order of their source. */
 export function buildCards(input: Input): Card[] {
-  const cards = [...releaseCards(input), ...prCards(input), ...stepCards(input), ...sessionCards(input)];
-  return cards.sort((a, b) => (b.changedAt ?? '').localeCompare(a.changedAt ?? ''));
+  const cards = [...releaseCards(input), ...prCards(input), ...chatCards(input), ...stepCards(input)];
+  return cards.sort((a, b) => Number(a.status === 'pause') - Number(b.status === 'pause') || (b.changedAt ?? '').localeCompare(a.changedAt ?? ''));
 }

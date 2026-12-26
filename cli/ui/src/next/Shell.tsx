@@ -210,7 +210,7 @@ export function Shell(): JSX.Element {
       {search && (
         <Suspense fallback={null}><Search onClose={() => setSearch(false)} onTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')} /></Suspense>
       )}
-      <div id="toast" role="status" aria-live="polite" className={toast ? 'on' : ''}><span>{toast}</span></div>
+      <div id="toast" role="status" aria-live="polite" className={toast ? 'on' : ''}><span>{toast?.text}</span>{toast?.undo && <button type="button" onClick={toast.undo}>Undo</button>}</div>
     </>
   );
 }

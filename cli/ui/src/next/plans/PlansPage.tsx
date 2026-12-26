@@ -17,7 +17,7 @@ interface Row {
 function openLine(steps: Step[]): string {
   const step = currentStep(steps);
   if (!step) return 'Every step is done';
-  const lead = { you: 'Waits for you', review: 'In review', run: 'Running', block: 'Blocked', todo: 'Next', done: 'Done' }[step.now];
+  const lead = { you: 'Waits for you', review: 'In review', run: 'Running', pause: 'Paused', block: 'Blocked', todo: 'Next', done: 'Done' }[step.now];
   return `${lead}: phase ${step.key}, ${step.title}`;
 }
 
