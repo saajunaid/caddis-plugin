@@ -55,6 +55,7 @@ import os
 import posixpath
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -1098,8 +1099,8 @@ def _ga_inside(path: str, folder: str) -> bool:
 
 
 def _ga_cd(cwd: str | None, path: str) -> str | None:
-    """The cwd after `cd path` or `git -C path`; None (unknown) when either is unknown."""
-    if cwd is None or not path or _ga_sep(path):
+    """The cwd after `cd path` or `git -C path`; None (unknown) when either is unknown (a _VAR_MARK path too)."""
+    if cwd is None or not path or _ga_sep(path) or _VAR_MARK in path or _CMD_VAR.search(path):
         return None
     return os.path.join(cwd, os.path.expanduser(path))
 
@@ -1608,6 +1609,7 @@ _PUBLISH_TOOLS = frozenset({"git", "gh", "npm", "pnpm", "yarn", "npx", "twine", 
 _GH_VALUE_FLAGS = {"-R", "--repo", "-H", "--header", "-q", "--jq", "-t", "--template", "-p", "--preview",
                    "--hostname", "--cache"}
 _GH_FIELD_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}
+_GH_BOOL_SHORT = "i"  # gh api's one boolean short flag (--include); pflag lets it lead a bundle: `-iX PUT`, `-iF k=v`
 _GIT_PUSHES = {"push", "send-pack", "http-push"}  # `git subtree push` is checked on its own
 _GH_WRITES = [["pr", "merge"], ["pr", "create"], ["pr", "comment"], ["issue", "create"], ["issue", "comment"],
               ["repo", "create"], ["repo", "delete"], ["repo", "edit"], ["repo", "rename"], ["repo", "archive"],
@@ -1630,16 +1632,24 @@ def _publish_allowed_headless() -> bool:
     return str(os.environ.get(f"{_ENV_PREFIX}_ALLOW_PUBLISH", "")).strip() == "1"
 
 
-def _gh_publish(args: list[str]) -> str:
-    """The gh call that publishes, or '': pr merge/create, release, workflow run, and a write through gh api."""
-    words, method, fields, i = [], "", False, 0
+def _gh_args(args: list[str]) -> tuple[list[str], str, list[tuple[str, str]]]:
+    """A gh call's arguments read once: (words, method, fields). `words` are the arguments that are neither a flag
+    nor a flag value, in lower case (`api`, the endpoint); `method` is the -X/--method value ('' when none, '?' when
+    the flag has no value); `fields` holds each -f/-F/--field/--raw-field/--input as (flag, value)."""
+    words, method, fields, i = [], "", [], 0
     while i < len(args):
         arg = args[i]
+        if len(arg) > 2 and arg[0] == "-" and arg[1] in _GH_BOOL_SHORT:  # a short-flag bundle: read what follows -i
+            arg = "-" + arg[1:].lstrip(_GH_BOOL_SHORT)
+            if arg == "-":
+                i += 1
+                continue
         if arg in ("-X", "--method"):
             method, i = (args[i + 1] if i + 1 < len(args) else "?"), i + 2
             continue
         if arg in _GH_FIELD_FLAGS:
-            fields, i = True, i + 2
+            fields.append((arg, args[i + 1] if i + 1 < len(args) else ""))
+            i += 2
             continue
         if arg in _GH_VALUE_FLAGS:
             i += 2
@@ -1648,11 +1658,19 @@ def _gh_publish(args: list[str]) -> str:
             method = arg.split("=", 1)[1]
         elif arg.startswith("-X"):
             method = arg[2:]
-        elif arg.startswith(("--field=", "--raw-field=", "--input=")) or arg[:2] in ("-f", "-F"):
-            fields = True
+        elif arg.startswith(("--field=", "--raw-field=", "--input=")):
+            fields.append(tuple(arg.split("=", 1)))
+        elif arg[:2] in ("-f", "-F"):
+            fields.append((arg[:2], arg[2:]))
         elif not arg.startswith("-"):
             words.append(arg.lower())
         i += 1
+    return words, method, fields
+
+
+def _gh_publish(args: list[str]) -> str:
+    """The gh call that publishes, or '': pr merge/create, release, workflow run, and a write through gh api."""
+    words, method, fields = _gh_args(args)
     if words[:2] in _GH_WRITES:
         return f"gh {words[0]} {words[1]}"
     if words[:1] == ["release"]:
@@ -1723,6 +1741,153 @@ def _headless_publish_safe(text: str) -> str:
         return ""
     try:
         return headless_publish_reason(text)
+    except Exception:  # noqa: BLE001 - fail open for this rule only; the other rules still run
+        return ""
+
+
+# ── no agent writes to rulesets, branch protection or environments ──
+# Agents use an org-admin GitHub login, so an agent could change the `main` ruleset, the merge queue or a `production`
+# environment that are meant to control it. This rule denies an agent `gh api` WRITE to those objects, in every
+# session (interactive and headless; CADDIS_ALLOW_PUBLISH does not lift it). Reads stay free, and so do
+# `gh ruleset list/view/check`. The owner runs a planned change in their own shell (`! <command>` in Claude Code),
+# which the guard does not see. A write is -X/--method with any value but GET or, with no method, a field or --input
+# (gh then sends POST). Paths: repos/<o>/<r>/rulesets, orgs/<o>/rulesets, repos/<o>/<r>/branches/<b>/protection and
+# repos/<o>/<r>/environments, each with every sub-path, with or without a leading `/`, as a full URL, or with the gh
+# placeholders {owner}/{repo}/{branch} or a shell variable in place of a segment; dot segments are resolved and a
+# `-i` short-flag bundle (`-iX PUT`) is read. `gh api graphql` denies when its query names a mutation on these
+# objects; a query in a file (`-F query=@path`, the `query` string of an `--input` JSON body) is read, and a file the
+# guard cannot read denies (fail closed): missing, too big, not JSON, or behind a shell variable or a `cd $VAR`.
+# The gh reading (_gh_args) and the tokenizer (_tool_calls) are the ones the publish rule uses. Known limits (it
+# catches accidents; a limited agent token is the boundary): a gh alias, curl or a script that calls the API, a query
+# in a shell variable, `repositories/<id>/...` paths and a URL-encoded path are not read.
+_WHY_RULE_WRITE = ("{what} changes a ruleset, branch protection or an environment; that needs the owner. Ask the "
+                   "owner to run it in their own shell: `! <command>`")
+_RULE_PATH = re.compile(r"(?:repos/[^/]+/[^/]+/(?:rulesets|environments)|orgs/[^/]+/rulesets"
+                        r"|repos/[^/]+/[^/]+/branches/.+/protection)(?:/|$)")
+_RULE_MUTATION_NAMED = re.compile(r"\b(?:create|update|delete)(?:BranchProtectionRule|RepositoryRuleset|Environment)\b",
+                                  re.I)
+_RULE_WORD = re.compile(r"\b\w*(?:ruleset|branchprotection|environment)\w*", re.I)
+_GQL_GAP = re.compile(r"[\s,]*(\(|#|\Z)")  # what follows a name on its line: "(", a comment or the line end
+_GQL_MUTATION = re.compile(r"\bmutation\b", re.I)
+_GH_PLACEHOLDER = re.compile(r"\{(\w+)\}")
+_API_HOST = re.compile(r"^[a-z][a-z0-9+.-]*://[^/]+/")
+_GHES_PREFIX = re.compile(r"^api/v3(?:/|$)")  # a GitHub Enterprise Server REST URL, read after normpath
+_GQL_ENDPOINTS = ("graphql", "api/graphql")  # api/graphql: a GitHub Enterprise Server URL
+_GQL_FILE_MAX = 1_000_000
+# A shell variable (`$X`, `${X}`, `$env:X`) becomes this mark + its name before the tokenizer runs, so `repos/$O/...`
+# stays one word. A cd target or a query file path with the mark is unknown: cwd None, and the file denies.
+_VAR_MARK = "\u2063"
+_CMD_VAR = re.compile(r"%\w+%")  # a cmd variable in a file path: unknown too
+
+
+def _gh_endpoint(word: str) -> str:
+    """The REST path of a `gh api` endpoint: no scheme or host, no query, dot segments resolved, no `/` at either end
+    (words are lower)."""
+    path, url = _API_HOST.subn("", word.strip())
+    path = path.split("?", 1)[0].split("#", 1)[0].strip("/")
+    path = re.sub(r"^(?:\.\.?(?:/|$))+", "", posixpath.normpath(path) if path else "").strip("/")
+    return _GHES_PREFIX.sub("", path) if url else path
+
+
+def _rule_mutation(query: str) -> str:
+    """The first name with Ruleset, BranchProtection or Environment that has arguments: a "(" after it, with only
+    spaces, commas and comments between. Else ''. Read from the last line up, so a long text takes linear time."""
+    found, opens = "", False  # opens: the text below starts with "(", spaces, commas and comments aside
+    for line in reversed(re.split(r"[\r\n]", query)):
+        for word in _RULE_WORD.finditer(line):
+            gap = _GQL_GAP.match(line, word.end())
+            if gap and (gap.group(1) == "(" or opens):
+                found = word.group(0)
+                break
+        lead = _GQL_GAP.match(line)
+        opens = bool(lead) and (lead.group(1) == "(" or opens)
+    return found
+
+
+def _gql_file(path: str, cwd: str | None) -> str | None:
+    """The text of a GraphQL query file, or None when the guard cannot read it all (stdin, a shell variable, an
+    unknown cwd, no file, anything but a regular file, a file over _GQL_FILE_MAX)."""
+    if not path or path == "-" or _VAR_MARK in path or _CMD_VAR.search(path):
+        return None
+    path = os.path.expanduser(path)
+    if not os.path.isabs(path):
+        if cwd is None:
+            return None
+        path = os.path.join(cwd, path)
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):  # a folder, FIFO or device (CON, /dev/stdin) could hang the hook
+            return None
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read(_GQL_FILE_MAX + 1)
+    except (OSError, ValueError):
+        return None
+    return text if len(text) <= _GQL_FILE_MAX else None
+
+
+def _gql_body(path: str, cwd: str | None) -> str | None:
+    r"""The `query` string of an `--input` JSON body, or None when the file cannot be read, is not JSON, or its
+    `query` is not a string. Decoded, so a JSON escape (`\nmutation`, `\u0028`) cannot hide a mutation."""
+    text = _gql_file(path, cwd)
+    try:
+        body = json.loads(text) if text is not None else None
+    except ValueError:
+        return None
+    query = body.get("query") if isinstance(body, dict) else None
+    return query if isinstance(query, str) else None
+
+
+def _gql_texts(fields: list[tuple[str, str]], cwd: str | None) -> list[str] | None:
+    """The GraphQL text a `gh api graphql` call sends: each `query` field (gh sends every other field as a variable),
+    a `-F query=@file` file (`-f` sends `@file` as text) and an `--input` body. None when a file cannot be read."""
+    texts = []
+    for flag, value in fields:
+        if flag == "--input":
+            text = _gql_body(value, cwd)
+        else:
+            key, _sep, text = value.partition("=")
+            if key.strip().lower() != "query":
+                continue
+            if flag in ("-F", "--field") and text.startswith("@"):
+                text = _gql_file(text[1:], cwd)
+        if text is None:
+            return None
+        texts.append(text)
+    return texts
+
+
+def gh_rule_write_reason(command: str, root: str | None = None) -> str:
+    """The deny reason when `command` holds a `gh api` write to a ruleset, branch protection or an environment, else
+    ''. `root` is the cwd the command runs in; a relative query file resolves against it (after any `cd`)."""
+    # `{owner}` and `$O` would end a token: placeholders lose their braces, variables become _VAR_MARK + name.
+    text = _SHELL_VAR.sub(lambda m: _VAR_MARK + m.group(1), _GH_PLACEHOLDER.sub(r"\1", command))
+    for _name, cwd, _sub, args in _tool_calls(text, root, frozenset({"gh"})):
+        words, method, fields = _gh_args(args)
+        if words[:1] != ["api"] or len(words) < 2:
+            continue
+        path = _gh_endpoint(words[1]).replace(_VAR_MARK, "$")
+        if path in _GQL_ENDPOINTS:
+            texts = _gql_texts(fields, cwd)
+            if texts is None:
+                return _WHY_RULE_WRITE.format(what="`gh api graphql` with a query file the guard cannot read")
+            for query in texts:
+                if not _GQL_MUTATION.search(query):
+                    continue
+                named = _RULE_MUTATION_NAMED.search(query)
+                name = named.group(0) if named else _rule_mutation(query)
+                if name:
+                    return _WHY_RULE_WRITE.format(what=f"`gh api graphql` mutation {name}")
+            continue
+        verb = method.strip().lstrip("=").upper() or ("POST" if fields else "GET")
+        if verb != "GET" and _RULE_PATH.match(path):
+            return _WHY_RULE_WRITE.format(what=f"`gh api -X {verb} {path}`")
+    return ""
+
+
+def _gh_rule_write_safe(text: str, root: str | None) -> str:
+    """gh_rule_write_reason, or '' on an internal error: as for staging and publish, one rule must never switch off
+    the rest of the guard (an unreadable query file is not an error; it denies)."""
+    try:
+        return gh_rule_write_reason(text, root)
     except Exception:  # noqa: BLE001 - fail open for this rule only; the other rules still run
         return ""
 
@@ -2381,6 +2546,9 @@ def classify_bash(command: str, root: str | None = None) -> tuple[str, str]:
     _staging = _git_staging_safe(data_free, os.getcwd() if root is None else root)
     if _staging:
         return "deny", _staging
+    _rule_write = _gh_rule_write_safe(data_free, os.getcwd() if root is None else root)
+    if _rule_write:  # every session: the runner's CADDIS_ALLOW_PUBLISH does not lift it
+        return "deny", _rule_write
     _publish = _headless_publish_safe(data_free)
     if _publish:
         return "deny", _publish
