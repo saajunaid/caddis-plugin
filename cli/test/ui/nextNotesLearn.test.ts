@@ -400,7 +400,12 @@ describe('learn', () => {
     cleanup();
     setHub({}, '#/learn/map');
     render(createElement(LearnPage));
-    expect(screen.getByRole('link', { name: 'Open it on the present hub' }).getAttribute('href')).toBe('/#/guide/map');
+    expect(screen.getByTestId('guide-map-sheet')).toBeTruthy();
+    cleanup();
+    setHub({}, '#/learn/wall-poster');
+    render(createElement(LearnPage));
+    expect(screen.getByTestId('guide-wall-sheet')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Print' })).toBeTruthy();
   });
 
   it('keeps the list and says so for a guide that is not there', () => {

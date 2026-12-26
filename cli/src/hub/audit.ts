@@ -1,6 +1,6 @@
 /**
  * The audit tail (R51): the last lines of `<hub>/audit.jsonl`, read only.
- * The hub action route writes the file (R35). Activity shows these lines as owner actions.
+ * The hub action route writes the file (R35). The inbox history reads these lines as owner actions.
  * Each line is cut down to the keys below, so a stray key never reaches the browser.
  */
 import { statSync } from 'node:fs';

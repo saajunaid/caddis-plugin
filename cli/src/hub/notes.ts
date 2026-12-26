@@ -1,5 +1,5 @@
 /**
- * The notes of the new hub: one Markdown file per note in `<caddis home>/.caddis/notes/`, written by the hub only.
+ * The notes of the hub: one Markdown file per note in `<caddis home>/.caddis/notes/`, written by the hub only.
  * The server makes every file name, so a page can name a note but never a path. A link is refused, the folder and the
  * files alike. A session can read the folder; the hub gives the text to no session.
  */

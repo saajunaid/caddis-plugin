@@ -165,12 +165,6 @@ export function queueOf(repo: RepoState): QueueEntry[] {
   return out;
 }
 
-/** The PR number a coordinator is merging, from `merging_now` (a number or an object with `pr`). */
-export function mergingPr(repo: RepoState): number | null {
-  const m = repo.coordinator?.merging_now;
-  return num(m) ?? num(rec(m).pr);
-}
-
 function ownerSessions(sessions: SessionEntry[]): SessionEntry[] {
   const seen = new Set<string>();
   const out: SessionEntry[] = [];

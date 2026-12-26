@@ -2,14 +2,13 @@ import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { Guide } from '../../ui/src/guide/Guide';
+import { WallPoster } from '../../ui/src/next/learn/WallPoster';
 import { anchorId, type Guide as GuideData } from '../../ui/src/guide/model';
 import { wallBlurb, wallModel } from '../../ui/src/guide/wall';
 
 const base = JSON.parse(
   readFileSync(new URL('../fixtures/hub-state/guide.json', import.meta.url), 'utf8')
 ).guide as GuideData;
-const versions = { hub: '0.0.1', pool: null, plugin: null };
 
 const cmd = (name: string, stage: string, daily = false, hint = '', noArgs = true, description = `Does ${name}. More text.`) => ({
   name,
@@ -119,12 +118,10 @@ describe('wallModel', () => {
   });
 });
 
-describe('Wall poster tab', () => {
-  const render = (guide: unknown): string =>
-    renderToStaticMarkup(createElement(Guide, { guide, versions, tab: 'wall', item: null }));
+describe('the wall poster', () => {
+  const html = renderToStaticMarkup(createElement(WallPoster, { guide: fixture }));
 
   it('renders the sheet with a command per row and the stats from the data', () => {
-    const html = render(fixture);
     expect(html).toContain('data-testid="guide-wall"');
     for (const c of fixture.commands) expect(html).toContain(`/${c.name}`);
     for (const a of fixture.agents) expect(html).toContain(a.name);
@@ -132,15 +129,8 @@ describe('Wall poster tab', () => {
     expect(html).toMatch(new RegExp(`<b>${fixture.commands.length}</b>\\s*commands`));
   });
 
-  it('marks the wall tab selected and links it at #/guide/wall', () => {
-    const html = render(fixture);
-    expect(html).toMatch(/href="#\/guide\/wall"[^>]*aria-selected="true"/);
-    expect(html).toMatch(/href="#\/guide"[^>]*aria-selected="false"/);
-  });
-
-  it('shows the missing state, not a crash, when the guide has no data', () => {
-    const html = render(null);
-    expect(html).toContain('data-testid="guide-state"');
-    expect(html).not.toContain('data-testid="guide-wall"');
+  it('links a name to its entry in Learn', () => {
+    expect(html).toContain(`href="#/learn/commands/${anchorId('command', 'feature-plan')}"`);
+    expect(html).toContain(`href="#/learn/agents/${anchorId('agent', 'tester')}"`);
   });
 });

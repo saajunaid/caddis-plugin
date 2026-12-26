@@ -7,10 +7,11 @@ import { useHub, type Hub } from './hub';
 import { Icon, type IconName } from './icons';
 import { useRobot } from './robot/robot';
 import { go, itemHref, type Page } from './route';
-import { Boundary } from './states';
+import { Boundary, Outdated } from './states';
 import { clockText } from './text';
 import { StageDrawer } from './today/StageDrawer';
 import { Today, ViewButton } from './today/Today';
+import { useSync, type SyncApi } from './useSync';
 
 const PAGES: Record<Exclude<Page, 'today'>, React.LazyExoticComponent<() => JSX.Element>> = {
   item: lazy(() => import('./item/ItemPage')),
@@ -66,7 +67,7 @@ function EffectsMenu({ onClose }: { onClose: () => void }): JSX.Element {
   );
 }
 
-function Top({ onTheme, onSearch }: { onTheme: () => void; onSearch: () => void }): JSX.Element {
+function Top({ sync, onTheme, onSearch }: { sync: SyncApi; onTheme: () => void; onSearch: () => void }): JSX.Element {
   const { route, model, prefs } = useHub();
   const [menu, setMenu] = useState(false);
   const closeMenu = useRef(() => setMenu(false)).current;
@@ -90,6 +91,9 @@ function Top({ onTheme, onSearch }: { onTheme: () => void; onSearch: () => void 
       </nav>
       <div className="r">
         <span className="now" data-testid="read-at">Read at {clockText(model.readAt)}</span>
+        <button type="button" className="tb syn" data-testid="sync-now" aria-label={sync.syncing ? 'Syncing' : 'Sync now'} onClick={sync.run} disabled={sync.syncing} aria-busy={sync.syncing}>
+          <Icon name="sync" plain /><span>{sync.syncing ? 'Syncing…' : 'Sync now'}</span>
+        </button>
         {route.page === 'today' && <ViewButton />}
         <button type="button" className="tb fnd" onClick={onSearch} aria-label="Search, Control K"><Icon name="find" plain /><span>Search</span><kbd>Ctrl K</kbd></button>
         <button type="button" className="tb fxb" onClick={() => setMenu(!menu)} aria-haspopup="dialog" aria-expanded={menu} aria-label={`${effects}. Change`}>
@@ -146,6 +150,7 @@ export function Shell(): JSX.Element {
   const [search, setSearch] = useState(false);
   const theme = choice === 'light' || (choice === 'system' && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
   const press = useRef<Press | null>(null);
+  const sync = useSync(hub.refresh);
   const page = route.page;
 
   useRobot(theme);
@@ -193,8 +198,10 @@ export function Shell(): JSX.Element {
   return (
     <>
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
-      <Top onTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')} onSearch={() => setSearch(true)} />
+      <Top sync={sync} onTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')} onSearch={() => setSearch(true)} />
       <main id="main" tabIndex={-1} className={`pg-${page}`}>
+        {sync.error && <div className="gaps" role="status" data-testid="sync-error"><Icon name="block" plain /><span>Sync failed: {sync.error} Showing the last data.</span></div>}
+        <Outdated />
         <Boundary>
           {PageView ? (
             <Suspense fallback={<p className="place">Loading…</p>}><PageView /><Unfold page={page} press={press} /></Suspense>

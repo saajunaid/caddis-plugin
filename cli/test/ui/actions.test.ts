@@ -4,13 +4,12 @@ import {
   disabledReason,
   ownerDisabledReason,
   ownerSpecs,
-  queueSpecs,
   requestFor,
   requestText,
   statusLine,
+  type ActionSpec,
 } from '../../ui/src/actions/model';
 import { deriveInbox } from '../../ui/src/inbox/derive';
-import { quotaLow, quotaLowest } from '../../ui/src/shell/format';
 import type { HubState, OwnerItem, RepoState, RequestView } from '../../ui/src/types';
 
 const load = (name: string): HubState =>
@@ -23,6 +22,11 @@ function shop(): RepoState {
   r.actions = { enabled: true, code: 'ok', reason: null };
   return r;
 }
+
+/** A button of one queued pull request, as the hub builds it. */
+const spec = (action: 'hold' | 'hotfix'): ActionSpec => ({
+  key: `acme__shop:${action}:215`, label: action === 'hold' ? 'Hold' : 'Mark hotfix', body: { repo_id: 'acme__shop', action, pr: 215, head_sha: SHA },
+});
 
 const view = (over: Partial<RequestView>): RequestView => ({
   id: 'r1',
@@ -39,24 +43,6 @@ const view = (over: Partial<RequestView>): RequestView => ({
 });
 
 describe('which buttons an item gets', () => {
-  it('a queue item gets hotfix or unhotfix, and hold or release', () => {
-    const r = shop();
-    const plain = queueSpecs(r, { pr: 213, headSha: SHA, hotfix: false, held: false });
-    expect(plain.map((s) => s.body.action)).toEqual(['hotfix', 'hold']);
-    expect(plain[0]!.body).toEqual({ repo_id: 'acme__shop', action: 'hotfix', pr: 213, head_sha: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA213' });
-    const flagged = queueSpecs(r, { pr: 215, headSha: SHA, hotfix: true, held: true });
-    expect(flagged.map((s) => s.label)).toEqual(['Unmark hotfix', 'Release']);
-  });
-
-  it('a queue item sends the current GitHub head, not the queue head that lags a push', () => {
-    const r = shop();
-    const old = 'B'.repeat(40);
-    const [hot] = queueSpecs(r, { pr: 213, headSha: old, hotfix: false, held: false });
-    expect(hot!.body.head_sha).toBe('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA213');
-    const [gone] = queueSpecs(r, { pr: 999, headSha: old, hotfix: false, held: false });
-    expect(gone!.body.head_sha).toBe(old);
-  });
-
   it('an owner item for a PR that is not queued has its buttons off with the reason', () => {
     const r = shop();
     const item: OwnerItem = { id: 'ask:1', what: 'w', pr: 216, head_sha: null, source: 'coordinator', recommendation: null, from: null, since: null };
@@ -65,13 +51,6 @@ describe('which buttons an item gets', () => {
     expect(ownerDisabledReason(r, { ...item, pr: null })).toBeNull();
     r.actions = { enabled: false, code: 'no_coordinator', reason: 'The coordinator stopped.' };
     expect(ownerDisabledReason(r, item)).toBe('The coordinator stopped.');
-  });
-
-  it('no repo id or no head gives no buttons', () => {
-    const r = shop();
-    expect(queueSpecs(r, { pr: 1, headSha: '', hotfix: false, held: false })).toEqual([]);
-    delete r.repo_id;
-    expect(queueSpecs(r, { pr: 1, headSha: SHA, hotfix: false, held: false })).toEqual([]);
   });
 
   it('an owner item gets approve and decline with its what; a PR item takes the current head', () => {
@@ -118,24 +97,24 @@ describe('request lifecycle text (R38)', () => {
       view({ id: 'c', action: 'hotfix', status: 'requested' }),
       view({ id: 'd', action: 'hold', pr: 213 }),
     ];
-    const [hot, hold] = queueSpecs(r, { pr: 215, headSha: SHA, hotfix: false, held: false });
-    expect(requestFor(r, hold!)!.id).toBe('b');
-    expect(requestFor(r, hot!)!.id).toBe('c');
+    const [hot, hold] = [spec('hotfix'), spec('hold')];
+    expect(requestFor(r, hold)!.id).toBe('b');
+    expect(requestFor(r, hot)!.id).toBe('c');
   });
 
   it('the local click shows first, then the server view once it has the request', () => {
     const r = shop();
-    const [, hold] = queueSpecs(r, { pr: 215, headSha: SHA, hotfix: false, held: false });
-    expect(statusLine(r, hold!, undefined)).toBeNull();
-    expect(statusLine(r, hold!, { status: 'sending', reason: null, requestId: null, at: 0 })!.text).toBe('Hold: sending...');
-    expect(statusLine(r, hold!, { status: 'refused', reason: 'The head of PR #215 moved.', requestId: null, at: 0 })).toEqual({
+    const hold = spec('hold');
+    expect(statusLine(r, hold, undefined)).toBeNull();
+    expect(statusLine(r, hold, { status: 'sending', reason: null, requestId: null, at: 0 })!.text).toBe('Hold: sending...');
+    expect(statusLine(r, hold, { status: 'refused', reason: 'The head of PR #215 moved.', requestId: null, at: 0 })).toEqual({
       text: 'Hold: refused. The head of PR #215 moved.',
       tone: 'bad',
     });
     const sent = { status: 'sent' as const, reason: null, requestId: 'new', at: 0 };
-    expect(statusLine(r, hold!, sent)!.text).toBe('Hold: requested. Waiting for the coordinator.');
+    expect(statusLine(r, hold, sent)!.text).toBe('Hold: requested. Waiting for the coordinator.');
     r.coordinator!.requests = [view({ id: 'new', status: 'done' })];
-    expect(statusLine(r, hold!, sent)).toEqual({ text: 'Hold: done.', tone: 'good' });
+    expect(statusLine(r, hold, sent)).toEqual({ text: 'Hold: done.', tone: 'good' });
   });
 });
 
@@ -179,17 +158,5 @@ describe('inbox approvals (R37)', () => {
     expect(count()).toBe(1);
     down.coordinator!.status = 'stopped';
     expect(count()).toBe(0);
-  });
-});
-
-describe('footer quota (R40)', () => {
-  it('shows the lowest quota always, and the warning only below 500', () => {
-    const s = load('full');
-    expect(quotaLowest(s)).toBeNull();
-    s.github_rate = { a: { remaining: 4000, reset_at: null }, b: { remaining: 2500, reset_at: null } };
-    expect(quotaLowest(s)).toEqual({ account: 'b', remaining: 2500, resetAt: null });
-    expect(quotaLow(s)).toBeNull();
-    s.github_rate.b = { remaining: 120, reset_at: null };
-    expect(quotaLow(s)!.remaining).toBe(120);
   });
 });

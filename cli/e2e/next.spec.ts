@@ -2,16 +2,16 @@ import type { Page } from '@playwright/test';
 import { SAMPLE_SHA, sampleState } from '../test/ui/nextSample';
 import { expect, test, type Hub, type State } from './fixtures';
 
-/** The new hub at `/next`: the shell and Today, with the sample day. */
+/** The shell and Today, with the sample day. */
 const RELEASE = { run_id: 501, head_sha: SAMPLE_SHA, facts: ['Title: Search filters', 'UAT: passed', 'Database change: db/014_filters.sql'], commits: ['Search filters (#213)'] };
 
 type Open = (name: 'full', tweak?: (s: State) => void) => Promise<Hub>;
-async function openNext(page: Page, openHub: Open, change?: (s: State) => void): Promise<Hub> {
+async function openDay(page: Page, openHub: Open, change?: (s: State) => void): Promise<Hub> {
   const hub = await openHub('full', (s) => {
     for (const k of Object.keys(s)) delete s[k];
     Object.assign(s, sampleState(change));
   });
-  await page.goto(new URL('/next', page.url()).href);
+  await page.goto(new URL('/', page.url()).href);
   await expect(page.getByTestId('headline')).toBeVisible();
   return hub;
 }
@@ -23,7 +23,7 @@ for (const [name, theme, width, height] of [['dark', 'dark', 1440, 900], ['light
   test(`Today opens: ${name}`, async ({ page, openHub }) => {
     await page.emulateMedia({ colorScheme: theme });
     await page.setViewportSize({ width, height });
-    const hub = await openNext(page, openHub);
+    const hub = await openDay(page, openHub);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     await expect(page.getByTestId('headline')).toHaveText('7 need you now');
     await expect(page.getByTestId('ask')).toContainText('Release “Search filters” to PROD');
@@ -38,7 +38,7 @@ for (const [name, theme, width, height] of [['dark', 'dark', 1440, 900], ['light
 }
 
 test('the keys choose an item, open it and come back', async ({ page, openHub }) => {
-  const hub = await openNext(page, openHub);
+  const hub = await openDay(page, openHub);
   const chosen = page.locator('.it[aria-current=true]');
   await page.keyboard.press('j');
   await expect(chosen).toContainText('demo-session-api');
@@ -56,7 +56,7 @@ test('the keys choose an item, open it and come back', async ({ page, openHub })
 });
 
 test('Enter on another item chooses it, and does not open the one that was chosen before', async ({ page, openHub }) => {
-  await openNext(page, openHub);
+  await openDay(page, openHub);
   const second = page.getByTestId('wait-item').nth(1);
   await second.focus();
   await page.keyboard.press('Enter');
@@ -82,7 +82,7 @@ test('the first effect plays to its end, and nothing in the effects breaks the C
       return x;
     };
   });
-  const hub = await openNext(page, openHub);
+  const hub = await openDay(page, openHub);
   await page.waitForTimeout(700);
   expect(await page.evaluate(() => { const w = window as unknown as { made: number; cut: number }; return [w.made > 0, w.cut]; })).toEqual([true, 0]);
   // The page may set style.cssText from a script: the CSP forbids only the attribute in HTML.
@@ -98,7 +98,7 @@ test('the first effect plays to its end, and nothing in the effects breaks the C
 });
 
 test('the robot stays sharp while it moves on a slow page', async ({ page, openHub }) => {
-  await openNext(page, openHub);
+  await openDay(page, openHub);
   await expect(page.locator('#pet canvas')).toBeVisible({ timeout: 20_000 });
   const least = await page.evaluate(async () => {
     const canvas = document.querySelector<HTMLCanvasElement>('#pet canvas')!;
@@ -118,7 +118,7 @@ test('the robot stays sharp while it moves on a slow page', async ({ page, openH
 });
 
 test('the robot engine ends its changes and takes its listeners away', async ({ page, openHub }) => {
-  await openNext(page, openHub);
+  await openDay(page, openHub);
   await expect(page.locator('#pet canvas')).toBeVisible({ timeout: 20_000 });
   const result = await page.evaluate(async () => {
     let open = 0;
@@ -141,7 +141,7 @@ test('the robot engine ends its changes and takes its listeners away', async ({ 
 });
 
 test('"Back to now" takes a click', async ({ page, openHub }) => {
-  await openNext(page, openHub);
+  await openDay(page, openHub);
   expect(await page.evaluate(() => {
     document.querySelector('.pipe')!.insertAdjacentHTML('beforeend', '<div class="clock"><button class="lk">Back to now</button></div>');
     return getComputedStyle(document.querySelector('.clock button')!).pointerEvents;
@@ -149,7 +149,7 @@ test('"Back to now" takes a click', async ({ page, openHub }) => {
 });
 
 test('a check with no commit never leads to the second question', async ({ page, openHub }) => {
-  const hub = await openNext(page, openHub);
+  const hub = await openDay(page, openHub);
   hub.reply(() => ({ status: 202, body: { schema: 1, request: { id: 'r1', created_at: '2026-10-24T10:51:00Z' } } }));
   await page.getByTestId('answer-1').click();
   await expect(page.getByTestId('ask')).toContainText('did not say which commit goes live');
@@ -159,7 +159,7 @@ test('a check with no commit never leads to the second question', async ({ page,
 });
 
 test('a stage opens as a list, and the board shows the same cards', async ({ page, openHub }) => {
-  const hub = await openNext(page, openHub);
+  const hub = await openDay(page, openHub);
   await page.getByTestId('stage-review').click();
   const drawer = page.getByTestId('drawer');
   await expect(drawer.locator('li')).toHaveCount(10);
@@ -173,7 +173,7 @@ test('a stage opens as a list, and the board shows the same cards', async ({ pag
 });
 
 test('a release needs two answers, and is done only after the server said so', async ({ page, openHub }) => {
-  const hub = await openNext(page, openHub);
+  const hub = await openDay(page, openHub);
   let accept = (): void => {};
   await page.route('**/api/actions', async (route) => {
     if (route.request().postDataJSON().action === 'approve_prod') await new Promise<void>((r) => { accept = r; });
@@ -208,7 +208,7 @@ test('a release needs two answers, and is done only after the server said so', a
 });
 
 test('a refused release stays where it is and shows the reason', async ({ page, openHub }) => {
-  const hub = await openNext(page, openHub);
+  const hub = await openDay(page, openHub);
   hub.reply(() => ({ status: 409, body: { schema: 1, error: 'refused', reason: 'A newer run is on main.' } }));
   await page.getByTestId('answer-1').click();
   await expect(page.getByTestId('ask')).toContainText('A newer run is on main.');
@@ -218,7 +218,7 @@ test('a refused release stays where it is and shows the reason', async ({ page, 
 });
 
 test('the page is honest when GitHub or the hub does not answer', async ({ page, openHub }) => {
-  const hub = await openNext(page, openHub, (s) => {
+  const hub = await openDay(page, openHub, (s) => {
     s.sources.github = { ok: false, last_ok_at: '2026-10-24T09:00:00Z', last_error: 'no network', stale: true };
   });
   await expect(page.locator('.gaps')).toContainText('Not everything could be read: GitHub');
@@ -232,7 +232,7 @@ test('the page is honest when GitHub or the hub does not answer', async ({ page,
 });
 
 test('the effects menu opens below its button, and the choice stays after a reload', async ({ page, openHub }) => {
-  const hub = await openNext(page, openHub);
+  const hub = await openDay(page, openHub);
   const button = page.locator('.fxb');
   await button.click();
   const [a, b] = [(await button.boundingBox())!, (await page.locator('#fxm').boundingBox())!];
@@ -249,7 +249,7 @@ test('the effects menu opens below its button, and the choice stays after a relo
 
 test('a note is written and found with Ctrl K, Learn opens, and Replay runs', async ({ page, openHub }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  const hub = await openNext(page, openHub);
+  const hub = await openDay(page, openHub);
   const nav = page.getByRole('navigation', { name: 'Pages' }).first();
   await nav.getByRole('link', { name: 'Notes' }).click();
   await page.getByRole('textbox', { name: 'New note' }).fill('Count the stock before the sale');
@@ -281,7 +281,7 @@ const withOld = (s: State): void => {
 };
 
 test('an older item is put away in this hub, comes back with Undo, and can be shown again', async ({ page, openHub }) => {
-  const hub = await openNext(page, openHub, withOld);
+  const hub = await openDay(page, openHub, withOld);
   await expect(page.getByTestId('headline')).toHaveText('5 need you now');
   const older = page.getByTestId('older-item');
   await expect(older).toHaveCount(0);
@@ -308,7 +308,7 @@ test('an older item is put away in this hub, comes back with Undo, and can be sh
 
 test('the item page of an older item has the same button, and the question can be copied', async ({ page, openHub, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  await openNext(page, openHub, withOld);
+  await openDay(page, openHub, withOld);
   await page.getByRole('button', { name: /^Older/ }).click();
   await page.getByTestId('older-item').first().click();
   await page.keyboard.press('Enter');
@@ -329,7 +329,7 @@ test('the item page of an older item has the same button, and the question can b
 for (const [name, width, height] of [['phone', 390, 844], ['tablet', 834, 1112]] as const) {
   test(`${name}: what needs you, then who works, then the lanes`, async ({ page, openHub }) => {
     await page.setViewportSize({ width, height });
-    await openNext(page, openHub, withOld);
+    await openDay(page, openHub, withOld);
     const working = page.getByTestId('working');
     await expect(working).toContainText('demo-session-web');
     await expect(working).toContainText('2 chats are idle: demo-session-peer, demo-session-new');
@@ -341,7 +341,7 @@ for (const [name, width, height] of [['phone', 390, 844], ['tablet', 834, 1112]]
 }
 
 test('nothing waits', async ({ page, openHub }) => {
-  const hub = await openNext(page, openHub, (s) => {
+  const hub = await openDay(page, openHub, (s) => {
     s.inbox.items = [];
     s.sessions = [];
     s.repos = [];
@@ -354,7 +354,7 @@ test('nothing waits', async ({ page, openHub }) => {
 test.describe('on a touch screen', () => {
   test.use({ hasTouch: true });
   test('the Undo button of the message is at least 44 px high', async ({ page, openHub }) => {
-    await openNext(page, openHub, withOld);
+    await openDay(page, openHub, withOld);
     await page.getByRole('button', { name: /^Older/ }).click();
     await page.getByRole('button', { name: /^Not needed any more: Which currency/ }).click();
     const undo = page.locator('#toast').getByRole('button', { name: 'Undo' });

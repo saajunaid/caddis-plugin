@@ -1,36 +1,10 @@
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { postSync, TAB_KEY } from '../../ui/src/api';
-import { SyncButton } from '../../ui/src/shell/SyncButton';
 
 const mem = () => {
   const m = new Map<string, string>();
   return { m, getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v) };
 };
-
-describe('SyncButton markup', () => {
-  it('idle: a button with the label, the test id and no busy state', () => {
-    const out = renderToStaticMarkup(createElement(SyncButton, { syncing: false, onSync: () => undefined }));
-    expect(out).toContain('data-testid="hub-sync-now"');
-    expect(out).toContain('type="button"');
-    expect(out).toContain('aria-busy="false"');
-    expect(out).toContain('Sync now');
-    expect(out).not.toContain('disabled');
-    expect(out).not.toContain('Syncing');
-    // The icon is decoration.
-    expect(out).toContain('aria-hidden="true"');
-  });
-
-  it('busy: disabled, aria-busy, the spinning class and the Syncing label', () => {
-    const out = renderToStaticMarkup(createElement(SyncButton, { syncing: true, onSync: () => undefined }));
-    expect(out).toContain('disabled=""');
-    expect(out).toContain('aria-busy="true"');
-    expect(out).toContain('syncing');
-    expect(out).toContain('Syncing…');
-    expect(out).not.toContain('Sync now');
-  });
-});
 
 describe('postSync', () => {
   const origWindow = globalThis.window;

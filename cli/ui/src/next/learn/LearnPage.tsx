@@ -1,12 +1,15 @@
 /** The guides, `#/learn/<guide>` and `#/learn/<guide>/<entry>`. A written guide is `doc:<repo>:<file>`. */
 import { useEffect, useMemo } from 'react';
-import { guideStatus } from '../../guide/model';
+import { guideStatus, type Guide } from '../../guide/model';
 import { isTyping } from '../../shell/keys';
 import { useHub } from '../hub';
 import { Icon } from '../icons';
 import { go } from '../route';
 import { plural } from '../text';
 import { guideDocs, type GuideDoc, type Part } from './guides';
+import { PluginMap } from './PluginMap';
+import { WallPoster } from './WallPoster';
+import './sheets.css';
 import { learnHref, useWritten } from './written';
 import { Unread, WrittenSheet } from './WrittenSheet';
 
@@ -46,9 +49,9 @@ function PartView({ part }: { part: Part }): JSX.Element {
   );
 }
 
-function Sheet({ doc, version }: { doc: GuideDoc; version: string | null }): JSX.Element {
+function Sheet({ doc, guide, version }: { doc: GuideDoc; guide: Guide; version: string | null }): JSX.Element {
   return (
-    <article className="sheet">
+    <article className={doc.drawing ? 'sheet drawn' : 'sheet'}>
       <header className="sh">
         <a className="lk back mob" href="#/learn"><Icon name="prev" plain />All guides</a>
         <span className="pos">{version ? `caddis ${version}` : ''}</span>
@@ -57,16 +60,9 @@ function Sheet({ doc, version }: { doc: GuideDoc; version: string | null }): JSX
         <div className="mainc md">
           <h1>{doc.title}</h1>
           <p className="lead">{doc.lead}</p>
-          {doc.elsewhere ? (
-            <>
-              <ul>{doc.parts.map((p) => <li key={p.id} id={p.id}>{p.title}</li>)}</ul>
-              <p><a href={doc.elsewhere}>Open it on the present hub</a></p>
-            </>
-          ) : (
-            doc.parts.map((p) => <PartView key={p.id} part={p} />)
-          )}
+          {!doc.drawing && doc.parts.map((p) => <PartView key={p.id} part={p} />)}
         </div>
-        {!doc.elsewhere && (
+        {!doc.drawing && (
           <aside className="sidec">
             <section>
               <h3>In this guide</h3>
@@ -76,6 +72,8 @@ function Sheet({ doc, version }: { doc: GuideDoc; version: string | null }): JSX
             </section>
           </aside>
         )}
+        {doc.drawing === 'wall' && <WallPoster guide={guide} />}
+        {doc.drawing === 'map' && <PluginMap guide={guide} />}
       </div>
     </article>
   );
@@ -84,6 +82,7 @@ function Sheet({ doc, version }: { doc: GuideDoc; version: string | null }): JSX
 export default function LearnPage(): JSX.Element {
   const { state, route } = useHub();
   const docs = useMemo(() => guideDocs(state.guide), [state.guide]);
+  const status = useMemo(() => guideStatus(state.guide), [state.guide]);
   const written = useWritten();
   const [wanted, entry] = route.args;
   // A phone shows the list first. A wide page shows the first guide beside the list.
@@ -135,7 +134,7 @@ export default function LearnPage(): JSX.Element {
           {written.list?.map((g) => row(g.id, g.title, many ? g.label : null))}
         </ol>
       </aside>
-      {doc && <Sheet doc={doc} version={typeof version === 'string' ? version : null} />}
+      {doc && status.kind === 'ok' && <Sheet doc={doc} guide={status.guide} version={typeof version === 'string' ? version : null} />}
       {file && <WrittenSheet key={file.id} guide={file} all={written.list!} />}
       {waiting && (
         <article className="sheet">

@@ -26,19 +26,9 @@ const LONG_MS = 50;
 const KEY_HEADER = 'x-caddis-hub-key';
 
 const PAGES = [
-  { name: 'inbox', hash: '#/inbox', ready: '[data-testid="inbox-list"]', hover: '[data-testid="inbox-item"]' },
-  {
-    name: 'overview',
-    hash: '#/overview',
-    ready: '[data-testid="lanes"], [data-testid="repo-cards"]',
-    hover: '[data-testid="lane-card"], [data-testid="repo-card"]',
-  },
-  {
-    name: 'roadmap-detail',
-    hash: '#/repo/acme__shop/roadmap/launch',
-    ready: '[data-testid="rm-detail"]',
-    hover: '[data-testid="rm-kpis"] .kpi-tile, [data-testid="rm-timeline"] .rm-tile',
-  },
+  { name: 'today', hash: '#/today', ready: '[data-testid="headline"]', hover: '[data-testid="wait-item"]' },
+  { name: 'plans', hash: '#/plans', ready: 'main.pg-plans h1', hover: '.prow' },
+  { name: 'learn', hash: '#/learn/commands', ready: 'main.pg-learn h1', hover: '.lrn .it' },
 ] as const;
 const THEMES = ['dark', 'light'] as const;
 
@@ -180,7 +170,7 @@ async function signIn(page: Page, srv: HubServer, key: string): Promise<void> {
   const res = await fetch(`http://127.0.0.1:${srv.port}/api/hub/code`, { method: 'POST', headers: { [KEY_HEADER]: key } });
   const { code, name } = (await res.json()) as { code: string; name: string };
   await page.goto(`http://${name}.localhost:${srv.port}/login?code=${code}`);
-  await expect(page.getByTestId('data-age')).toContainText('Updated');
+  await expect(page.getByTestId('headline')).toBeVisible();
 }
 
 function checkBudget(name: string, theme: string, now: Medians): void {

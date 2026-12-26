@@ -30,7 +30,7 @@ describe('a page that breaks', () => {
     render(createElement(HubProvider, { fallback: () => createElement('p'), children: createElement(Shell) }));
     expect((await screen.findByRole('alert')).textContent).toContain('This page stopped with an error');
     expect(screen.getByRole('button', { name: 'Load again' })).toBeTruthy();
-    expect(screen.getByRole('link', { name: 'Open the present hub' }).getAttribute('href')).toBe('/');
+    expect(screen.getByRole('link', { name: 'Go to Today' }).getAttribute('href')).toBe('#/today');
     expect(screen.getAllByRole('navigation', { name: 'Pages' }).length).toBeGreaterThan(0);
     await act(async () => {
       window.location.hash = '#/plans';

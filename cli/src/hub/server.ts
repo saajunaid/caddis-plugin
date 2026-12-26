@@ -110,11 +110,9 @@ export interface ServerOptions {
   syncWaitMs?: number;
   /** The owner actions (R32). Not set: `POST /api/actions` answers 404. */
   actions?: Actions;
-  /** Review scoreboards from the hub's repos. Not set: `GET /api/benchmarks` answers 404. */
-  getBenchmarks?: () => unknown;
   /** The owner's repos, for the written guides. Not set: `/api/guides` and `/api/guide` answer 404. */
   guideRepos?: () => string[];
-  /** The notes of the new hub (`notes.ts`). Not set: the routes under `/api/notes` answer 404. */
+  /** The notes of the hub (`notes.ts`). Not set: the routes under `/api/notes` answer 404. */
   notes?: NoteStore;
   /** The items that the owner hid, in the same kind of store, under `/api/hidden`. */
   hidden?: NoteStore;
@@ -210,8 +208,8 @@ function tooLarge(req: http.IncomingMessage, res: http.ServerResponse): void {
   fail(res, 413, 'body_too_large');
 }
 
-/** The pages: a path and its file in the UI folder. `/next` is the new hub, beside the old one until the owner switches. */
-const PAGES: Record<string, string> = { '/': '/index.html', '/next': '/next.html' };
+/** The pages: a path and its file in the UI folder. */
+const PAGES: Record<string, string> = { '/': '/index.html' };
 
 /**
  * Serve one file of the built UI (R26). `/` is `index.html` (no-store). `assets/` and `fonts/` files are
@@ -262,7 +260,6 @@ function keyOk(req: http.IncomingMessage, key: string): boolean {
  * - `GET /api/session`, `GET /api/state`: a session cookie AND its tab token in `X-Caddis-Hub-Tab`.
  * - `GET /api/plan-phase`: one plan phase section, with the same session cookie AND tab token check.
  * - `GET /api/guides` and `GET /api/guide`: the written guides of the owner's repos, with the same check.
- * - `GET /api/benchmarks`: review scoreboards of the hub's repos, with the same session cookie AND tab token check.
  * - `/api/notes` and `/api/hidden`: GET with the session cookie AND tab token; POST, PUT and DELETE with Origin, session, CSRF and tab token.
  */
 export async function startServer(opts: ServerOptions): Promise<HubServer> {
@@ -450,6 +447,12 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
       await serveStatic(res, uiDir, path);
       return;
     }
+    if (path === '/next') {
+      // The page was at this address for a time. The answer has no fragment, so the browser keeps the one that it has.
+      res.writeHead(302, { Location: '/', 'Cache-Control': 'no-store', 'Content-Length': 0 });
+      res.end();
+      return;
+    }
     if (path === '/login') {
       // The store consumes the code before it checks the age, so a failed try still uses it up.
       const id = auth.redeemCode(url.searchParams.get('code') ?? '');
@@ -509,21 +512,6 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
       if (path === '/api/guides') return sendState(req, res, { schema: 1, guides: listGuides(repos) });
       const guide = readGuide(repos, url.searchParams.get('repo') ?? '', url.searchParams.get('name') ?? '');
       return guide ? sendState(req, res, { schema: 1, ...guide }) : fail(res, 404, 'not_found');
-    }
-    if (path === '/api/benchmarks') {
-      if (!tabSessionOf(req)) return fail(res, 401, 'unauthorized');
-      if (!opts.getBenchmarks) return fail(res, 404, 'not_found');
-      let data: unknown;
-      try {
-        data = await opts.getBenchmarks();
-      } catch {
-        return fail(res, 500, 'benchmarks_failed');
-      }
-      const body =
-        data && typeof data === 'object' && !Array.isArray(data)
-          ? { schema: 1, ...(data as Record<string, unknown>) }
-          : { schema: 1, boards: [], errors: [] };
-      return send(res, 200, body);
     }
     return fail(res, 404, 'not_found');
   }

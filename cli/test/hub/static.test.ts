@@ -78,16 +78,15 @@ describe('static UI (R26)', () => {
     expect(r.body).toContain('/assets/x.js');
   });
 
-  it('serves the new page at /next in the same way, and says so when it is not built', async () => {
-    const ui = fixtureUi();
-    const port = await start(ui);
-    expect((await get(port, '/next')).status).toBe(503);
-    writeFileSync(path.join(ui, 'next.html'), '<!doctype html><title>next</title>');
+  it('sends the old address /next to /, so a bookmark still opens the page', async () => {
+    const port = await start(fixtureUi());
     const r = await get(port, '/next');
-    expect(r.status).toBe(200);
+    expect(r.status).toBe(302);
+    // No fragment in the answer: the browser keeps the one that it has.
+    expect(r.headers.location).toBe('/');
     expect(r.headers['content-security-policy']).toBe(CSP);
     expect(r.headers['cache-control']).toBe('no-store');
-    expect(r.body).toContain('<title>next</title>');
+    expect(r.headers['set-cookie']).toBeUndefined();
   });
 
   it('serves assets and fonts as immutable with the right type', async () => {

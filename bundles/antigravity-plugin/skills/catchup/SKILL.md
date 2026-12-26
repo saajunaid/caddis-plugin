@@ -46,8 +46,8 @@ Keep it short enough to read at a glance. Roughly:
 - **The next step**, if one is recorded. Say which file it came from.
 - **Uncommitted work**, if `git status` is dirty — this is the thing most likely to be lost, and
   the state file does not track it. Check it; do not assume clean.
-- **The roadmap**, when the repo has one (`.caddis/roadmaps/`): open the hub: `caddis hub open`, repo, Roadmap
-  tab. The hub also lists every live session that waits for the owner.
+- **The roadmap**, when the repo has one (`.caddis/roadmaps/`): open the hub: `caddis hub open`, then
+  `Plans`. The hub also lists every live session that waits for the owner.
 
 Leave out anything already done unless the user asks. "What is finished" is a different question
 from "where are we", and the completed list is usually the longest part of both files.

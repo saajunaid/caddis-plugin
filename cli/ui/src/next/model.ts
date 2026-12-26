@@ -9,7 +9,7 @@ import { ageText, cut, dayText, plainTitle, plainWords, questionTitle } from './
 import { isRecent, readWork, type Chat } from './work';
 
 /**
- * The view model that every page of the new hub reads. Pure: one state snapshot and one clock in, plain data out.
+ * The view model that every page reads. Pure: one state snapshot and one clock in, plain data out.
  * A value the hub does not know is `null`. A page shows that as "not known"; it never guesses.
  */
 export type Status = 'you' | 'run' | 'review' | 'done' | 'block' | 'todo' | 'pause';

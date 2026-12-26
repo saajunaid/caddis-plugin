@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useRef } from 'react';
-import { guideHref } from '../shell/route';
-import type { Guide } from './model';
-import { wallModel, type WallRow } from './wall';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import type { Guide } from '../../guide/model';
+import { wallModel, type WallRow } from '../../guide/wall';
+import { guideAnchorHref } from '../route';
 
 function Row({ row }: { row: WallRow }): JSX.Element {
   const label = row.kind === 'command' ? `/${row.name}` : row.name;
   return (
     <div className="gw-row">
-      <a className={row.daily ? 'gw-name is-daily' : 'gw-name'} href={guideHref('details', row.anchor)}>
+      <a className={row.daily ? 'gw-name is-daily' : 'gw-name'} href={guideAnchorHref(row.anchor)}>
         {label}
       </a>
       {' '}
@@ -16,6 +16,9 @@ function Row({ row }: { row: WallRow }): JSX.Element {
   );
 }
 
+/** A4 landscape in CSS pixels. */
+const SHEET_PX = 1123;
+const MIN_ZOOM = 0.55;
 const MIN_SCALE = 0.6;
 const SCALE_STEP = 0.04;
 
@@ -32,6 +35,18 @@ function fitCards(cards: HTMLElement): void {
 export function WallPoster({ guide }: { guide: Guide }): JSX.Element {
   const m = useMemo(() => wallModel(guide), [guide]);
   const cardsRef = useRef<HTMLDivElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  // On the screen the sheet is made smaller until it fits its box, before it is first seen. Paper has the true size.
+  useLayoutEffect(() => {
+    const sheet = sheetRef.current;
+    const box = sheet?.parentElement;
+    if (!sheet || !box || typeof ResizeObserver === 'undefined') return;
+    const fit = (): void => sheet.style.setProperty('zoom', String(Math.max(MIN_ZOOM, Math.min(1, box.clientWidth / SHEET_PX))));
+    fit();
+    const watch = new ResizeObserver(fit);
+    watch.observe(box);
+    return () => watch.disconnect();
+  }, []);
   useEffect(() => {
     const fit = (): void => {
       if (cardsRef.current) fitCards(cardsRef.current);
@@ -56,12 +71,11 @@ export function WallPoster({ guide }: { guide: Guide }): JSX.Element {
   return (
     <div className="gw" data-testid="guide-wall">
       <div className="gw-bar">
-        <p>One A4 landscape sheet, built from the installed guide data. It updates when caddis updates.</p>
-        <button type="button" className="gw-print" onClick={() => window.print()}>
+        <button type="button" className="b gw-print" onClick={() => window.print()}>
           Print
         </button>
       </div>
-      <div className="gw-sheet" data-testid="guide-wall-sheet">
+      <div className="gw-sheet" data-testid="guide-wall-sheet" ref={sheetRef}>
         <header className="gw-head">
           <div>
             <span className="gw-brand">
@@ -82,7 +96,7 @@ export function WallPoster({ guide }: { guide: Guide }): JSX.Element {
         </header>
         <div className="gw-loop">
           {m.loop.map((r) => (
-            <a key={r.name} className="gw-step" href={guideHref('details', r.anchor)}>
+            <a key={r.name} className="gw-step" href={guideAnchorHref(r.anchor)}>
               <b>/{r.name}</b>
               <span>{r.blurb}</span>
             </a>

@@ -1,6 +1,5 @@
-/** What the search can find. The ranking is the one of the palette of the present hub (palette/match.ts). */
-import type { PaletteItem } from '../../palette/items';
-import { rankItems } from '../../palette/match';
+/** What the search can find. The ranking is in palette/match.ts. */
+import { rankItems, type PaletteItem } from '../../palette/match';
 import type { Note } from '../../../../src/hub/notes.js';
 import type { IconName } from '../icons';
 import { learnHref } from '../learn/written';
@@ -31,9 +30,9 @@ export const MAX_HITS = 9;
 /** With no words typed: the first items, then the commands. */
 const FIRST_HITS = 5;
 
-/** All in one group, so that a tie keeps the order of this list: what waits comes first. */
+/** A tie keeps the order of this list: what waits comes first. */
 const hit = (id: string, label: string, hint: string, icon: IconName, href: string, keywords: string[] = []): Hit => ({
-  id, label, hint, icon, keywords, group: 'Pages', action: href.startsWith('#') ? { kind: 'route', href } : { kind: 'url', url: href },
+  id, label, hint, icon, keywords, action: href.startsWith('#') ? { kind: 'route', href } : { kind: 'url', url: href },
 });
 
 export function buildHits(model: HubModel, notes: Note[], guides: GuideRef[], commands: Command[]): Hit[] {

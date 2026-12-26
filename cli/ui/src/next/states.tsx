@@ -1,4 +1,5 @@
 import { Component, type ReactNode } from 'react';
+import { SUPPORTED_SCHEMA } from '../types';
 import type { HubStateResult } from '../useHubState';
 import { Mark, Wordmark } from './brand/Brand';
 import { useHub } from './hub';
@@ -62,12 +63,24 @@ export class Boundary extends Component<{ children: ReactNode }, { failed: boole
           <h1>This page stopped with an error</h1>
           <p>
             <button type="button" className="b p" onClick={() => window.location.reload()}>Load again</button>{' '}
-            <a className="lk" href="/">Open the present hub</a>
+            <a className="lk" href="#/today">Go to Today</a>
           </p>
         </div>
       </div>
     );
   }
+}
+
+/** The data is from a newer caddis than this hub: the page can miss things. */
+export function Outdated(): JSX.Element | null {
+  const { state } = useHub();
+  if (state.schema <= SUPPORTED_SCHEMA && !state.update_needed) return null;
+  return (
+    <div className="gaps" role="status" data-testid="outdated">
+      <Icon name="block" plain />
+      <span><b>This hub is older than its data.</b> Update the hub: <code>npm i -g @caddis/cli@latest</code></span>
+    </div>
+  );
 }
 
 /** One line when the numbers can be old or not complete, with the reasons behind it. */

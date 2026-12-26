@@ -267,32 +267,6 @@ h1 {
   letter-spacing: -0.01em;
 }
 
-.gp-title,
-.gm-title {
-  letter-spacing: -0.02em;
-}
-
-.headline {
-  font-family: var(--font-head);
-  font-size: 40px;
-  font-weight: 800;
-  line-height: 1.08;
-  letter-spacing: -0.02em;
-  color: var(--text-main);
-}
-
-.headline-sub {
-  font-size: 15px;
-  color: var(--text-sub);
-}
-
-.page-eyebrow {
-  font-size: 14px;
-  font-weight: 500;
-  letter-spacing: 0;
-  color: var(--text-dim);
-}
-
 kbd {
   font-family: var(--font-mono);
   font-size: 11px;
@@ -300,12 +274,6 @@ kbd {
   border-radius: 5px;
   padding: 0 5px;
   color: inherit;
-}
-
-@media (max-width: 720px) {
-  .headline {
-    font-size: 30px;
-  }
 }
 
 /* Monospace only for PR numbers, SHAs, commands and session names. */
@@ -389,23 +357,6 @@ a:focus-visible,
   }
 }
 
-@keyframes hub-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes hub-fade-up {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
 @keyframes hub-fill {
   from {
     transform: scaleX(0);
@@ -419,78 +370,42 @@ a:focus-visible,
    180 ms per item, 20 ms apart for items 1-6, item 7 and later at 120 ms: the run ends by 300 ms.
    The fill mode is `backwards` so that the hover lift owns `transform` after the enter ends. */
 .kpi-strip > *,
-.repo-cards > *,
-.ov-top > *,
-.rm-cards > *,
-.gp-flow > *,
-.gp-bands > * {
+.rm-cards > * {
   animation: hub-rise 180ms var(--ease-out) backwards;
 }
 .kpi-strip > :nth-child(2),
-.repo-cards > :nth-child(2),
-.ov-top > :nth-child(2),
-.rm-cards > :nth-child(2),
-.gp-flow > :nth-child(2),
-.gp-bands > :nth-child(2) {
+.rm-cards > :nth-child(2) {
   animation-delay: 20ms;
 }
 .kpi-strip > :nth-child(3),
-.repo-cards > :nth-child(3),
-.ov-top > :nth-child(3),
-.rm-cards > :nth-child(3),
-.gp-flow > :nth-child(3),
-.gp-bands > :nth-child(3) {
+.rm-cards > :nth-child(3) {
   animation-delay: 40ms;
 }
 .kpi-strip > :nth-child(4),
-.repo-cards > :nth-child(4),
-.ov-top > :nth-child(4),
-.rm-cards > :nth-child(4),
-.gp-flow > :nth-child(4),
-.gp-bands > :nth-child(4) {
+.rm-cards > :nth-child(4) {
   animation-delay: 60ms;
 }
 .kpi-strip > :nth-child(5),
-.repo-cards > :nth-child(5),
-.ov-top > :nth-child(5),
-.rm-cards > :nth-child(5),
-.gp-flow > :nth-child(5),
-.gp-bands > :nth-child(5) {
+.rm-cards > :nth-child(5) {
   animation-delay: 80ms;
 }
 .kpi-strip > :nth-child(6),
-.repo-cards > :nth-child(6),
-.ov-top > :nth-child(6),
-.rm-cards > :nth-child(6),
-.gp-flow > :nth-child(6),
-.gp-bands > :nth-child(6) {
+.rm-cards > :nth-child(6) {
   animation-delay: 100ms;
 }
 .kpi-strip > :nth-child(n + 7),
-.repo-cards > :nth-child(n + 7),
-.ov-top > :nth-child(n + 7),
-.rm-cards > :nth-child(n + 7),
-.gp-flow > :nth-child(n + 7),
-.gp-bands > :nth-child(n + 7) {
+.rm-cards > :nth-child(n + 7) {
   animation-delay: 120ms;
 }
 
 /* Hover lift: the surface rises 2 px; a deeper shadow on a pseudo layer fades in (opacity, not box-shadow). */
 .kpi-tile,
-.repo-card,
-.rm-rcard,
-.gp-stage,
-.gp-band,
-.gp-card {
+.rm-rcard {
   position: relative;
   transition: transform var(--dur-1) var(--ease-out);
 }
 .kpi-tile::before,
-.repo-card::before,
-.rm-rcard::before,
-.gp-stage::before,
-.gp-band::before,
-.gp-card::before {
+.rm-rcard::before {
   content: '';
   position: absolute;
   inset: -1px;
@@ -502,20 +417,12 @@ a:focus-visible,
 }
 @media (hover: hover) {
   .kpi-tile:hover,
-  .repo-card:hover,
-  .rm-rcard:not(.rm-pcard):hover,
-  .gp-stage:hover,
-  .gp-band:hover,
-  .gp-card:hover {
+  .rm-rcard:not(.rm-pcard):hover {
     transform: translateY(-2px);
     border-color: var(--glass-bd-hover);
   }
   .kpi-tile:hover::before,
-  .repo-card:hover::before,
-  .rm-rcard:not(.rm-pcard):hover::before,
-  .gp-stage:hover::before,
-  .gp-band:hover::before,
-  .gp-card:hover::before {
+  .rm-rcard:not(.rm-pcard):hover::before {
     opacity: 1;
   }
 }
@@ -524,25 +431,15 @@ a:focus-visible,
 .btn,
 .menu-btn,
 .theme-btn,
-.folder-btn,
-.item-btn,
-.act-kind,
 .rm-tile,
-.rm-view button,
-.gp-switch button,
-.guide-jump {
+.rm-view button {
   transition: transform 100ms var(--ease-out);
 }
 .btn:active:not(:disabled),
 .menu-btn:active,
 .theme-btn:active,
-.folder-btn:active,
-.item-btn:active,
-.act-kind:active,
 .rm-tile:active,
-.rm-view button:active,
-.gp-switch button:active,
-.guide-jump:active {
+.rm-view button:active {
   transform: scale(0.98);
 }
 .rm-rcard:not(.rm-pcard):active {
@@ -590,24 +487,13 @@ html[data-motion='off'] *::after {
   }
 }
 html[data-motion='off'] .kpi-tile:hover,
-html[data-motion='off'] .repo-card:hover,
-html[data-motion='off'] .pill:active,
-html[data-motion='off'] .btn-primary:active,
 html[data-motion='off'] .rm-rcard:hover,
-html[data-motion='off'] .gp-stage:hover,
-html[data-motion='off'] .gp-band:hover,
-html[data-motion='off'] .gp-card:hover,
 html[data-motion='off'] .btn:active,
 html[data-motion='off'] .menu-btn:active,
 html[data-motion='off'] .theme-btn:active,
-html[data-motion='off'] .folder-btn:active,
-html[data-motion='off'] .item-btn:active,
-html[data-motion='off'] .act-kind:active,
 html[data-motion='off'] .rm-tile:active,
 html[data-motion='off'] .rm-rcard:active,
-html[data-motion='off'] .rm-view button:active,
-html[data-motion='off'] .gp-switch button:active,
-html[data-motion='off'] .guide-jump:active {
+html[data-motion='off'] .rm-view button:active {
   transform: none;
 }
 
@@ -629,16 +515,6 @@ html[data-motion='off'] .guide-jump:active {
   font-size: 13px;
   line-height: 1.45;
   animation: hub-rise var(--dur-1) var(--ease-out) backwards;
-}
-
-.pulse-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--cyan);
-  display: inline-block;
-  animation: work-pulse 2.2s ease-in-out infinite;
-  flex-shrink: 0;
 }
 
 /* App shell */
@@ -787,60 +663,6 @@ html[data-motion='off'] .brand-mark-still {
   list-style: none;
 }
 
-.nav-sublist {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  list-style: none;
-  margin: 2px 0 4px 20px;
-  padding-left: 8px;
-  border-left: 1px solid var(--glass-line);
-}
-
-.nav-sublink {
-  height: 32px;
-  font-size: 13px;
-}
-
-/* "Jump to anything" (Ctrl K) under the logo, as in the Hybrid mockup. The palette itself is a lazy chunk. */
-.jump-btn {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  width: 100%;
-  height: 36px;
-  padding: 0 6px 0 10px;
-  border: 1px solid var(--glass-line);
-  border-radius: 12px;
-  background: var(--glass-tint-low);
-  color: var(--text-sub);
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    border-color var(--dur-1) ease,
-    color var(--dur-1) ease;
-}
-
-.jump-btn:hover {
-  border-color: var(--glass-line-hover);
-  color: var(--text-main);
-}
-
-.jump-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.jump-btn kbd {
-  flex-shrink: 0;
-  padding: 1px 5px;
-  border-radius: 6px;
-}
-
 .nav-section-label {
   font-size: 12px;
   font-weight: 600;
@@ -898,38 +720,6 @@ html[data-motion='off'] .brand-mark-still {
   text-overflow: ellipsis;
 }
 
-.nav-hint {
-  margin-left: auto;
-  flex-shrink: 0;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--text-dim);
-  white-space: nowrap;
-}
-
-.soon {
-  font-size: 11.5px;
-  color: var(--text-dim);
-  border: 1px solid var(--border-dim);
-  border-radius: 99px;
-  padding: 0 7px;
-}
-
-.inbox-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: var(--radius-pill);
-  font-size: 12px;
-  font-weight: 700;
-  background: var(--badge-bg);
-  color: var(--badge-fg);
-  flex-shrink: 0;
-}
-
 /* 8 px dot, centred in the 18 px icon column. */
 .repo-dot {
   width: 8px;
@@ -937,10 +727,6 @@ html[data-motion='off'] .brand-mark-still {
   margin: 0 5px;
   border-radius: 50%;
   flex-shrink: 0;
-}
-
-.repo-dot.attention {
-  background: var(--yellow);
 }
 
 .repo-dot.blocked {
@@ -964,115 +750,6 @@ html[data-motion='off'] .brand-mark-still {
 .sidebar-footer {
   display: flex;
   flex-direction: column;
-}
-
-.footer-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px;
-  border-radius: 16px;
-  background: var(--glass-tint-low);
-  border: 1px solid var(--glass-line);
-  font-size: 12px;
-  color: var(--text-dim);
-}
-
-.spend-block {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.spend-text {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.3;
-  min-width: 0;
-}
-
-.spend-amount {
-  font-size: 14px;
-  font-weight: 700;
-  color: var(--text-main);
-}
-
-.spend-label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-dim);
-}
-
-.spend-note {
-  font-size: 12px;
-  color: var(--text-dim);
-}
-
-.spend-note.hot {
-  color: var(--yellow);
-  font-weight: 600;
-}
-
-.updated-line {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-dim);
-  font-size: 12px;
-  line-height: 1.35;
-}
-
-.spend-label,
-.spend-amount,
-.versions-item {
-  white-space: nowrap;
-}
-
-/* Progress rings (shell/Ring.tsx). Colours come from the tone class, so the SVG needs no inline style. */
-.ring {
-  flex-shrink: 0;
-  display: block;
-}
-
-.ring-track {
-  stroke: var(--ring-track);
-}
-
-.ring-good .ring-fill {
-  stroke: var(--green);
-}
-
-.ring-prog .ring-fill {
-  stroke: var(--purple);
-}
-
-.ring-warn .ring-fill {
-  stroke: var(--yellow);
-}
-
-.ring-muted .ring-fill {
-  stroke: var(--text-dim);
-}
-
-.ring-text {
-  fill: var(--text-main);
-  font: 700 11px var(--font-body);
-}
-
-.versions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 8px;
-  color: var(--text-dim);
-  font-size: 11px;
-}
-
-.footer-toggles {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
 }
 
 .theme-switch {
@@ -1145,14 +822,6 @@ html[data-motion='off'] .brand-mark-still {
   min-width: 0;
 }
 
-.page-header {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
 .page-title {
   font-size: 26px;
   font-weight: 800;
@@ -1184,51 +853,7 @@ html[data-motion='off'] .brand-mark-still {
   align-self: flex-start;
 }
 
-/* First load: grey shapes where the page will be. The shimmer stops under the Motion switch (end state: full). */
-@keyframes hub-shimmer {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.5;
-  }
-}
-
-.skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.sk-line,
-.sk-block {
-  border-radius: var(--radius-row);
-  background: var(--glass-tint-low);
-  border: 1px solid var(--glass-line);
-  animation: hub-shimmer 1.6s ease-in-out infinite;
-}
-
-.sk-title {
-  width: min(320px, 70%);
-  height: 40px;
-}
-
-.sk-block {
-  height: 160px;
-}
-
-.sk-block + .sk-block {
-  height: 260px;
-}
-
 /* Banners */
-.banners {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
 .banner {
   display: flex;
   align-items: flex-start;
@@ -1280,17 +905,6 @@ html[data-motion='off'] .brand-mark-still {
   min-width: 0;
 }
 
-/* A tone tile lays its tone over the tint, so the tone reads the same over any glow. */
-.kpi-tile.urgent {
-  border-color: var(--tone-yellow-bd);
-  background: linear-gradient(var(--tone-yellow-bg), var(--tone-yellow-bg)), var(--bg-lane);
-}
-
-.kpi-tile.danger {
-  border-color: var(--tone-red-bd);
-  background: linear-gradient(var(--tone-red-bg), var(--tone-red-bg)), var(--bg-lane);
-}
-
 .kpi-label {
   font-size: 12px;
   color: var(--text-dim);
@@ -1320,51 +934,6 @@ html[data-motion='off'] .brand-mark-still {
   .kpi-strip {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-}
-
-/* "Sync now": a small ghost button at the top right of the page. It is the only child of the toolbar. */
-.hub-toolbar {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: -14px;
-}
-
-.sync-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-  min-height: 36px;
-  padding: 0 12px;
-  border: 1px solid var(--glass-line);
-  border-radius: 12px;
-  background: var(--pill-ghost-bg);
-  color: var(--text-sub);
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-  transition:
-    border-color var(--dur-1) ease,
-    color var(--dur-1) ease,
-    transform 100ms var(--ease-out);
-}
-
-.sync-btn:hover:not(:disabled) {
-  border-color: var(--glass-line-hover);
-  color: var(--text-main);
-}
-
-.sync-btn:active:not(:disabled) {
-  transform: scale(0.97);
-}
-
-.sync-btn:disabled {
-  cursor: progress;
-  opacity: 0.8;
-}
-
-.sync-btn.syncing svg {
-  animation: hub-spin 900ms linear infinite;
 }
 
 /* Phone and narrow window: the nav becomes a top bar with a menu button. */

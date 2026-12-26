@@ -2,14 +2,13 @@ import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { Guide } from '../../ui/src/guide/Guide';
+import { PluginMap } from '../../ui/src/next/learn/PluginMap';
 import { handlerName, mapMatch, mapMatchCount, mapModel } from '../../ui/src/guide/map';
 import { anchorId, type Guide as GuideData } from '../../ui/src/guide/model';
 
 const base = JSON.parse(
   readFileSync(new URL('../fixtures/hub-state/guide.json', import.meta.url), 'utf8')
 ).guide as GuideData;
-const versions = { hub: '0.0.1', pool: null, plugin: null };
 
 const cmd = (name: string, stage: string, daily = false, hint = '', noArgs = true, description = `Does ${name}. More text.`) => ({
   name,
@@ -213,19 +212,10 @@ describe('mapMatch', () => {
   });
 });
 
-describe('Map tab', () => {
-  const render = (guide: unknown): string =>
-    renderToStaticMarkup(createElement(Guide, { guide, versions, tab: 'map', item: null }));
-
-  it('marks the map tab selected and links it at #/guide/map', () => {
-    const html = render(fixture);
-    expect(html).toMatch(/href="#\/guide\/map"[^>]*aria-selected="true"/);
-    expect(html).toMatch(/href="#\/guide"[^>]*aria-selected="false"/);
-    expect(html).toMatch(/href="#\/guide\/wall"[^>]*aria-selected="false"/);
-  });
+describe('the map', () => {
+  const html = renderToStaticMarkup(createElement(PluginMap, { guide: fixture }));
 
   it('renders the root, the sheet, every section and the stats from the data', () => {
-    const html = render(fixture);
     expect(html).toContain('data-testid="guide-map"');
     expect(html).toContain('data-testid="guide-map-sheet"');
     for (const label of ['The daily loop', 'Support lanes', 'Hooks across a session', 'Agents', 'Skills', 'Runtimes']) {
@@ -236,25 +226,18 @@ describe('Map tab', () => {
     expect(html).toContain('1.3.176');
   });
 
-  it('links every name to its details anchor', () => {
-    const html = render(fixture);
-    expect(html).toContain(`href="#/guide/details/${anchorId('command', 'feature-plan')}"`);
-    expect(html).toContain(`href="#/guide/details/${anchorId('agent', 'tester')}"`);
-    expect(html).toContain(`href="#/guide/details/${anchorId('skill', 'sql')}"`);
-    expect(html).toContain(`href="#/guide/details/${anchorId('skillCategory', 'frontend')}"`);
-    expect(html).toContain(`href="#/guide/details/${anchorId('hook', 'PreToolUse')}"`);
+  it('links every name to its entry in Learn', () => {
+    expect(html).toContain(`href="#/learn/commands/${anchorId('command', 'feature-plan')}"`);
+    expect(html).toContain(`href="#/learn/agents/${anchorId('agent', 'tester')}"`);
+    expect(html).toContain(`href="#/learn/skills/${anchorId('skill', 'sql')}"`);
+    expect(html).toContain(`href="#/learn/skills/${anchorId('skillCategory', 'frontend')}"`);
+    expect(html).toContain(`href="#/learn/hooks/${anchorId('hook', 'PreToolUse')}-0"`);
+    expect(html).toContain('href="#/learn/runtimes"');
   });
 
   it('shows the model badge and the writes marker on an agent', () => {
-    const html = render(fixture);
     expect(html).toContain('>opus<');
     expect(html).toContain('>writes files<');
     expect((html.match(/writes files/g) ?? []).length).toBe(1);
-  });
-
-  it('shows the missing state, not a crash, when the guide has no data', () => {
-    const html = render(null);
-    expect(html).toContain('data-testid="guide-state"');
-    expect(html).not.toContain('data-testid="guide-map"');
   });
 });

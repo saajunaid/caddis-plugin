@@ -1,6 +1,6 @@
 /**
- * The guides of the new hub, made from the data and the pure functions of the guide of the present hub (../../guide/).
- * No text is copied: when the data changes, both hubs show the change.
+ * The guides, made from the data and the pure functions in ../../guide/.
+ * No text is copied: when the data changes, the guides show the change.
  */
 import { buildGuide, guideStatus, invokeText, anchorId, type Guide } from '../../guide/model';
 import { mindMap, posterModel } from '../../guide/poster';
@@ -26,8 +26,8 @@ export interface GuideDoc {
   title: string;
   lead: string;
   parts: Part[];
-  /** Set when this page has only the list of parts: the address of the full view on the present hub. */
-  elsewhere?: string;
+  /** Set when the guide is one drawing. Its parts are then only names, for the list. */
+  drawing?: 'wall' | 'map';
 }
 
 const part = (title: string, entries: Entry[] = []): Part => ({ id: '', title, entries });
@@ -102,16 +102,16 @@ function docsOf(g: Guide): GuideDoc[] {
     {
       id: 'wall-poster',
       title: 'Wall poster',
-      lead: 'One A4 sheet to print. This page does not draw it. It has these parts.',
+      lead: 'One A4 sheet to print. It updates when caddis updates.',
       parts: wallModel(g).cards.map((c) => part(`${c.label}: ${c.sub}`)),
-      elsewhere: '/#/guide/wall',
+      drawing: 'wall',
     },
     {
       id: 'map',
       title: 'Map',
-      lead: 'The whole of caddis as one picture. This page does not draw it. It has these parts.',
+      lead: 'The whole of caddis as one picture.',
       parts: mindMap(poster, 100).filter((n) => n.parent === 'root').map((n) => part(n.label)),
-      elsewhere: '/#/guide/map',
+      drawing: 'map',
     },
   ];
 }

@@ -176,7 +176,7 @@ It syncs only the opted-in roadmaps and plans whose files changed since their la
   ```bash
   python "<home>/.caddis/bin/caddis_run.py" caddis_roadmap.py reconcile --roadmap <slug> --apply --stories
   ```
-  To inspect it in the hub: `caddis hub open`, repo, Roadmap tab.
+  To inspect it in the hub: `caddis hub open`, then `Plans`.
 
 If deploy validation failed: **skip cleanup** entirely and say so — never delete a branch whose
 work may need re-work.

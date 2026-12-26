@@ -1,3 +1,4 @@
+import { gateCountText, milestoneMeta } from '../../ui/src/repo/RoadmapTimeline';
 import { readFileSync } from 'node:fs';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -60,5 +61,14 @@ describe('roadmapView storage helpers', () => {
     const boardHtml = renderToStaticMarkup(createElement(RoadmapTab, { repo: docs, slug: null, initialView: 'board' }));
     expect(boardHtml).toContain('data-testid="rm-plan-board"');
     expect(boardHtml).not.toContain('data-testid="rm-timeline"');
+  });
+});
+
+describe('milestone and gate wording', () => {
+  it('reads as plain text', () => {
+    expect(gateCountText(1)).toBe('1 gate');
+    expect(gateCountText(2)).toBe('2 gates');
+    expect(milestoneMeta({ owner: 'owner', target: null, depends: [] })).toBe('run by owner');
+    expect(milestoneMeta({ owner: 'runner', target: '2026-11-30', depends: ['S1', 'S2'] })).toBe('run by runner · target 2026-11-30 · after S1, S2');
   });
 });

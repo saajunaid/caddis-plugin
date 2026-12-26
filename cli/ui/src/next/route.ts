@@ -13,6 +13,29 @@ export interface Route {
 const PAGES: readonly string[] = ['today', 'item', 'plans', 'plan', 'notes', 'learn'];
 const DRAWERS: readonly string[] = ['stage', 'blocked', 'changes', 'hidden'];
 
+/** The guide that holds an anchor of the guide data (`g-<kind>-<name>`). */
+function anchorParts(anchor: string): string[] {
+  if (!anchor.startsWith('g-')) return ['learn', /^guide-(agents|skills|hooks|runtimes)$/.exec(anchor)?.[1] ?? 'commands'];
+  const kind = anchor.split('-')[1];
+  const guide = kind === 'agent' ? 'agents' : kind === 'hook' ? 'hooks' : kind === 'command' ? 'commands' : 'skills';
+  // A hook entry has its place in the event behind its name: the event alone opens the first one.
+  return ['learn', guide, guide === 'hooks' && !/-\d+$/.test(anchor) ? `${anchor}-0` : anchor];
+}
+
+/** An address of the hub as it was before: a bookmark opens the nearest page of this one. */
+function fromOld(parts: string[]): string[] {
+  const [head, a, b] = parts;
+  if (head === 'inbox') return a ? ['item', a] : [];
+  if (head === 'overview' || head === 'benchmarks') return [];
+  if (head === 'activity') return ['changes'];
+  if (head === 'repo') return b === 'sessions' ? [] : ['plans'];
+  if (head !== 'guide') return parts;
+  if (a === 'wall') return ['learn', 'wall-poster'];
+  if (a === 'map') return ['learn', 'map'];
+  if (a !== 'details') return ['learn', 'at-a-glance'];
+  return b ? anchorParts(b) : ['learn', 'commands'];
+}
+
 export function parseRoute(hash: string): Route {
   let parts: string[];
   try {
@@ -20,7 +43,7 @@ export function parseRoute(hash: string): Route {
   } catch {
     parts = [];
   }
-  const [head = 'today', ...args] = parts;
+  const [head = 'today', ...args] = fromOld(parts);
   if (DRAWERS.includes(head)) return { page: 'today', drawer: head as Drawer, args };
   return PAGES.includes(head) ? { page: head as Page, drawer: null, args } : { page: 'today', drawer: null, args: [] };
 }
@@ -29,6 +52,7 @@ const href = (...parts: string[]): string => `#/${parts.map(encodeURIComponent).
 export const itemHref = (id: string): string => href('item', id);
 export const planHref = (id: string, step?: string): string => (step === undefined ? href('plan', id) : href('plan', id, step));
 export const stageHref = (stage: string): string => href('stage', stage);
+export const guideAnchorHref = (anchor: string): string => href(...anchorParts(anchor));
 
 /** The attributes of a link that leaves the hub. */
 export const outside = (to: string): { target?: string; rel?: string } =>

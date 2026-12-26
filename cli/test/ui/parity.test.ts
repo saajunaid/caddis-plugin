@@ -4,7 +4,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import RoadmapTab, { collectorStale } from '../../ui/src/repo/RoadmapTab';
 import type { RoadmapView } from '../../ui/src/repo/roadmap';
-import { Sessions } from '../../ui/src/repo/SessionsTab';
 import type { HubState, RepoState } from '../../ui/src/types';
 
 /**
@@ -141,15 +140,6 @@ describe('parity checklist against the old roadmap page', () => {
     expect(out.match(/data-testid="rm-detail"/g)).toHaveLength(1);
     const all = render(two, docs, null, { initialOpenAll: true });
     expect(all.match(/data-testid="rm-detail"/g)).toHaveLength(2);
-  });
-
-  it('P20: the Sessions tab shows the table, the copy button and the empty text', () => {
-    const out = renderToStaticMarkup(createElement(Sessions, { state: s, repo: repoOf(s, 'shop'), nowMs: Date.parse('2026-10-24T10:50:30Z') }));
-    expect(out).toContain('data-testid="sessions-table"');
-    expect(out).toContain('Copy name');
-    const e = load('full');
-    e.sessions = [];
-    expect(renderToStaticMarkup(createElement(Sessions, { state: e, repo: repoOf(e, 'shop'), nowMs: 0 }))).toContain('No sessions running');
   });
 
   it('every ruled-out row has a reason', () => {

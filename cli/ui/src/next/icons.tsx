@@ -1,4 +1,4 @@
-/** The icons of the new hub: 16 x 16, one stroke style, in the colour of the text. */
+/** The icons of the hub: 16 x 16, one stroke style, in the colour of the text. */
 const line = (d: string, width = 1.5): JSX.Element => (
   <path d={d} fill="none" stroke="currentColor" strokeWidth={width} strokeLinecap="round" strokeLinejoin="round" />
 );
@@ -29,6 +29,7 @@ const ICONS = {
   db: <><ellipse cx="8" cy="3.8" rx="5" ry="2" fill="none" stroke="currentColor" strokeWidth="1.5" />{line('M3 3.8v8.4c0 1.1 2.2 2 5 2s5-.9 5-2V3.8M3 8c0 1.1 2.2 2 5 2s5-.9 5-2')}</>,
   fx: line('M2.5 3h5L6 7.5H2.5zM10 3h3.5v5.5H8.5zM2.5 10h4.5l1.5 3h-6zM11 11h2.5v2H12z', 1.3),
   board: line('M2.5 3h3v10h-3zM6.8 3h3v6h-3zM11 3h2.8v8H11z', 1.4),
+  sync: line('M13 7a5 5 0 0 0-9-2M3 9a5 5 0 0 0 9 2M4 1.8V5h3.2M12 14.2V11H8.8', 1.6),
   depth: line('M2 13h12M4 10h8M5.5 7h5M6.5 4.5h3', 1.6),
 };
 export type IconName = keyof typeof ICONS;

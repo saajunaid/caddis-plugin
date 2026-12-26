@@ -6,7 +6,7 @@ import { expect, test } from './fixtures';
 
 const { guide } = JSON.parse(readFileSync(new URL('../test/fixtures/hub-state/guide.json', import.meta.url), 'utf8')) as { guide: unknown };
 
-/** The written guides of a repo in Learn of the new hub. All text here is invented. */
+/** The written guides of a repo in Learn. All text here is invented. */
 let repo: string;
 test.beforeAll(() => {
   repo = path.join(mkdtempSync(path.join(tmpdir(), 'caddis-e2e-guides-')), 'shop');
@@ -29,8 +29,8 @@ for (const [name, theme, width, height] of [['light', 'light', 1440, 900], ['dar
     const hub = await openHub('full', (s) => {
       for (const k of Object.keys(s)) delete s[k];
       Object.assign(s, sampleState(), { guide });
-    }, '', undefined, [repo]);
-    await page.goto(new URL('/next#/learn', page.url()).href);
+    }, '', [repo]);
+    await page.goto(new URL('/#/learn', page.url()).href);
     await page.getByRole('link', { name: 'Set up the shop' }).click();
     const sheet = page.getByTestId('written');
     await expect(sheet.getByRole('table')).toBeVisible();

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import { guideHref } from '../shell/route';
-import type { Guide } from './model';
-import { mapMatch, mapMatchCount, mapModel, type MapStage } from './map';
+import { mapMatch, mapMatchCount, mapModel, type MapStage } from '../../guide/map';
+import type { Guide } from '../../guide/model';
+import { guideAnchorHref } from '../route';
 
 const dimClass = (base: string, query: string, search: string): string =>
   mapMatch(query, search) ? base : `${base} gm-dim`;
@@ -16,7 +16,7 @@ function Stage({ stage, query, arrow }: { stage: MapStage; query: string; arrow:
       <ul className="gm-list">
         {stage.commands.map((c) => (
           <li key={c.name} className={dimClass('gm-item', query, c.search)}>
-            <a className={c.daily ? 'gm-name is-daily' : 'gm-name'} href={guideHref('details', c.anchor)}>
+            <a className={c.daily ? 'gm-name is-daily' : 'gm-name'} href={guideAnchorHref(c.anchor)}>
               /{c.name}
             </a>
             <span className="gm-blurb">{c.blurb}</span>
@@ -44,9 +44,8 @@ export function PluginMap({ guide }: { guide: Guide }): JSX.Element {
     <div className="gm" data-testid="guide-map">
       <div className="gm-bar">
         <label className="gm-filter">
-          <span className="guide-filter-label">Filter the map</span>
+          <span>Filter the map</span>
           <input
-            className="guide-filter-input"
             type="search"
             value={query}
             placeholder="name, word or model"
@@ -57,7 +56,7 @@ export function PluginMap({ guide }: { guide: Guide }): JSX.Element {
         <p className="gm-matches" aria-live="polite" data-testid="guide-map-matches">
           {filtered ? `${matches} ${matches === 1 ? 'match' : 'matches'}` : ''}
         </p>
-        <button type="button" className="gm-print" onClick={() => window.print()}>
+        <button type="button" className="b gm-print" onClick={() => window.print()}>
           Print
         </button>
       </div>
@@ -117,7 +116,7 @@ export function PluginMap({ guide }: { guide: Guide }): JSX.Element {
             <ol className="gm-timeline">
               {m.hooks.map((h) => (
                 <li key={h.event} className={dimClass('gm-event', query, h.search)}>
-                  <a className="gm-name" href={guideHref('details', h.anchor)}>
+                  <a className="gm-name" href={guideAnchorHref(h.anchor)}>
                     {h.event}
                   </a>
                   <span className="gm-matcher">{h.matchers.join(' · ')}</span>
@@ -141,7 +140,7 @@ export function PluginMap({ guide }: { guide: Guide }): JSX.Element {
               {m.agents.map((a) => (
                 <div key={a.name} className={dimClass('gm-agent', query, a.search)}>
                   <div className="gm-agent-head">
-                    <a className="gm-name" href={guideHref('details', a.anchor)}>
+                    <a className="gm-name" href={guideAnchorHref(a.anchor)}>
                       {a.name}
                     </a>
                     {a.model && <span className="gm-badge gm-model">{a.model}</span>}
@@ -163,7 +162,7 @@ export function PluginMap({ guide }: { guide: Guide }): JSX.Element {
               {m.skills.map((f) => (
                 <div key={f.id} className="gm-family">
                   <h3>
-                    <a href={guideHref('details', f.anchor)}>{f.id}</a>
+                    <a href={guideAnchorHref(f.anchor)}>{f.id}</a>
                     <span className="gm-count">{f.count}</span>
                   </h3>
                   <div className="gm-chips">
@@ -171,7 +170,7 @@ export function PluginMap({ guide }: { guide: Guide }): JSX.Element {
                       <a
                         key={s.name}
                         className={dimClass(s.core ? 'gm-chip is-core' : 'gm-chip', query, s.search)}
-                        href={guideHref('details', s.anchor)}
+                        href={guideAnchorHref(s.anchor)}
                       >
                         {s.name}
                       </a>
@@ -190,7 +189,7 @@ export function PluginMap({ guide }: { guide: Guide }): JSX.Element {
             </h2>
             <div className="gm-runtimes">
               {m.runtimes.map((r) => (
-                <a key={r.name} className={dimClass('gm-runtime', query, r.search)} href={guideHref('details', 'guide-runtimes')}>
+                <a key={r.name} className={dimClass('gm-runtime', query, r.search)} href={guideAnchorHref('guide-runtimes')}>
                   <b>{r.name}</b>
                   <span>{r.kinds.join(' · ')}</span>
                 </a>

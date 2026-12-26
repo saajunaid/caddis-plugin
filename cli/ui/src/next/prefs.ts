@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react';
 import { browserStore, readJson, writeJson } from '../inbox/store';
 import { FX } from './fx/fx.js';
 
-/** Choices of this browser. The theme is not here: it is shared with the present hub (shell/theme.ts). */
+/** Choices of this browser. The theme is not here: the export page uses it too (shell/theme.ts). */
 export interface Prefs {
   effects: 'full' | 'calm' | 'off';
   robot: boolean;

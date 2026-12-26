@@ -77,16 +77,6 @@ export function guideStatus(raw: unknown): GuideStatus {
   return { kind: 'ok', guide: { ...(raw as unknown as Guide), commands: commands as unknown as GuideCommand[] } };
 }
 
-export type SectionId = 'commands' | 'agents' | 'skills' | 'hooks' | 'runtimes';
-export const SECTION_IDS: SectionId[] = ['commands', 'agents', 'skills', 'hooks', 'runtimes'];
-export const SECTION_TITLES: Record<SectionId, string> = {
-  commands: 'Commands',
-  agents: 'Agents',
-  skills: 'Skills',
-  hooks: 'Hooks',
-  runtimes: 'Runtimes',
-};
-
 export interface Runtime {
   name: string;
   kinds: string[];
@@ -99,17 +89,6 @@ export function runtimesOf(guide: Guide): Runtime[] {
     for (const name of guide.coverage[kind] ?? []) map.set(name, [...(map.get(name) ?? []), kind]);
   }
   return [...map.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([name, kinds]) => ({ name, kinds }));
-}
-
-/** The count of each section: the length of its list; runtimes are the distinct names in `coverage`. */
-export function guideSections(guide: Guide): Record<SectionId, number> {
-  return {
-    commands: guide.commands.length,
-    agents: guide.agents.length,
-    skills: guide.skills.length,
-    hooks: guide.hooks.length,
-    runtimes: runtimesOf(guide).length,
-  };
 }
 
 export type InvokeKind = 'command' | 'agent' | 'skill' | 'hook';

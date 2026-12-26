@@ -682,12 +682,6 @@ export function filterRoadmap(m: RoadmapModel, text: string): Match | null {
   return out;
 }
 
-/** The label of the Roadmap tab: the gate count joins it (parity P3). */
-export function roadmapTabLabel(repo: RepoState): string {
-  const n = gateCount(deriveRoadmaps(repo));
-  return n > 0 ? `Roadmap · ${n} gate${n === 1 ? '' : 's'}` : 'Roadmap';
-}
-
 /** The data of the Roadmap tab is old when the collector source is down or stale (spec section 6). */
 export const collectorStale = (state: HubState): boolean => !state.sources.collector.ok || state.sources.collector.stale;
 

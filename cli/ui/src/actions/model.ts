@@ -49,20 +49,6 @@ export const actionRepoId = (repo: RepoState): string | null => repo.repo_id ?? 
 
 const keyOf = (repoId: string, action: ActionName, target: string | number): string => `${repoId}:${FAMILY[action]}:${target}`;
 
-/** The queue buttons of one queue item: hotfix or unhotfix, then hold or release (spec 7, D5). */
-export function queueSpecs(repo: RepoState, item: { pr: number; headSha: string; hotfix: boolean; held: boolean }): ActionSpec[] {
-  const id = actionRepoId(repo);
-  // The current GitHub head, as the server checks it; the queue's head lags until the coordinator's next cycle.
-  const head = prHead(repo, item.pr) ?? item.headSha;
-  if (!id || !head) return [];
-  const make = (action: ActionName): ActionSpec => ({
-    key: keyOf(id, action, item.pr),
-    label: ACTION_LABEL[action],
-    body: { repo_id: id, action, pr: item.pr, head_sha: head },
-  });
-  return [make(item.hotfix ? 'unhotfix' : 'hotfix'), make(item.held ? 'release' : 'hold')];
-}
-
 /** Approve and Decline for an owner-only item (spec 7a). The PR head goes with a PR item. */
 export function ownerSpecs(repo: RepoState, item: OwnerItem): ActionSpec[] {
   const id = actionRepoId(repo);

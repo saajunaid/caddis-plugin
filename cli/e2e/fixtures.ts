@@ -65,7 +65,7 @@ export function acceptAction(body: Record<string, unknown>, s: State): ActionRep
 
 interface Fixtures {
   /** Start a hub on port 0 with a fixture state (optionally changed), sign in, and open the page. */
-  openHub: (name: FixtureName, tweak?: (s: State) => void, hash?: string, benchmarks?: unknown, guideRepos?: string[]) => Promise<Hub>;
+  openHub: (name: FixtureName, tweak?: (s: State) => void, hash?: string, guideRepos?: string[]) => Promise<Hub>;
 }
 
 const KEY_HEADER = 'x-caddis-hub-key';
@@ -74,7 +74,7 @@ export const test = base.extend<Fixtures>({
   openHub: async ({ page }, use) => {
     const servers: HubServer[] = [];
     const noteDirs: string[] = [];
-    await use(async (name, tweak, hash = '', benchmarks, guideRepos) => {
+    await use(async (name, tweak, hash = '', guideRepos) => {
       const state = loadFixture(name);
       tweak?.(state);
       const key = randomBytes(32).toString('hex');
@@ -82,7 +82,7 @@ export const test = base.extend<Fixtures>({
       let syncs = 0;
       let syncWork: () => Promise<void> = async () => {};
       let answer: (body: Record<string, unknown>, s: State) => ActionReply = acceptAction;
-      // The notes of the new hub go to a temporary folder, never to the user's home.
+      // The notes go to a temporary folder, never to the user's home.
       const noteDir = mkdtempSync(path.join(tmpdir(), 'caddis-e2e-notes-'));
       noteDirs.push(noteDir);
       const notes = createNotes(path.join(noteDir, 'notes'));
@@ -93,8 +93,8 @@ export const test = base.extend<Fixtures>({
         hidden,
         key,
         getState: () => state,
-        ...(benchmarks === undefined ? {} : { getBenchmarks: () => benchmarks }),
-        ...(guideRepos ? { guideRepos: () => guideRepos } : {}),
+        // The real hub always has the repos for the written guides.
+        guideRepos: () => guideRepos ?? [],
         versions: { hub: '0.0.0-e2e' },
         onSync: async () => {
           syncs += 1;
@@ -116,7 +116,7 @@ export const test = base.extend<Fixtures>({
       const { code, name: host } = (await res.json()) as { code: string; name: string };
       // /login answers 303 to `/#tab=<token>`, and the page captures the token.
       await page.goto(`http://${host}.localhost:${srv.port}/login?code=${code}`);
-      await expect(page.getByTestId('data-age')).toContainText('Updated');
+      await expect(page.getByTestId('headline')).toBeVisible();
       if (hash) {
         await page.evaluate((h) => {
           window.location.hash = h;

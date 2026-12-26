@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import {
   anchorId,
   buildGuide,
-  guideSections,
   guideStatus,
   invokeText,
   runtimesOf,
@@ -56,16 +55,6 @@ describe('guideStatus', () => {
 });
 
 describe('sections and counts', () => {
-  it('the fixture counts equal its own counts field', () => {
-    const s = guideSections(fixture);
-    expect(s).toMatchObject({
-      commands: fixture.counts!.commands,
-      agents: fixture.counts!.agents,
-      skills: fixture.counts!.skills,
-      hooks: fixture.counts!.hooks,
-    });
-    expect(s.runtimes).toBe(3);
-  });
   it('lists each runtime with the kinds it receives', () => {
     expect(runtimesOf(fixture)).toEqual([
       { name: 'antigravity-plugin', kinds: ['skills', 'agents'] },

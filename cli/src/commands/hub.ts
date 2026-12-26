@@ -32,7 +32,6 @@ import { hubDir, keyPath, sessionsPath } from '../hub/paths.js';
 import { createRestarter, readInstalledVersion, type RestartDeps } from '../hub/restart.js';
 import { createUpdater, fetchLatestVersion, INSTALL_TIMEOUT_MS, type UpdateDeps } from '../hub/selfUpdate.js';
 import { createActions } from '../hub/actions.js';
-import { readBenchmarks } from '../hub/benchmarks.js';
 import { hubProof, safeEqual } from '../hub/auth.js';
 import { createNotes, hiddenDir, notesDir } from '../hub/notes.js';
 import { KEY_HEADER, startServer } from '../hub/server.js';
@@ -365,7 +364,6 @@ export async function startHub(deps: HubDeps = {}): Promise<RunningHub> {
       port,
       key,
       getState: () => state.getState(),
-      getBenchmarks: () => readBenchmarks(state.repoPaths()),
       guideRepos: () => state.repoPaths(),
       actions: createActions({ home, getState: () => state.getState(), now }),
       notes: createNotes(notesDir(home)),

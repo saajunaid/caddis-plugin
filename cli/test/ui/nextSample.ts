@@ -23,7 +23,7 @@ const feed = (kind: string, id: string, title: string, more: Json): Json => ({
 });
 
 /**
- * A full day in the new hub, on top of the fixture `full`: a release, a question and a session wait, pull requests are
+ * A full day in the hub, on top of the fixture `full`: a release, a question and a session wait, pull requests are
  * in tests, review and merge, steps run, one step is blocked, and two pull requests merged today.
  */
 export function sampleState(change?: (s: Json) => void): Json {

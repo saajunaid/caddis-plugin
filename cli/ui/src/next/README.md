@@ -1,6 +1,6 @@
-# The new hub
+# The hub page
 
-`/next` is the new hub. The present hub at `/` stays until the owner switches. Both use the same server, login and state.
+`/` serves this page. `/next`, its address for a time, redirects to `/`.
 
 ## What a page reads
 
@@ -41,4 +41,4 @@
 
 - CSP: no `style="..."` in HTML text and no inline script. The React `style` prop is fine.
 - Tests: `sampleState()` in `test/ui/nextSample.ts` gives a full state with acme/shop data. Then `buildModel(state, items, now)`.
-- Build: `vite.next.config.ts`, its own build, so the files of the present page do not change.
+- Build: `vite.config.ts`. The export has its own build, `vite.export.config.ts`.
