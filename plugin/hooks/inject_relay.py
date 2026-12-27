@@ -541,6 +541,15 @@ try:
 except Exception as _exc:
     _hook_note("live-peer warning", _exc)
 
+try:
+    if not _is_headless():
+        import session_state as _ss_stopped  # noqa: E402
+        _stopped = _ss_stopped.stopped_sessions(ROOT, _session_id, once=True)
+        if _stopped:
+            print("\n" + _stopped)
+except Exception as _exc:
+    _hook_note("stopped chats", _exc)
+
 # ── session state, when it is fresher than the relay ─────────────────────────────────────
 # relay.md only changes when someone runs /handoff. `.caddis/session-state.md` is rewritten by
 # the Stop hook at the END OF EVERY TURN, so after a crash — or any session that did work and

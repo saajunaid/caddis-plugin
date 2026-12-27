@@ -93,6 +93,16 @@ def _live(data: dict, only_new: bool) -> str:
         return ""
 
 
+def _stopped(root: str, session_id: str) -> str:
+    """The chats of this repo that stopped before they ended; see session_state.stopped_sessions."""
+    try:
+        import session_state
+        return session_state.stopped_sessions(root, session_id, once=True)
+    except Exception as _exc:
+        _hook_note("agy stopped chats", _exc, root)
+        return ""
+
+
 def is_headless() -> bool:
     """True when no human is watching — a run given its task explicitly needs no resume pointer."""
     return str(os.environ.get("CADDIS_HEADLESS", "")).strip().lower() in _TRUTHY
@@ -447,9 +457,10 @@ def main() -> None:
         for root in roots:
             fresh.extend(freshness_lines(root))
 
-        if not blocks and not fresh and not held:
+        stopped = list(dict.fromkeys(filter(None, (_stopped(r, conversation) for r in roots))))
+        if not blocks and not fresh and not held and not stopped:
             return
-        parts = [held] if held else []
+        parts = ([held] if held else []) + stopped
         if blocks:
             parts.append(RELAY_FRAME_HEADER + "\n" + "\n\n".join(blocks)
                          + "\n\n" + RELAY_FRAME_FOOTER)

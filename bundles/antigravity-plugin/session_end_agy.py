@@ -143,6 +143,10 @@ def main() -> None:
     try:
         import session_state  # scripts/ is on sys.path since the no_window import
         session_state.write_live_agy(data)
+        # A headless run that finished its work ended cleanly: it is not a stopped chat.
+        if _headless() and data.get("terminationReason") == "model_stop" and data.get("fullyIdle") is not False:
+            for root in _workspace_roots(data):
+                session_state.release_live(root, data.get("conversationId"))
     except Exception as _exc:
         _hook_note("agy live file", _exc)
     if _headless():

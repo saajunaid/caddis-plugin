@@ -221,7 +221,7 @@ def run_claim(data: dict, agents: Callable[[], list[dict]], stop: Callable[[str]
         return None
     context = msg
     if warned:
-        context += " Ids: " + ", ".join(f"{label(r)}={r.get('id')}" for r in warned)
+        context += " Ids: " + ", ".join(f"{label(r)}={r.get('id') or r.get('sessionId')}" for r in warned)
     specific = {"hookEventName": "UserPromptSubmit", "additionalContext": context}
     if renamed:
         specific["sessionTitle"] = d["base"]

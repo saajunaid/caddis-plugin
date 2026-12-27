@@ -1,7 +1,7 @@
 {
  "schema": 1,
- "version": "1.3.285",
- "generated": "2026-12-27 00:52 UTC",
+ "version": "1.3.286",
+ "generated": "2026-12-27 03:14 UTC",
  "commands": [
   {
    "name": "add-rules",
@@ -52,7 +52,8 @@
     "caddis_inbox.py",
     "caddis_relay_git.py",
     "caddis_roadmap.py",
-    "caddis_workstreams.py"
+    "caddis_workstreams.py",
+    "session_state.py"
    ],
    "noArgs": false,
    "stage": "continuity",

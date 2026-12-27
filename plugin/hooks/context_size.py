@@ -339,14 +339,29 @@ def _resume_notice(data: dict) -> str:
         return ""
 
 
+def _autosave_possible(cwd: str) -> bool:
+    """A cheap check, so that a repo without [autosave] does not pay the import of session_state on every prompt."""
+    here = os.path.abspath(cwd)
+    while not os.path.exists(os.path.join(here, ".git")) and os.path.dirname(here) != here:
+        here = os.path.dirname(here)
+    try:
+        with open(os.path.join(here, ".caddis", "config.toml"), encoding="utf-8", errors="replace") as fh:
+            return "autosave" in fh.read()
+    except OSError:
+        return False
+
+
 def _hold_notice(data: dict) -> str:
-    """Who else holds the phase that this prompt names, or ""."""
+    """Save the request in the live file. Who else holds the phase that this prompt names, or ""."""
     prompt = str(data.get("prompt") or "")
-    if data.get("hook_event_name") != "UserPromptSubmit" or not re.search(r"\bphase|#\d", prompt, re.I):
+    system = prompt.lstrip().startswith(("<", "[SYSTEM NOTIFICATION"))
+    cwd = str(data.get("cwd") or os.getcwd())
+    if data.get("hook_event_name") != "UserPromptSubmit" or system or not _autosave_possible(cwd):
         return ""
     try:
         import session_state
-        return session_state.write_live(data.get("cwd") or os.getcwd(), data.get("session_id"), "claude", request=prompt)
+        held = session_state.write_live(cwd, data.get("session_id"), "claude", request=prompt)
+        return held if re.search(r"\bphase|#\d", prompt, re.I) else ""
     except Exception:
         return ""
 
