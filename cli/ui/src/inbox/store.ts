@@ -6,9 +6,6 @@ export interface Store {
 }
 
 export const HISTORY_KEY = 'caddis-hub-inbox-history';
-export const READ_KEY = 'caddis-hub-inbox-read';
-export const NOTIFIED_KEY = 'caddis-hub-inbox-notified';
-export const NOTIFY_ON_KEY = 'caddis-hub-inbox-notify';
 export const FOLDED_KEY = 'caddis-hub-lanes-folded';
 
 /** localStorage, or null when the browser blocks it. Every read and write is guarded. */
@@ -42,7 +39,7 @@ export const loadHistory = (store: Store | null = browserStore()): History => {
 };
 export const saveHistory = (h: History, store: Store | null = browserStore()): void => writeJson(HISTORY_KEY, h, store);
 
-/** A set of ids kept in storage (read ids, notified ids). Capped so it never grows without bound. */
+/** A set of ids kept in storage (the items that a notice told). Capped so it never grows without bound. */
 export function loadIdSet(key: string, store: Store | null = browserStore()): Set<string> {
   const raw = readJson(key, store);
   return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === 'string') : []);

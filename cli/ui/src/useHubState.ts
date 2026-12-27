@@ -18,13 +18,15 @@ export interface HubStateResult {
   refresh: () => void;
 }
 
-/** Poll `GET /api/state` every 10 s. Pause while the tab is hidden, and refresh when it shows again. */
-export function useHubState(): HubStateResult {
+/** Poll `GET /api/state` every 10 s. Pause while the tab is hidden, but not with `background`, and refresh when it shows again. */
+export function useHubState(background = false): HubStateResult {
   const [state, setState] = useState<HubState | null>(null);
   const [error, setError] = useState<HubStateResult['error']>(null);
   const [loading, setLoading] = useState(true);
   const timer = useRef<number | undefined>(undefined);
   const alive = useRef(true);
+  const inBackground = useRef(background);
+  inBackground.current = background;
 
   const load = useCallback(async () => {
     try {
@@ -48,14 +50,15 @@ export function useHubState(): HubStateResult {
       timer.current = window.setInterval(() => void load(), POLL_MS);
     };
     const onVis = (): void => {
-      if (document.hidden) stop();
-      else {
+      if (document.hidden) {
+        if (!inBackground.current) stop();
+      } else {
         void load();
         start();
       }
     };
     void load();
-    if (!document.hidden) start();
+    if (!document.hidden || inBackground.current) start();
     document.addEventListener('visibilitychange', onVis);
     return () => {
       alive.current = false;

@@ -35,7 +35,7 @@ const PRESS_LIFE_MS = 900;
 const shownMode = (mode: EffectsMode): EffectsMode => (FX.reduced() && mode === 'full' ? 'calm' : mode);
 
 function EffectsMenu({ onClose }: { onClose: () => void }): JSX.Element {
-  const { prefs, setPrefs } = useHub();
+  const { prefs, setPrefs, notices } = useHub();
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const press = (e: PointerEvent): void => {
@@ -46,7 +46,7 @@ function EffectsMenu({ onClose }: { onClose: () => void }): JSX.Element {
     return () => document.removeEventListener('pointerdown', press);
   }, [onClose]);
   return (
-    <div id="fxm" role="dialog" aria-label="Effects and robot" ref={box}>
+    <div id="fxm" role="dialog" aria-label="Effects, robot and notices" ref={box}>
       <div role="group" aria-label="Effects">
         <b>Effects</b>
         <span>
@@ -63,12 +63,21 @@ function EffectsMenu({ onClose }: { onClose: () => void }): JSX.Element {
           <button type="button" aria-pressed={!prefs.robot} onClick={() => setPrefs({ robot: false })}>Hide</button>
         </span>
       </div>
+      {notices.supported && (
+        <div role="group" aria-label="Notices">
+          <b>Notices</b>
+          <span>
+            <button type="button" aria-pressed={notices.on} onClick={() => !notices.on && notices.toggle()}>On</button>
+            <button type="button" aria-pressed={!notices.on} onClick={() => notices.on && notices.toggle()}>Off</button>
+          </span>
+        </div>
+      )}
     </div>
   );
 }
 
 function Top({ sync, onTheme, onSearch }: { sync: SyncApi; onTheme: () => void; onSearch: () => void }): JSX.Element {
-  const { route, model, prefs } = useHub();
+  const { route, model, prefs, notices } = useHub();
   const [menu, setMenu] = useState(false);
   const closeMenu = useRef(() => setMenu(false)).current;
   const effects = `Effects: ${shownMode(prefs.effects)}`;
@@ -94,6 +103,11 @@ function Top({ sync, onTheme, onSearch }: { sync: SyncApi; onTheme: () => void; 
         <button type="button" className="tb syn" data-testid="sync-now" aria-label={sync.syncing ? 'Syncing' : 'Sync now'} onClick={sync.run} disabled={sync.syncing} aria-busy={sync.syncing}>
           <Icon name="sync" plain /><span>{sync.syncing ? 'Syncing…' : 'Sync now'}</span>
         </button>
+        {notices.supported && (
+          <button type="button" className="tb ntc" data-testid="notices" aria-label="Notify me when something needs me" aria-pressed={notices.on} onClick={notices.toggle}>
+            <Icon name="bell" plain /><span>{notices.on ? 'Notices on' : 'Notify me'}</span>
+          </button>
+        )}
         {route.page === 'today' && <ViewButton />}
         <button type="button" className="tb fnd" onClick={onSearch} aria-label="Search, Control K"><Icon name="find" plain /><span>Search</span><kbd>Ctrl K</kbd></button>
         <button type="button" className="tb fxb" onClick={() => setMenu(!menu)} aria-haspopup="dialog" aria-expanded={menu} aria-label={`${effects}. Change`}>

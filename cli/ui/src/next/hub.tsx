@@ -8,6 +8,7 @@ import type { HubState } from '../types';
 import { useHubState, type HubStateResult } from '../useHubState';
 import { answerNote, buildModel, type Approved, type HubModel, type WaitItem } from './model';
 import { addNote, deleteNote, useNotes } from './notes/api';
+import { useNews, useNotices, type Notices } from './notices';
 import { usePrefs, type Prefs } from './prefs';
 import type { Snapshot } from './replay/changes';
 import { useSeenAt } from './replay/seen';
@@ -62,6 +63,7 @@ export interface Hub {
   moment: string | null;
   endMoment: () => void;
   toast: Toast | null;
+  notices: Omit<Notices, 'toggle'> & { toggle: () => void };
 }
 type Toast = { text: string; undo?: () => void };
 
@@ -123,7 +125,8 @@ function useProd(refresh: () => void, onApproved: (item: WaitItem, at: string) =
 }
 
 export function HubProvider({ children, fallback }: { children: ReactNode; fallback: (r: HubStateResult) => JSX.Element }): JSX.Element {
-  const result = useHubState();
+  const notices = useNotices();
+  const result = useHubState(notices.on);
   const { state, error, refresh } = result;
   const now = useNow();
   const route = useRoute();
@@ -143,6 +146,7 @@ export function HubProvider({ children, fallback }: { children: ReactNode; fallb
   const marks = useMemo(() => new Set(away.list?.notes.map((n) => n.text)), [away.list]);
   const model = useMemo(() => (state ? buildModel(state, items, now, approved, marks) : null), [state, items, now, approved, marks]);
   const { seenAt, base: seenBase } = useSeenAt(model);
+  useNews(notices.on, model?.waiting ?? null, error);
 
   // An approved release that left the list can come back: somebody ran the same run again. Then it waits again.
   useEffect(() => {
@@ -233,6 +237,7 @@ export function HubProvider({ children, fallback }: { children: ReactNode; fallb
     state, model, now, offline: error === 'network', refresh, route, prefs, setPrefs, selected, list, olderOpen, setOlderOpen, hide, select, step, answer,
     prod, confirmProd, cancelProd: cancel, noteOf: (item) => answerNote(state, item, act.local), at, setAt, seenAt, seenBase,
     moment, endMoment: () => setMoment(null), toast,
+    notices: { ...notices, toggle: () => void notices.toggle(waiting).then((text) => setToast({ text })) },
   };
   return <Context.Provider value={hub}>{children}</Context.Provider>;
 }

@@ -238,7 +238,7 @@ test('the effects menu opens below its button, and the choice stays after a relo
   const [a, b] = [(await button.boundingBox())!, (await page.locator('#fxm').boundingBox())!];
   expect(b.y).toBeGreaterThanOrEqual(a.y + a.height - 1);
   expect(b.x + b.width).toBeLessThanOrEqual(1440);
-  await page.getByRole('button', { name: 'Off', exact: true }).click();
+  await page.getByRole('group', { name: 'Effects' }).getByRole('button', { name: 'Off' }).click();
   await page.getByRole('button', { name: 'Hide', exact: true }).click();
   await expect(page.locator('#pet canvas')).toHaveCount(0);
   await page.reload();
@@ -361,3 +361,48 @@ test.describe('on a touch screen', () => {
     expect((await undo.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   });
 });
+
+test('Notify me: a release that comes while the tab is in the background gives a notice', async ({ page, openHub }) => {
+  await page.addInitScript(() => {
+    const shown: string[] = [];
+    Object.assign(window, {
+      shown,
+      Notification: class {
+        static permission = 'granted';
+        static requestPermission(): Promise<string> { return Promise.resolve('granted'); }
+        close(): void {}
+        constructor(title: string, o: { body: string }) { shown.push(`${title} | ${o.body}`); }
+      },
+    });
+  });
+  const shown = (): Promise<string[]> => page.evaluate(() => (window as unknown as { shown: string[] }).shown);
+  let release: unknown;
+  const hub = await openDay(page, openHub, (s) => { release = s.inbox.items.shift(); });
+  await page.getByTestId('notices').click();
+  await expect(page.getByTestId('notices')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#toast')).toContainText('Notices are on');
+  expect(await shown()).toHaveLength(1);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  hub.update((s) => { s.inbox.items.unshift(release); });
+  await page.clock.runFor(11_000);
+  await expect.poll(async () => (await shown()).at(-1)).toBe('PROD release: shop | Release “Search filters” to PROD');
+  expect(errors(hub)).toEqual([]);
+});
+
+for (const width of [360, 834, 1024, 1250, 1440]) {
+  test(`the top bar with "Notify me" fits: ${width}`, async ({ page, openHub }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openDay(page, openHub);
+    // On a narrow screen the switch is in the menu.
+    await expect(page.getByTestId('notices')).toBeVisible({ visible: width > 1000 });
+    await page.locator('.fxb').click();
+    await expect(page.getByRole('group', { name: 'Notices' })).toBeVisible();
+    expect(await wide(page)).toBe(0);
+    const [bar, last] = await page.evaluate(() => [document.querySelector('#top')!.getBoundingClientRect().height, Math.max(...[...document.querySelectorAll('#top .tb')].map((b) => b.getBoundingClientRect().height))]);
+    expect(last).toBeLessThanOrEqual(bar!);
+    await page.screenshot({ path: `test-results/notify-${width}.png`, clip: { x: 0, y: 0, width, height: 330 } });
+  });
+}
