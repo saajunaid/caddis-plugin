@@ -1,7 +1,7 @@
 import { repoLabel } from '../inbox/derive';
 import type { HubState } from '../types';
 import type { Approved, Checks, PlanView, PrTimes, PrView, Status, WaitItem } from './model';
-import { itemHref, planHref, stageHref } from './route';
+import { itemHref, planHref, stageHref } from './href';
 import { ageText, clockText, dayText, isToday, plural, repoName } from './text';
 import type { Chat } from './work';
 

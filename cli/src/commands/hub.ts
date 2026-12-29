@@ -37,6 +37,7 @@ import { createNotes, hiddenDir, notesDir } from '../hub/notes.js';
 import { createPrefs } from '../hub/prefs.js';
 import { KEY_HEADER, startServer } from '../hub/server.js';
 import { createHub, type StateHub } from '../hub/state.js';
+import { createWaitingFile, type Reader, type WaitingFile } from '../hub/waiting.js';
 import { run } from '../util/exec.js';
 import { errorLine, line } from '../util/log.js';
 import { bundleManifest, packageInfo } from '../util/pkg.js';
@@ -72,6 +73,8 @@ export interface HubDeps {
   isHubPid?: (pid: number) => Promise<boolean>;
   /** Runs icacls for the key file. */
   runCmd?: RunCmd;
+  /** Loads the built waiting reader (`dist/waiting.js`). Tests running from source can supply a fake. */
+  loadWaiting?: () => Promise<{ createWaitingReader: () => Reader }>;
   startWaitMs?: number;
   stopWaitMs?: number;
 }
@@ -343,12 +346,15 @@ export async function startHub(deps: HubDeps = {}): Promise<RunningHub> {
   }
   let server: Awaited<ReturnType<typeof startServer>>;
   const state = deps.state ?? createHub({ home, now });
+  const hidden = createNotes(hiddenDir(home));
+  let waiting: WaitingFile | null = null;
   let stopping: Promise<void> | null = null;
   let resolveDone!: () => void;
   const done = new Promise<void>((r) => (resolveDone = r));
   const stop = (): Promise<void> => {
     stopping ??= (async () => {
       try {
+        waiting?.stop();
         state.stop();
         await server.close();
       } finally {
@@ -368,7 +374,7 @@ export async function startHub(deps: HubDeps = {}): Promise<RunningHub> {
       guideRepos: () => state.repoPaths(),
       actions: createActions({ home, getState: () => state.getState(), now }),
       notes: createNotes(notesDir(home)),
-      hidden: createNotes(hiddenDir(home)),
+      hidden,
       prefs: createPrefs(home),
       versions: deps.versions ?? defaultVersions(),
       now,
@@ -388,6 +394,22 @@ export async function startHub(deps: HubDeps = {}): Promise<RunningHub> {
   }
   writeLock({ ...info, port: server.port }, home);
   state.start();
+  try {
+    const mod = await (deps.loadWaiting?.() ??
+      (import(new URL('./waiting.js', import.meta.url).href) as Promise<{ createWaitingReader: () => Reader }>));
+    if (!stopping) {
+      waiting = createWaitingFile({
+        home,
+        getState: () => state.getState(),
+        hiddenMarks: async () => new Set((await hidden.list()).notes.map((n) => n.text)),
+        read: mod.createWaitingReader(),
+        now,
+      });
+      waiting.start();
+    }
+  } catch (e) {
+    if (!stopping) hubLog(`caddis hub: waiting.json disabled: ${message(e)}`, home, now);
+  }
   return { port: server.port, stop, done };
 }
 

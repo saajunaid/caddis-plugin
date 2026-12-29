@@ -2,7 +2,7 @@ import { repoLabel, samePath } from '../inbox/derive';
 import { ageText as clockAge } from '../shell/format';
 import type { HubState } from '../types';
 import type { PlanView, PrView } from './model';
-import { itemHref, planHref } from './route';
+import { itemHref, planHref } from './href';
 import { prNote } from './stages';
 import { dayText, isToday } from './text';
 

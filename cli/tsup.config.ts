@@ -10,6 +10,7 @@ export default defineConfig({
     'claude-glm': 'src/lanes/claude-glm.ts',
     'claude-deepseek': 'src/lanes/claude-deepseek.ts',
     'agy-loop': 'src/lanes/agy-loop.ts',
+    waiting: 'ui/src/next/waiting.ts',
   },
   format: ['esm'],
   target: 'node20.19',
@@ -29,7 +30,7 @@ export default defineConfig({
   // (spawns a detached child by path relative to its own module) MUST stay
   // external — bundling either one breaks it, on Windows especially.
   noExternal: ['commander', 'picocolors', '@clack/prompts', 'which'],
-  external: ['execa', 'update-notifier'],
+  external: ['execa', 'update-notifier', 'react', 'react-dom'],
   // commander is CJS. Inlining it into an ESM bundle leaves esbuild's
   // `__require` shim with no `require` in scope, so its `require('events')`
   // throws "Dynamic require ... is not supported" at startup. Defining a real

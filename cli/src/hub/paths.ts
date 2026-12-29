@@ -28,3 +28,7 @@ export function sessionsPath(home?: string): string {
 export function prefsPath(home?: string): string {
   return path.join(hubDir(home), 'prefs.json');
 }
+
+export function waitingPath(home?: string): string {
+  return path.join(hubDir(home), 'waiting.json');
+}

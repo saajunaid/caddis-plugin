@@ -3,7 +3,7 @@ import { queueOf, repoLabel, samePath, type InboxItem, type ItemKind } from '../
 import type { LocalAction } from '../actions/useActions';
 import { deriveRoadmaps, planStemOf, type DonePlanView, type PhaseView, type PlanDecision, type PlanOverlay, type PlanView as PlanFile } from '../repo/roadmap';
 import type { HubState, RepoState } from '../types';
-import { planHref } from './route';
+import { planHref } from './href';
 import { activeIn, buildCards, prNote, type Card, type StageId } from './stages';
 import { ageText, cut, dayText, plainTitle, plainWords, questionTitle } from './text';
 import { isRecent, readWork, type Chat } from './work';

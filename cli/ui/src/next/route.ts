@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { href } from './href';
 
 /** Hash routes. A drawer (`stage`, `blocked`, `changes`, `hidden`) opens over Today, so its page is `today`. */
 export type Page = 'today' | 'item' | 'plans' | 'plan' | 'notes' | 'learn';
@@ -48,10 +49,7 @@ export function parseRoute(hash: string): Route {
   return PAGES.includes(head) ? { page: head as Page, drawer: null, args } : { page: 'today', drawer: null, args: [] };
 }
 
-const href = (...parts: string[]): string => `#/${parts.map(encodeURIComponent).join('/')}`;
-export const itemHref = (id: string): string => href('item', id);
-export const planHref = (id: string, step?: string): string => (step === undefined ? href('plan', id) : href('plan', id, step));
-export const stageHref = (stage: string): string => href('stage', stage);
+export { itemHref, planHref, stageHref } from './href';
 export const guideAnchorHref = (anchor: string): string => href(...anchorParts(anchor));
 
 /** The attributes of a link that leaves the hub. */
