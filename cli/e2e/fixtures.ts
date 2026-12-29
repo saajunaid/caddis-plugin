@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test as base, type Page } from '@playwright/test';
 import { createNotes } from '../src/hub/notes';
+import { createPrefs } from '../src/hub/prefs';
 import { startServer, type HubServer } from '../src/hub/server';
 
 export type FixtureName = 'full' | 'empty' | 'no-coordinator' | 'degraded';
@@ -82,7 +83,7 @@ export const test = base.extend<Fixtures>({
       let syncs = 0;
       let syncWork: () => Promise<void> = async () => {};
       let answer: (body: Record<string, unknown>, s: State) => ActionReply = acceptAction;
-      // The notes go to a temporary folder, never to the user's home.
+      // The notes and the saved choices go to a temporary folder, never to the user's home.
       const noteDir = mkdtempSync(path.join(tmpdir(), 'caddis-e2e-notes-'));
       noteDirs.push(noteDir);
       const notes = createNotes(path.join(noteDir, 'notes'));
@@ -91,6 +92,7 @@ export const test = base.extend<Fixtures>({
         port,
         notes,
         hidden,
+        prefs: createPrefs(noteDir),
         key,
         getState: () => state,
         // The real hub always has the repos for the written guides.

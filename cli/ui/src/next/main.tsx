@@ -3,15 +3,14 @@ import { createRoot } from 'react-dom/client';
 import { captureTab } from '../api';
 import { HubProvider } from './hub';
 import { startEffects } from './prefs';
+import { seedPrefs } from './savedPrefs';
 import { Shell } from './Shell';
 import { Boundary, NoData } from './states';
 import './style.css';
 
-captureTab();
-startEffects();
-
-const root = document.getElementById('root');
-if (root) {
+function render(): void {
+  const root = document.getElementById('root');
+  if (!root) return;
   createRoot(root).render(
     <StrictMode>
       <Boundary>
@@ -22,3 +21,9 @@ if (root) {
     </StrictMode>,
   );
 }
+
+captureTab();
+void seedPrefs(500).then(() => {
+  startEffects();
+  render();
+});

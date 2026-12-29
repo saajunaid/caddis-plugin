@@ -34,6 +34,7 @@ import { createUpdater, fetchLatestVersion, INSTALL_TIMEOUT_MS, type UpdateDeps 
 import { createActions } from '../hub/actions.js';
 import { hubProof, safeEqual } from '../hub/auth.js';
 import { createNotes, hiddenDir, notesDir } from '../hub/notes.js';
+import { createPrefs } from '../hub/prefs.js';
 import { KEY_HEADER, startServer } from '../hub/server.js';
 import { createHub, type StateHub } from '../hub/state.js';
 import { run } from '../util/exec.js';
@@ -368,6 +369,7 @@ export async function startHub(deps: HubDeps = {}): Promise<RunningHub> {
       actions: createActions({ home, getState: () => state.getState(), now }),
       notes: createNotes(notesDir(home)),
       hidden: createNotes(hiddenDir(home)),
+      prefs: createPrefs(home),
       versions: deps.versions ?? defaultVersions(),
       now,
       instance: info.instance,

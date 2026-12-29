@@ -7,6 +7,7 @@ import { useHub, type Hub } from './hub';
 import { Icon, type IconName } from './icons';
 import { useRobot } from './robot/robot';
 import { go, itemHref, type Page } from './route';
+import { savePrefs } from './savedPrefs';
 import { Boundary, Outdated } from './states';
 import { clockText } from './text';
 import { StageDrawer } from './today/StageDrawer';
@@ -163,6 +164,11 @@ export function Shell(): JSX.Element {
   const [choice, setTheme] = useTheme();
   const [search, setSearch] = useState(false);
   const theme = choice === 'light' || (choice === 'system' && window.matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
+  const flipTheme = (): void => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    setTheme(next);
+    savePrefs({ theme: next });
+  };
   const press = useRef<Press | null>(null);
   const sync = useSync(hub.refresh);
   const page = route.page;
@@ -212,7 +218,7 @@ export function Shell(): JSX.Element {
   return (
     <>
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
-      <Top sync={sync} onTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')} onSearch={() => setSearch(true)} />
+      <Top sync={sync} onTheme={flipTheme} onSearch={() => setSearch(true)} />
       <main id="main" tabIndex={-1} className={`pg-${page}`}>
         {sync.error && <div className="gaps" role="status" data-testid="sync-error"><Icon name="block" plain /><span>Sync failed: {sync.error} Showing the last data.</span></div>}
         <Outdated />
@@ -229,7 +235,7 @@ export function Shell(): JSX.Element {
       </nav>
       <StageDrawer />
       {search && (
-        <Suspense fallback={null}><Search onClose={() => setSearch(false)} onTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')} /></Suspense>
+        <Suspense fallback={null}><Search onClose={() => setSearch(false)} onTheme={flipTheme} /></Suspense>
       )}
       <div id="toast" role="status" aria-live="polite" className={toast ? 'on' : ''}><span>{toast?.text}</span>{toast?.undo && <button type="button" onClick={toast.undo}>Undo</button>}</div>
     </>

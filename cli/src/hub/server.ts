@@ -13,6 +13,7 @@ import { AuthStore, SESSION_MAX_MS, hostAllowed, hubProof, originAllowed, parseC
 import { listGuides, readGuide } from './guideDocs.js';
 import { MAX_NOTE_BODY_BYTES, notesRequest, type NoteStore } from './notes.js';
 import { findPhaseSection, stripPhaseText } from './phaseText.js';
+import { MAX_PREFS_BODY_BYTES, type PrefsStore } from './prefs.js';
 
 export const SESSION_COOKIE = 'caddis_hub_session';
 export const KEY_HEADER = 'x-caddis-hub-key';
@@ -116,6 +117,8 @@ export interface ServerOptions {
   notes?: NoteStore;
   /** The items that the owner hid, in the same kind of store, under `/api/hidden`. */
   hidden?: NoteStore;
+  /** Saved UI and app choices (`prefs.ts`). Not set: `/api/prefs` answers 404. */
+  prefs?: PrefsStore;
   /** Where logins are saved (hashed). Not set: memory only (tests). */
   sessionsFile?: string;
 }
@@ -261,6 +264,7 @@ function keyOk(req: http.IncomingMessage, key: string): boolean {
  * - `GET /api/plan-phase`: one plan phase section, with the same session cookie AND tab token check.
  * - `GET /api/guides` and `GET /api/guide`: the written guides of the owner's repos, with the same check.
  * - `/api/notes` and `/api/hidden`: GET with the session cookie AND tab token; POST, PUT and DELETE with Origin, session, CSRF and tab token.
+ * - `/api/prefs`: GET with the session cookie AND tab token; POST with Origin, session, CSRF, tab token and JSON body.
  */
 export async function startServer(opts: ServerOptions): Promise<HubServer> {
   const host = opts.host ?? '127.0.0.1';
@@ -281,6 +285,39 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
     const tab = req.headers[TAB_HEADER];
     return auth.getTabSession(parseCookies(req.headers.cookie)[SESSION_COOKIE], typeof tab === 'string' ? tab : '');
   };
+
+  async function readTabJson(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    limit: number,
+  ): Promise<{ session: NonNullable<ReturnType<typeof tabSessionOf>>; body: unknown } | null> {
+    const session = tabSessionOf(req);
+    if (!session) {
+      fail(res, 401, 'unauthorized');
+      return null;
+    }
+    const type = String(req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
+    if (type !== 'application/json') {
+      fail(res, 415, 'json_only');
+      return null;
+    }
+    let raw: Buffer;
+    try {
+      raw = await readBody(req, limit);
+    } catch (e) {
+      if (e instanceof BodyTooLarge) {
+        tooLarge(req, res);
+        return null;
+      }
+      throw e;
+    }
+    try {
+      return { session, body: JSON.parse(raw.toString('utf8')) };
+    } catch {
+      fail(res, 400, 'bad_json');
+      return null;
+    }
+  }
 
   /** A change of a note, after the Origin, session and CSRF checks. It needs the tab token too, like an action. */
   async function writeNote(req: http.IncomingMessage, res: http.ServerResponse, store: NoteStore, rest: string): Promise<void> {
@@ -386,26 +423,17 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
       if (typeof token !== 'string' || !safeEqual(token, session.csrf)) return fail(res, 403, 'bad_csrf');
       if (path === '/api/actions' && method === 'POST' && opts.actions) {
         // R32: an action also needs the per-tab token, so a cookie replayed from another localhost port cannot act.
-        const signedIn = tabSessionOf(req);
-        if (!signedIn) return fail(res, 401, 'unauthorized');
-        const type = String(req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
-        if (type !== 'application/json') return fail(res, 415, 'json_only');
-        let raw: Buffer;
-        try {
-          raw = await readBody(req, MAX_ACTION_BODY_BYTES);
-        } catch (e) {
-          if (e instanceof BodyTooLarge) return tooLarge(req, res);
-          throw e;
-        }
-        let body: unknown;
-        try {
-          body = JSON.parse(raw.toString('utf8'));
-        } catch {
-          return fail(res, 400, 'bad_json');
-        }
-        const reply = await opts.actions.submit(body, !signedIn.restored);
+        const parsed = await readTabJson(req, res, MAX_ACTION_BODY_BYTES);
+        if (!parsed) return;
+        const reply = await opts.actions.submit(parsed.body, !parsed.session.restored);
         // The approved run leaves the inbox list with the next read, so read it now.
-        if (reply.status === 202 && (body as { action?: unknown }).action === 'approve_prod') void opts.onSync?.().catch(() => undefined);
+        if (reply.status === 202 && (parsed.body as { action?: unknown }).action === 'approve_prod') void opts.onSync?.().catch(() => undefined);
+        return send(res, reply.status, reply.body);
+      }
+      if (path === '/api/prefs' && method === 'POST' && opts.prefs) {
+        const parsed = await readTabJson(req, res, MAX_PREFS_BODY_BYTES);
+        if (!parsed) return;
+        const reply = opts.prefs.change(parsed.body);
         return send(res, reply.status, reply.body);
       }
       if (store) return writeNote(req, res, store, noteRest);
@@ -504,6 +532,11 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
       if (!tabSessionOf(req)) return fail(res, 401, 'unauthorized');
       const reply = await notesRequest(store, method, noteRest, null);
       return send(res, reply.status, reply.body);
+    }
+    if (path === '/api/prefs') {
+      if (!opts.prefs) return fail(res, 404, 'not_found');
+      if (!tabSessionOf(req)) return fail(res, 401, 'unauthorized');
+      return send(res, 200, opts.prefs.read());
     }
     if (path === '/api/guides' || path === '/api/guide') {
       if (!tabSessionOf(req)) return fail(res, 401, 'unauthorized');

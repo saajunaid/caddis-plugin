@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
+import { createPrefs } from '../src/hub/prefs';
 import { startServer, type HubServer } from '../src/hub/server';
 import { loadFixture, NOW } from './fixtures';
 
@@ -197,7 +199,10 @@ test.describe('hub render budget', () => {
         test.setTimeout(180_000);
         const key = randomBytes(32).toString('hex');
         const state = loadFixture('full');
-        const srv = await startServer({ port: 0, key, getState: () => state, versions: { hub: '0.0.0-e2e' } });
+        const home = mkdtempSync(join(tmpdir(), 'caddis-perf-'));
+        const prefs = createPrefs(home);
+        prefs.change({ theme });
+        const srv = await startServer({ port: 0, key, prefs, getState: () => state, versions: { hub: '0.0.0-e2e' } });
         try {
           await page.addInitScript(
             ({ now, t }) => {
@@ -268,6 +273,7 @@ test.describe('hub render budget', () => {
           checkBudget(p.name, theme, med);
         } finally {
           await srv.close();
+          rmSync(home, { recursive: true, force: true });
         }
       });
     }

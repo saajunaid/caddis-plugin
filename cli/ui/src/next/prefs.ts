@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { browserStore, readJson, writeJson } from '../inbox/store';
 import { FX } from './fx/fx.js';
+import { savePrefs } from './savedPrefs';
 
 /** Choices of this browser. The theme is not here: the export page uses it too (shell/theme.ts). */
 export interface Prefs {
@@ -33,6 +34,7 @@ export function usePrefs(): [Prefs, (change: Partial<Prefs>) => void] {
       writeJson(KEY, next, browserStore());
       return next;
     });
+    savePrefs(c);
   }, []);
   return [prefs, change];
 }

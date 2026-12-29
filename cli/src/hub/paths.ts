@@ -24,3 +24,7 @@ export const auditPath = (home?: string): string => path.join(hubHome(home), 'au
 export function sessionsPath(home?: string): string {
   return path.join(hubDir(home), 'sessions.json');
 }
+
+export function prefsPath(home?: string): string {
+  return path.join(hubDir(home), 'prefs.json');
+}

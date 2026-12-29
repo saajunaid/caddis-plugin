@@ -1,5 +1,8 @@
+import type { SavedPrefs } from '../../src/hub/prefs.js';
 import type { ActionBody } from './actions/model';
 import type { HubState } from './types';
+
+export type { SavedPrefs };
 
 export const TAB_KEY = 'caddis-hub-tab';
 export const TAB_HEADER = 'X-Caddis-Hub-Tab';
@@ -199,5 +202,56 @@ export async function postSync(): Promise<SyncOutcome> {
     return { ok: false, error: res.status === 401 ? 'Signed out. Run caddis hub open.' : `The hub answered ${res.status}.` };
   } catch {
     return { ok: false, error: 'The hub did not answer.' };
+  }
+}
+
+/**
+ * Read the saved choices of this hub (`GET /api/prefs`). Any missing token, non-200 status or failure gives null,
+ * never a throw.
+ */
+export async function getPrefs(signal?: AbortSignal): Promise<SavedPrefs | null> {
+  const tab = getTab();
+  if (!tab) return null;
+  try {
+    const res = await fetch('/api/prefs', {
+      headers: apiHeaders(tab),
+      credentials: 'same-origin',
+      cache: 'no-store',
+      ...(signal ? { signal } : {}),
+    });
+    if (res.status !== 200) return null;
+    const data: unknown = await res.json();
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+    const raw = data as { schema?: unknown };
+    if (raw.schema !== undefined && raw.schema !== 1) return null;
+    return data as SavedPrefs;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Save changed choices on disk (`POST /api/prefs`). A 403 refreshes the CSRF token and tries once more. Never throws.
+ */
+export async function postPrefs(change: Partial<Omit<SavedPrefs, 'schema'>>): Promise<boolean> {
+  const tab = getTab();
+  if (!tab) return false;
+  const send = async (): Promise<Response> =>
+    fetch('/api/prefs', {
+      method: 'POST',
+      headers: { ...apiHeaders(tab, await csrfToken()), 'Content-Type': 'application/json' },
+      body: JSON.stringify(change),
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+  try {
+    let res = await send();
+    if (res.status === 403) {
+      csrfCache = null;
+      res = await send();
+    }
+    return res.status === 200;
+  } catch {
+    return false;
   }
 }

@@ -50,6 +50,8 @@ for (const width of [360, 834, 1440]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
     const box = (await page.getByTestId('sync-now').boundingBox())!;
     expect(box.x + box.width).toBeLessThanOrEqual(width);
+    // The button is busy before the hub has the request, and `release` is set by the request.
+    await expect.poll(() => hub.syncCount()).toBe(1);
     release();
   });
 }
