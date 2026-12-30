@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -67,5 +67,23 @@ describe('stub adapters', () => {
   it('report status as not-installed with the v0.2 note', async () => {
     mockWhich.mockResolvedValue('/bin/copilot');
     expect(await copilotAdapter.status()).toMatchObject({ installed: false, note: NOT_YET_SUPPORTED });
+  });
+
+  it('does not detect copilot via .github/copilot-instructions.md when copilot is not on PATH', async () => {
+    const repoDir = path.join(scratch, 'repo-with-copilot-instructions');
+    mkdirSync(path.join(repoDir, '.github'), { recursive: true });
+    writeFileSync(path.join(repoDir, '.github', 'copilot-instructions.md'), '# instructions\n');
+    const savedCwd = process.cwd();
+    try {
+      process.chdir(repoDir);
+      vi.resetModules();
+      const { findBin: freshFindBin } = await import('../src/util/which.js');
+      vi.mocked(freshFindBin).mockResolvedValue(null);
+      const { copilotAdapter: freshCopilot } = await import('../src/agents/copilot.js');
+      expect(await freshCopilot.detect()).toMatchObject({ present: false });
+    } finally {
+      process.chdir(savedCwd);
+      vi.resetModules();
+    }
   });
 });

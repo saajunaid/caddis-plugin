@@ -22,7 +22,7 @@ native install mechanism** — it never reimplements them, and it never installs
 | **Claude Code** | `claude` on PATH | its plugin marketplace | ✅ |
 | **agy** (Antigravity) | `agy` on PATH | the caddis bundle shipped inside this package (`--extras` adds `caddis-extras`) | ✅ |
 | **Codex** | `codex` on PATH / `~/.codex` | config merge | planned |
-| **GitHub Copilot** | `copilot` on PATH / `.github/copilot-instructions.md` | config merge | planned |
+| **GitHub Copilot** | `copilot` on PATH | config merge | planned |
 
 Codex and Copilot are **detected and reported**, never written to. They are file-configured,
 which means supporting them properly requires merging into config you already own — that ships when
@@ -145,11 +145,11 @@ For scripts, use `--provider --sender --env-file --tenant-id --client-id --yes`;
 A local web page (this computer only) with your repos, PRs, plans and live sessions. `caddis hub start`
 starts it in the background; `caddis hub stop` stops it.
 
-**Updates by itself.** A running hub checks npm for a new `@caddis/cli` 60 s after it starts, then every 30 minutes. When a newer version is published, the hub installs it (`npm i -g @caddis/cli@<version>`), checks the installed version, and restarts on the same port. After a restart an open tab says that the hub was restarted: run `caddis hub open` again. A manual `npm i -g @caddis/cli` also restarts the hub within a minute. A failed install keeps the old hub running and tries again after an hour. Only a hub that runs from the global npm install installs updates: a hub from a dev checkout or `npx` only logs "update available". To check and log only, set `"auto_update": false` in `~/.caddis/hub/config.json`. Each step goes to `~/.caddis/hub/hub.log`.
+**Updates by itself.** A running hub checks npm for a new `@caddis/cli` 60 s after it starts, then every 30 minutes. When a newer version is published, the hub installs it (`npm i -g @caddis/cli@<version>`), checks the installed version, and restarts on the same port. After a restart an open tab says that the hub was restarted: run `caddis hub open` again. A manual `npm i -g @caddis/cli` also restarts the hub within a minute. A failed install keeps the old hub running and tries again after an hour. Only a hub that runs from the global npm install installs updates: a hub from a dev checkout or `npx` only logs "update available". A hub with `CADDIS_APP=1` does not look for npm updates. To check and log only, set `"auto_update": false` in `~/.caddis/hub/config.json`. Each step goes to `~/.caddis/hub/hub.log`.
 
 **Start at logon.** `caddis hub autostart enable` starts the hub after each logon, so it comes back after a reboot. On Windows it creates the logon task `caddis-hub`. When Windows refuses the task ("Access is denied" for a user who is not an administrator), it puts `caddis-hub.vbs` in your Startup folder instead, and the message says which one it used. `caddis hub autostart status` shows which is in place; `caddis hub autostart disable` removes both.
 
-**Logins that last.** Run `caddis hub open` to get a one-time login code and open the hub. Your session lasts 7 days without use and 30 days at most, or until the hub restarts. Each hub start makes a new random page address (`http://<random>.localhost:47821`), so another account on the computer cannot use an old one. The hub holds the port on `127.0.0.1` and `::1`, and does not start when another program has either.
+**Logins that last.** Run `caddis hub open` to get a one-time login code and open the hub. Run `caddis hub open --print` to print the login URL on the first line and open no browser. Your session lasts 7 days without use and 30 days at most, or until the hub restarts. Each hub start makes a new random page address (`http://<random>.localhost:47821`), so another account on the computer cannot use an old one. The hub holds the port on `127.0.0.1` and `::1`, and does not start when another program has either.
 
 **Pages.** `Today` shows what needs you now, who works, and each pull request in its stage. `Plans` shows the steps of each plan; select a step to read its Tracker status, pull request links and plan text. `Notes` holds your notes. `Learn` holds the guides of caddis and the written guides of your repos. `Sync now` at the top reads everything again. `Notify me` gives a browser notice when something new needs you, also while the tab is in the background; turn it on again after each start of the hub. `Ctrl K` searches.
 

@@ -230,9 +230,10 @@ hub
 hub
   .command('open')
   .description('open the hub in your browser with a one-time login code')
-  .action(async () => {
+  .option('--print', 'only print the login URL; open no browser (the desktop app uses it)', false)
+  .action(async (options: { print?: boolean }) => {
     const { hubOpen } = await import('./commands/hub.js');
-    finish(await hubOpen());
+    finish(await hubOpen(options.print === true ? { opener: async () => true } : {}));
   });
 
 hub

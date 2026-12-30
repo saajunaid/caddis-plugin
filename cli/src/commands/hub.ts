@@ -535,7 +535,7 @@ export async function hubServe(deps: ServeDeps = {}): Promise<number> {
   });
   installing = updater.installing;
   restarter.start();
-  updater.start();
+  if (process.env.CADDIS_APP !== '1') updater.start();
   await finished;
   restarter.stop();
   updater.stop();

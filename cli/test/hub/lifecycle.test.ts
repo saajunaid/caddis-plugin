@@ -616,6 +616,42 @@ describe('open', () => {
     expect(opened).toEqual([]);
     expect(stderr()).toMatch(/not running/);
   });
+
+  it('hub open --print prints the login URL on the first line and starts no browser', async () => {
+    const savedArgv = process.argv;
+    const savedExitCode = process.exitCode;
+    const savedNoNotifier = process.env.NO_UPDATE_NOTIFIER;
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`process.exit(${code ?? ''})`);
+    }) as never);
+    try {
+      process.env.NO_UPDATE_NOTIFIER = '1';
+      process.argv = [process.execPath, 'cli.ts', 'hub', 'open', '--print'];
+      process.exitCode = undefined;
+      vi.resetModules();
+      const { startHub: freshStartHub } = await import('../../src/commands/hub.js');
+      const h = await freshStartHub(deps());
+      hubs.push(h);
+      out.length = 0;
+      const execMod = await import('../../src/util/exec.js');
+      const runSpy = vi.spyOn(execMod, 'run').mockResolvedValue({ ok: true, code: 0, stdout: '', stderr: '' });
+      await import('../../src/cli.js');
+      await vi.waitFor(() => expect(process.exitCode).not.toBeUndefined());
+      expect(process.exitCode).toBe(0);
+      expect(runSpy).not.toHaveBeenCalled();
+      const firstLine = stdout().split(/\r?\n/)[0] ?? '';
+      expect(firstLine).toMatch(/^http:\/\/[0-9a-f]{32}\.localhost:\d+\/login\?code=[\w-]+$/);
+      expect(firstLine).toContain(`:${h.port}/login?code=`);
+      expect(stdout()).not.toMatch(/no browser opened/);
+    } finally {
+      exitSpy.mockRestore();
+      process.argv = savedArgv;
+      process.exitCode = savedExitCode;
+      if (savedNoNotifier === undefined) delete process.env.NO_UPDATE_NOTIFIER;
+      else process.env.NO_UPDATE_NOTIFIER = savedNoNotifier;
+      vi.resetModules();
+    }
+  });
 });
 
 describe('state (H1.7)', () => {
@@ -842,5 +878,42 @@ describe('self-update wiring', () => {
     expect(readLock(home)?.instance).toBe(lock.instance);
     process.emit('SIGTERM');
     expect(await serving).toBe(0);
+  });
+
+  it('with CADDIS_APP=1 never calls fetchLatest or globalRoot', async () => {
+    const savedApp = process.env.CADDIS_APP;
+    process.env.CADDIS_APP = '1';
+    const fetchLatest = vi.fn(async () => '9.9.9');
+    const globalRoot = vi.fn(async () => npmRoot);
+    const scheduled: (() => void)[] = [];
+    try {
+      const serving = hubServe({
+        ...deps(),
+        restart: { readVersion: () => versions.cli, every: () => () => {} },
+        update: {
+          packageRoot: globalPkg,
+          fetchLatest,
+          globalRoot,
+          install: async () => ({ ok: false, detail: 'unexpected' }),
+          readVersion: () => versions.cli,
+          after: (fn) => {
+            scheduled.push(fn);
+            return () => {};
+          },
+        },
+      });
+      const deadline = Date.now() + 5000;
+      while (!readLock(home)?.port && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+      for (const fn of scheduled) fn();
+      await new Promise((r) => setTimeout(r, 50));
+      expect(await hubStop(deps())).toBe(0);
+      expect(await serving).toBe(0);
+      expect(fetchLatest).not.toHaveBeenCalled();
+      expect(globalRoot).not.toHaveBeenCalled();
+      expect(scheduled).toEqual([]);
+    } finally {
+      if (savedApp === undefined) delete process.env.CADDIS_APP;
+      else process.env.CADDIS_APP = savedApp;
+    }
   });
 });
