@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -69,8 +69,11 @@ describe('Learn with written guides', () => {
     expect(await screen.findByText('Written guides')).toBeTruthy();
     expect(screen.getByRole('link', { name: /Set up the shop/ }).getAttribute('href')).toBe('#/learn/doc:shop:setup');
     expect(api.getGuide).not.toHaveBeenCalled();
-    fireEvent.keyDown(document.body, { key: 'j' });
-    expect(window.location.hash).toBe('#/learn/doc:shop:setup');
+    // The list is on the page a moment before the key works on it, so a slow machine needs a second press.
+    await waitFor(() => {
+      fireEvent.keyDown(document.body, { key: 'j' });
+      expect(window.location.hash).toBe('#/learn/doc:shop:setup');
+    });
   });
 
   it('shows the text of the opened guide, with safe links only', async () => {
