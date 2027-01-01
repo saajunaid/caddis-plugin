@@ -1037,3 +1037,83 @@ describe('POST /api/hub/sync', () => {
     expect(JSON.parse(r.body)).toEqual({ schema: 1, error: 'sync_failed' });
   });
 });
+
+describe('the first page (/api/setup)', () => {
+  const setup = {
+    view: vi.fn(async (fresh?: boolean) => ({ fresh })),
+    scan: vi.fn(async (root: string | null) => ({ status: 200, body: { root } })),
+    addRepos: vi.fn((body: unknown) => ({ status: 200, body })),
+    install: vi.fn(async (body: unknown) => ({ status: 202, body })),
+    installPython: vi.fn(async () => ({ status: 202, body: { schema: 1 } })),
+  };
+  const POSTS = [
+    ['/api/setup/install', setup.install],
+    ['/api/setup/python', setup.installPython],
+    ['/api/setup/repos', setup.addRepos],
+  ] as const;
+  const open = async (more: object = {}): Promise<void> => {
+    await srv.close();
+    srv = await startServer({ host: '127.0.0.1', port: 0, key, getState: () => state, versions, now: () => t, setup: setup as never, ...more });
+  };
+  const good = (l: Login): Record<string, string> => ({ ...l.hdr, origin: origin(), 'x-csrf-token': l.csrf, 'content-type': 'application/json' });
+  const without = (h: Record<string, string>, name: string): Record<string, string> => Object.fromEntries(Object.entries(h).filter(([k]) => k !== name));
+  beforeEach(() => {
+    for (const f of Object.values(setup)) f.mockClear();
+  });
+
+  it('a hub with no setup answers 404', async () => {
+    const l = await login();
+    expect((await req('GET', '/api/setup', l.hdr)).status).toBe(404);
+    expect((await req('GET', '/api/setup/scan', l.hdr)).status).toBe(404);
+    for (const [path] of POSTS) expect((await req('POST', path, good(l), '{}')).status, path).toBe(404);
+  });
+  it('GET needs the tab token, and gives the view and the scan', async () => {
+    await open();
+    const l = await login();
+    for (const path of ['/api/setup', '/api/setup?fresh=1', '/api/setup/scan?root=x']) {
+      expect((await req('GET', path, { cookie: l.cookie })).status, path).toBe(401);
+    }
+    expect(setup.view).not.toHaveBeenCalled();
+    expect(JSON.parse((await req('GET', '/api/setup', l.hdr)).body)).toEqual({ fresh: false });
+    expect(JSON.parse((await req('GET', '/api/setup?fresh=1', l.hdr)).body)).toEqual({ fresh: true });
+    expect(JSON.parse((await req('GET', '/api/setup/scan', l.hdr)).body)).toEqual({ root: null });
+    expect(JSON.parse((await req('GET', '/api/setup/scan?root=C%3A%5Cx', l.hdr)).body)).toEqual({ root: 'C:\\x' });
+    expect((await req('GET', '/api/setup/install', l.hdr)).status).toBe(404);
+  });
+  for (const [path, work] of POSTS) {
+    it(`POST ${path} has every check of an action`, async () => {
+      await open();
+      const l = await login();
+      const h = good(l);
+      const status = async (headers: Record<string, string>, body = '{"a":1}'): Promise<number> => (await req('POST', path, headers, body)).status;
+      expect(await status({ ...h, origin: 'http://evil.test' })).toBe(403);
+      expect(await status(without(h, 'origin'))).toBe(403);
+      expect(await status(without(h, 'x-csrf-token'))).toBe(403);
+      expect(await status(without(h, 'x-caddis-hub-tab'))).toBe(401);
+      expect(await status(without(h, 'cookie'))).toBe(401);
+      expect(await status({ ...h, 'content-type': 'text/plain' })).toBe(415);
+      expect(await status(h, '{')).toBe(400);
+      expect(await status(h, JSON.stringify({ a: 'x'.repeat(MAX_BODY_BYTES) }))).toBe(413);
+      expect(work).not.toHaveBeenCalled();
+      expect([200, 202]).toContain(await status(h));
+      expect(work).toHaveBeenCalledTimes(1);
+    });
+  }
+  it('a sign-in from before the last start of the hub cannot install or add', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'caddis-srv-'));
+    try {
+      const sessionsFile = path.join(dir, 'sessions.json');
+      await open({ sessionsFile });
+      const l = await login();
+      await open({ sessionsFile });
+      for (const [path, work] of POSTS) {
+        const r = await req('POST', path, good(l), '{}');
+        expect([r.status, JSON.parse(r.body).error], path).toEqual([403, 'sign_in_again']);
+        expect(work).not.toHaveBeenCalled();
+      }
+      expect((await req('GET', '/api/setup', l.hdr)).status).toBe(200);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

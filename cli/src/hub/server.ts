@@ -14,6 +14,7 @@ import { listGuides, readGuide } from './guideDocs.js';
 import { MAX_NOTE_BODY_BYTES, notesRequest, type NoteStore } from './notes.js';
 import { findPhaseSection, stripPhaseText } from './phaseText.js';
 import { MAX_PREFS_BODY_BYTES, type PrefsStore } from './prefs.js';
+import type { Setup } from './setup.js';
 
 export const SESSION_COOKIE = 'caddis_hub_session';
 export const KEY_HEADER = 'x-caddis-hub-key';
@@ -29,6 +30,7 @@ export const MIN_KEY_BYTES = 32;
 
 /** The routes of the CLI. They answer only at `127.0.0.1`; every other route answers only at the random page name. */
 const CLI_ROUTES = ['/api/hub/whoami', '/api/health', '/api/hub/code', '/api/hub/stop'];
+const SETUP_POSTS = ['/api/setup/install', '/api/setup/python', '/api/setup/repos'];
 /** The errors of a listen on `::1` on a machine that has no IPv6 loopback. */
 const NO_IPV6 = ['EADDRNOTAVAIL', 'EAFNOSUPPORT'];
 
@@ -119,6 +121,8 @@ export interface ServerOptions {
   hidden?: NoteStore;
   /** Saved UI and app choices (`prefs.ts`). Not set: `/api/prefs` answers 404. */
   prefs?: PrefsStore;
+  /** The first page: agents, tools and project folders (`setup.ts`). Not set: the routes under `/api/setup` answer 404. */
+  setup?: Setup;
   /** Where logins are saved (hashed). Not set: memory only (tests). */
   sessionsFile?: string;
 }
@@ -265,6 +269,7 @@ function keyOk(req: http.IncomingMessage, key: string): boolean {
  * - `GET /api/guides` and `GET /api/guide`: the written guides of the owner's repos, with the same check.
  * - `/api/notes` and `/api/hidden`: GET with the session cookie AND tab token; POST, PUT and DELETE with Origin, session, CSRF and tab token.
  * - `/api/prefs`: GET with the session cookie AND tab token; POST with Origin, session, CSRF, tab token and JSON body.
+ * - `/api/setup`: the same checks. Its POST routes start programs, so they also need a sign-in since this hub started.
  */
 export async function startServer(opts: ServerOptions): Promise<HubServer> {
   const host = opts.host ?? '127.0.0.1';
@@ -436,6 +441,15 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
         const reply = opts.prefs.change(parsed.body);
         return send(res, reply.status, reply.body);
       }
+      if (opts.setup && method === 'POST' && SETUP_POSTS.includes(path)) {
+        const parsed = await readTabJson(req, res, MAX_BODY_BYTES);
+        if (!parsed) return;
+        if (parsed.session.restored) return fail(res, 403, 'sign_in_again');
+        const { setup } = opts;
+        const reply =
+          path === '/api/setup/install' ? await setup.install(parsed.body) : path === '/api/setup/python' ? await setup.installPython() : setup.addRepos(parsed.body);
+        return send(res, reply.status, reply.body);
+      }
       if (store) return writeNote(req, res, store, noteRest);
       try {
         await readBody(req);
@@ -537,6 +551,13 @@ export async function startServer(opts: ServerOptions): Promise<HubServer> {
       if (!opts.prefs) return fail(res, 404, 'not_found');
       if (!tabSessionOf(req)) return fail(res, 401, 'unauthorized');
       return send(res, 200, opts.prefs.read());
+    }
+    if (path === '/api/setup' || path === '/api/setup/scan') {
+      if (!opts.setup) return fail(res, 404, 'not_found');
+      if (!tabSessionOf(req)) return fail(res, 401, 'unauthorized');
+      if (path === '/api/setup') return send(res, 200, await opts.setup.view(url.searchParams.get('fresh') === '1'));
+      const reply = await opts.setup.scan(url.searchParams.get('root'));
+      return send(res, reply.status, reply.body);
     }
     if (path === '/api/guides' || path === '/api/guide') {
       if (!tabSessionOf(req)) return fail(res, 401, 'unauthorized');
