@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TAB_KEY } from '../../ui/src/api';
 import { HubProvider } from '../../ui/src/next/hub';
 import { usePrefs } from '../../ui/src/next/prefs';
-import { savePrefs, seedPrefs } from '../../ui/src/next/savedPrefs';
+import { NOTICES_KEY, savePrefs, seedPrefs } from '../../ui/src/next/savedPrefs';
 import { Shell } from '../../ui/src/next/Shell';
 import { THEME_KEY } from '../../ui/src/shell/theme';
 import { sampleState } from './nextSample';
@@ -60,6 +60,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  delete window.__CADDIS_APP__;
   cleanup();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -95,6 +96,37 @@ describe('seedPrefs', () => {
       board: true,
     });
     expect(window.localStorage.getItem(THEME_KEY)).toBe('light');
+    expect(window.localStorage.getItem(NOTICES_KEY)).toBeNull();
+  });
+
+  it('stores notices in the app and not in a browser', async () => {
+    let noticesValue: unknown = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonReply(200, {
+          schema: 1,
+          effects: 'full',
+          robot: true,
+          board: false,
+          theme: 'system',
+          notices: noticesValue,
+          setupDone: false,
+        }),
+      ),
+    );
+
+    await seedPrefs(500);
+    expect(window.localStorage.getItem(NOTICES_KEY)).toBeNull();
+
+    window.__CADDIS_APP__ = true;
+    noticesValue = 'no';
+    await seedPrefs(500);
+    expect(window.localStorage.getItem(NOTICES_KEY)).toBeNull();
+
+    noticesValue = false;
+    await seedPrefs(500);
+    expect(window.localStorage.getItem(NOTICES_KEY)).toBe('false');
   });
 
   it('ends after capMs when the answer never comes and leaves storage alone', async () => {

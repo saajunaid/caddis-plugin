@@ -6,15 +6,22 @@ import type { WaitItem } from '../../ui/src/next/model';
 import { useNews, useNotices } from '../../ui/src/next/notices';
 import { POLL_MS, useHubState } from '../../ui/src/useHubState';
 
-const api = vi.hoisted(() => ({ getState: vi.fn(() => Promise.resolve({})) }));
-vi.mock('../../ui/src/api', async (load) => ({ ...(await load<typeof import('../../ui/src/api')>()), getState: api.getState }));
+const api = vi.hoisted(() => ({
+  getState: vi.fn(() => Promise.resolve({})),
+  postPrefs: vi.fn((_body: unknown) => Promise.resolve()),
+}));
+vi.mock('../../ui/src/api', async (load) => ({
+  ...(await load<typeof import('../../ui/src/api')>()),
+  getState: api.getState,
+  postPrefs: api.postPrefs,
+}));
 
 type Shown = { title: string; body: string; tag: string; requireInteraction: boolean; onclick?: () => void; close: () => void };
 let shown: Shown[];
 let answer: NotificationPermission;
 class FakeNotification {
   static permission: NotificationPermission = 'default';
-  static requestPermission = (): Promise<NotificationPermission> => Promise.resolve((FakeNotification.permission = answer));
+  static requestPermission = vi.fn((): Promise<NotificationPermission> => Promise.resolve((FakeNotification.permission = answer)));
   close = vi.fn();
   constructor(title: string, options: Omit<Shown, 'title'>) {
     shown.push(Object.assign(this, options, { title }) as unknown as Shown);
@@ -26,11 +33,14 @@ beforeEach(() => {
   shown = [];
   answer = 'granted';
   FakeNotification.permission = 'default';
+  FakeNotification.requestPermission.mockClear();
+  api.postPrefs.mockClear();
   window.localStorage.clear();
   window.focus = vi.fn();
   vi.stubGlobal('Notification', FakeNotification);
 });
 afterEach(() => {
+  delete window.__CADDIS_APP__;
   cleanup();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -121,6 +131,35 @@ describe('Notify me', () => {
     const { page, said } = await turnOn([]);
     expect(said).toContain('does not allow');
     expect(page.result.current.on).toBe(false);
+  });
+
+  it('in the app: is on at first, saves notices, never uses Notification, and remembers false', async () => {
+    window.__CADDIS_APP__ = true;
+    const page = open([item('a')]);
+    expect(page.result.current).toMatchObject({ supported: true, on: true });
+
+    page.rerender({ waiting: [item('a'), item('b')] });
+    page.rerender({ waiting: [item('a'), item('b')], error: 'restarted' });
+
+    let offSaid = '';
+    await act(async () => { offSaid = await page.result.current.toggle([item('a')]); });
+    expect(page.result.current.on).toBe(false);
+    expect(offSaid).toBe('Notices are off.');
+
+    let onSaid = '';
+    await act(async () => { onSaid = await page.result.current.toggle([item('a')]); });
+    expect(page.result.current.on).toBe(true);
+    expect(onSaid).toBe('Notices are on. Windows shows them, also when this window is closed.');
+
+    expect(api.postPrefs.mock.calls.map((c) => c[0])).toEqual([{ notices: false }, { notices: true }]);
+    expect(shown).toEqual([]);
+    expect(FakeNotification.requestPermission).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem('caddis-next-told')).toBeNull();
+
+    await act(async () => { await page.result.current.toggle([]); });
+    page.unmount();
+    const again = open([]);
+    expect(again.result.current).toMatchObject({ supported: true, on: false });
   });
 });
 

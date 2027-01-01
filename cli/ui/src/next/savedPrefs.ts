@@ -2,6 +2,15 @@ import { getPrefs, postPrefs, type SavedPrefs } from '../api';
 import { browserStore, readJson, writeJson } from '../inbox/store';
 import { loadTheme, saveTheme, type ThemeChoice } from '../shell/theme';
 
+declare global {
+  interface Window {
+    __CADDIS_APP__?: boolean;
+  }
+}
+
+export const NOTICES_KEY = 'caddis-next-notices';
+export const inApp = (): boolean => window.__CADDIS_APP__ === true;
+
 const PREFS_KEY = 'caddis-next-prefs';
 const PREF_KEYS = ['effects', 'robot', 'board', 'theme', 'notices', 'setupDone'] as const;
 type PrefKey = (typeof PREF_KEYS)[number];
@@ -55,6 +64,7 @@ export async function seedPrefs(capMs = 500): Promise<void> {
       board: typeof prefs.board === 'boolean' ? prefs.board : base.board,
     };
     writeJson(PREFS_KEY, next, store);
+    if (inApp() && typeof prefs.notices === 'boolean') writeJson(NOTICES_KEY, prefs.notices, store);
     const theme: ThemeChoice =
       prefs.theme === 'dark' || prefs.theme === 'light' || prefs.theme === 'system'
         ? prefs.theme

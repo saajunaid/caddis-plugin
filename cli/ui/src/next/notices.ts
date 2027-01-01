@@ -3,6 +3,7 @@ import { browserStore, loadIdSet, readJson, saveIdSet, writeJson } from '../inbo
 import type { HubStateResult } from '../useHubState';
 import type { WaitItem } from './model';
 import { go, itemHref } from './route';
+import { inApp, NOTICES_KEY, savePrefs } from './savedPrefs';
 import { repoName } from './text';
 
 /** Notices of the browser for new things that need the owner. The hub has a new address at each start, so the choice ends then. */
@@ -12,12 +13,14 @@ export interface Notices {
   /** Turn it on or off. What already waits then is not news. Gives the line to show to the owner. */
   toggle: (waiting: WaitItem[]) => Promise<string>;
 }
-const ON_KEY = 'caddis-next-notices';
 const TOLD_KEY = 'caddis-next-told';
 const MAX_LINES = 4;
 
-const supported = (): boolean => 'Notification' in window;
-const stored = (): boolean => supported() && Notification.permission === 'granted' && readJson(ON_KEY, browserStore()) === true;
+const supported = (): boolean => inApp() || 'Notification' in window;
+const stored = (): boolean =>
+  inApp()
+    ? readJson(NOTICES_KEY, browserStore()) !== false
+    : supported() && Notification.permission === 'granted' && readJson(NOTICES_KEY, browserStore()) === true;
 
 /** False when the browser refuses. `stay`: the notice stays until the owner closes it, where the browser can do that. */
 function show(title: string, body: string, tag: string, to: string | null, stay = false): boolean {
@@ -50,9 +53,15 @@ export function useNotices(): Notices {
   const [on, setOn] = useState(stored);
   const toggle = useCallback(async (waiting: WaitItem[]): Promise<string> => {
     const save = (next: boolean): void => {
-      writeJson(ON_KEY, next, browserStore());
+      writeJson(NOTICES_KEY, next, browserStore());
       setOn(next);
     };
+    if (inApp()) {
+      const next = !on;
+      save(next);
+      savePrefs({ notices: next });
+      return next ? 'Notices are on. Windows shows them, also when this window is closed.' : 'Notices are off.';
+    }
     if (on) {
       save(false);
       return 'Notices are off.';
@@ -69,12 +78,13 @@ export function useNotices(): Notices {
 
 /** Runs after each read that changed what waits. */
 export function useNews(on: boolean, waiting: WaitItem[] | null, error: HubStateResult['error']): void {
+  const active = on && !inApp();
   const ids = waiting?.map((w) => w.id).join('\n');
   useEffect(() => {
-    if (on && waiting) tell(waiting);
+    if (active && waiting) tell(waiting);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [on, ids]);
+  }, [active, ids]);
   useEffect(() => {
-    if (on && error === 'restarted') show('The hub started again', 'This tab gives no more notices. Open the hub again and turn them on.', 'caddis-restart', null, true);
-  }, [on, error]);
+    if (active && error === 'restarted') show('The hub started again', 'This tab gives no more notices. Open the hub again and turn them on.', 'caddis-restart', null, true);
+  }, [active, error]);
 }

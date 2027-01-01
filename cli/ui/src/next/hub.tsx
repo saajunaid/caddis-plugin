@@ -13,6 +13,7 @@ import { usePrefs, type Prefs } from './prefs';
 import type { Snapshot } from './replay/changes';
 import { useSeenAt } from './replay/seen';
 import { go, itemHref, replace, useRoute, type Route } from './route';
+import { inApp } from './savedPrefs';
 
 /** The PROD answer in progress. "Approved" is not a step: it exists only after the server said so (`model.cards`). */
 export type ProdStep =
@@ -126,7 +127,7 @@ function useProd(refresh: () => void, onApproved: (item: WaitItem, at: string) =
 
 export function HubProvider({ children, fallback }: { children: ReactNode; fallback: (r: HubStateResult) => JSX.Element }): JSX.Element {
   const notices = useNotices();
-  const result = useHubState(notices.on);
+  const result = useHubState(notices.on && !inApp());
   const { state, error, refresh } = result;
   const now = useNow();
   const route = useRoute();
