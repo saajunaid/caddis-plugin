@@ -772,7 +772,6 @@ def _svg_stacked_bar(per_day: dict[str, dict], w: int = 380, h: int = 130) -> st
     aw = w - pad_l - pad_r
     ah = h - pad_t - pad_b
     bar_w = max(aw / max(len(days), 1) - 3, 4)
-    n = max(len(days) - 1, 1)
     parts = []
     for i, day in enumerate(days):
         x = pad_l + i / max(len(days) - 1, 1) * aw - bar_w / 2

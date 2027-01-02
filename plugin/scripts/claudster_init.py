@@ -48,7 +48,7 @@ from pathlib import Path
 MANIFEST_NAME = ".claudster-init.json"   # hidden tool-internal; deliberately NOT renamed this round
 
 # Functional identity in one place — every URL below derives from REPO_SLUG, and every env var from
-# ENV_PREFIX, so a future rename is a constant edit. (Mirrored from claudster_config.py rather than
+# ENV_PREFIX, so a future rename is a constant edit. (ENV_PREFIX is mirrored from claudster_config.py rather than
 # imported: this script is downloadable standalone and must stay import-free.)
 REPO_SLUG = "saajunaid/caddis-plugin"
 REPO_URL = f"https://github.com/{REPO_SLUG}"

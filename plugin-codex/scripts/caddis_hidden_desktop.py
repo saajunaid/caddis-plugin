@@ -97,7 +97,6 @@ def _run_hidden(argv: list[str], started: list[bool]) -> int:  # pragma: no cove
     CREATE_SUSPENDED = 0x00000004
     STARTF_USESTDHANDLES = 0x00000100
     UOI_NAME = 2
-    WAIT_OBJECT_0 = 0
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
     JobObjectExtendedLimitInformation = 9
 

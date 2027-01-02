@@ -56,14 +56,6 @@ except ModuleNotFoundError as exc:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "claude-harness" / "scripts"))
     import caddis_frontmatter
 
-try:
-    import caddis_run
-except ModuleNotFoundError as exc:
-    if exc.name != "caddis_run":
-        raise
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import caddis_run
-
 _NO_WINDOW_KW = {"creationflags": 0x08000000} if os.name == "nt" else {}  # CREATE_NO_WINDOW: no console flash
 
 if hasattr(sys.stdout, "reconfigure"):

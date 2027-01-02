@@ -168,7 +168,6 @@ USAGE_STOP = "BLOCKED usage limit"  # the engine's own limit (session, week); a 
 ROLLUP_BLOCK_RE = (rf"(?=[ -~]{{1,{caddis_roadmap.REASON_CELL_CHARS}}}\Z)" + caddis_roadmap.ROLLUP_PREFIX_RE.pattern
                    + r"(: [ -~]+)?")
 ROLLUP_NOT_RUN = "BLOCKED rollup not run"  # rollup exit 3 (exit check, Exit setup, git or lock); the owner decides
-_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 _PHASE_HEAD_RE = re.compile(r"^ {0,3}#{2,4}\s+Phase\s+(\d+)\b", re.IGNORECASE)
 _HEAD_RE = re.compile(r"^ {0,3}#{1,6}\s")
 _LANE_TOOL_RE = re.compile(r"^\W*([A-Za-z][A-Za-z0-9_-]*)")

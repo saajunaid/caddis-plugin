@@ -6,7 +6,6 @@ export interface Store {
 }
 
 export const HISTORY_KEY = 'caddis-hub-inbox-history';
-export const FOLDED_KEY = 'caddis-hub-lanes-folded';
 
 /** localStorage, or null when the browser blocks it. Every read and write is guarded. */
 export function browserStore(): Store | null {

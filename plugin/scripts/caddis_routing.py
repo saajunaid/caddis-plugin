@@ -152,7 +152,6 @@ VALID_MODELS = frozenset(CLAUDE_MODEL_IDS) | AGY_MODELS
 SHELL = "shell"  # a bot that runs no model (ci-watch)
 NEON_CONTEXT_CAP = 512_000
 NEON_PREFIX = "gemini-4-neon-"
-HYDROGEN_PREFIX = "gemini-4-hydrogen-"
 HYDROGEN_ALLOWED = "gemini-4-hydrogen-low"
 CODING_TASKS = frozenset({"implement_feature", "ui", "write_tests", "small_fix", "bulk_mechanical_edit", "bug_sweep"})
 READ_ONLY_TASKS = frozenset({"classify", "explore", "commit_pr_text", "ci_summary"})
@@ -166,7 +165,6 @@ SENSITIVE_TASKS = frozenset({"db_high", "security_rbac_pii"})
 # Never a reviewer: Carbon high went 10 of 10 NOT_RUN on reviews, Neon medium approved buggy code in 3 of 20,
 # Hydrogen is read-only (17 Nov 2026 benchmark).
 BANNED_REVIEWERS = frozenset({"gemini-4-carbon-high", "gemini-4-neon-medium"})
-REVIEW_MODES = ("none", "same_vendor_cross_model", "cross_vendor")
 _TOP_KEYS = frozenset({"version", "defaults", "context", "trial", "tasks", "review", "bots", "concurrency",
                        "models", "router"})
 _TABLE_KEYS: dict[str, frozenset[str]] = {

@@ -644,9 +644,6 @@ export function readyGates(repo: RepoState): ReadyGate[] {
   return out;
 }
 
-/** Open owner gates over every roadmap of a repo: the Roadmap tab label count (parity P3). */
-export const gateCount = (m: RepoRoadmaps): number => m.roadmaps.reduce((n, r) => n + r.gates.length, 0);
-
 export interface Match {
   /** Milestone ids to show, and to open. */
   milestones: Set<string>;

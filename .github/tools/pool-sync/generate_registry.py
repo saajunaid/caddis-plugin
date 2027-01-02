@@ -231,16 +231,6 @@ def render_registry(skills: list[SkillMetadata]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
-def write_registry(pool_root: Path | None = None) -> str:
-    root = (pool_root or POOL_ROOT).resolve()
-    output = render_registry(collect_public_skills(root))
-    (root / ".github" / "skills" / "_registry.md").write_text(
-        output,
-        encoding="utf-8",
-    )
-    return output
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate .github/skills/_registry.md")
     parser.add_argument(

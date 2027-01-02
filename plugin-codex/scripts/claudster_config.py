@@ -2,8 +2,8 @@
 
 Two jobs:
 
-1. **Functional identity in ONE place.** The artifact dir name, the env-var prefix, and the
-   repo/tarball URL are constants here, so a future rename edits a constant instead of sweeping
+1. **Functional identity in ONE place.** The artifact dir name and the env-var prefix are
+   constants here, so a future rename edits a constant instead of sweeping
    the tree. Anything that needs them imports from this module.
 2. **The optional per-repo ``config.toml`` reader**, so the doc-coverage checker and Dream Memory
    don't each reimplement it (the guard hook keeps its own tiny reader — it lives under hooks/ and
@@ -11,8 +11,7 @@ Two jobs:
    than raising: a missing file, a parse error, a missing section, or a wrong-typed value all
    degrade to the caller's default — the "degrade gracefully, never block" bar of the rest of caddis.
 
-The per-repo artifact dir is always ``.caddis`` — use :func:`artifact_root` / :func:`artifact_read` /
-:func:`artifact_write`. A repo still carrying a pre-rename ``.claudster/`` (there should be none left
+The per-repo artifact dir is always ``.caddis`` — use :func:`artifact_root` / :func:`artifact_read`. A repo still carrying a pre-rename ``.claudster/`` (there should be none left
 in this fleet) can be converted with ``scripts/caddis_migrate_dir.py``;
 nothing renames a repo's dir behind its back.
 
@@ -27,7 +26,6 @@ Config schema (see ``.caddis/config.toml.example``)::
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 # ── functional identity (rename here, not everywhere) ────────────────────────
@@ -40,22 +38,6 @@ ARTIFACT_DIRS: tuple[str, ...] = (ARTIFACT_DIR,)
 #: Environment-variable prefix — every caddis env var is ``<ENV_PREFIX>_<SUFFIX>``.
 ENV_PREFIX = "CADDIS"
 
-#: The published plugin repo (mirror). Everything URL-shaped derives from this one slug.
-REPO_SLUG = "saajunaid/caddis-plugin"
-REPO_URL = f"https://github.com/{REPO_SLUG}"
-TARBALL_URL = f"https://codeload.github.com/{REPO_SLUG}/tar.gz/refs/heads/main"
-
-
-def env_name(suffix: str) -> str:
-    """The current env-var name for ``suffix`` (e.g. ``"GUARD_DISABLED"`` → ``CADDIS_GUARD_DISABLED``)."""
-    return f"{ENV_PREFIX}_{suffix}"
-
-
-def env_get(suffix: str, default: str | None = None) -> str | None:
-    """``$CADDIS_<suffix>``."""
-    val = os.environ.get(env_name(suffix))
-    return default if val is None else val
-
 
 # ── artifact-dir resolution ───────────────────────────────────────────────────
 def artifact_root(root) -> Path:
@@ -66,18 +48,8 @@ def artifact_root(root) -> Path:
     return Path(root) / ARTIFACT_DIR
 
 
-def artifact_dir_name(root) -> str:
-    """Just the directory NAME the repo lives in (``".caddis"``) — for messages."""
-    return artifact_root(root).name
-
-
 def artifact_read(root, *parts) -> Path:
     """``.caddis/<parts>`` — the path to read an artifact from."""
-    return artifact_root(root).joinpath(*parts)
-
-
-def artifact_write(root, *parts) -> Path:
-    """Path under :func:`artifact_root` — where a NEW artifact should be written."""
     return artifact_root(root).joinpath(*parts)
 
 

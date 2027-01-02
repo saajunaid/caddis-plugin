@@ -1,11 +1,6 @@
 import pc from 'picocolors';
 import { theme } from './theme.js';
 
-export const OK = theme.mint('OK');
-export const WARN = theme.amber('!!');
-export const FAIL = theme.coral('XX');
-export const SKIP = pc.dim('--');
-
 export type Mark = 'ok' | 'warn' | 'fail' | 'skip' | 'info';
 
 const MARKS: Record<Mark, string> = {

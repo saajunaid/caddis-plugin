@@ -42,18 +42,16 @@ from pathlib import Path
 try:
     import caddis_created
     import caddis_exit
-    import caddis_checkout_guard
     import caddis_roadmap as roadmap
     import caddis_worktree_safety
 except ModuleNotFoundError as exc:
-    if exc.name not in {"caddis_created", "caddis_exit", "caddis_checkout_guard", "caddis_roadmap",
+    if exc.name not in {"caddis_created", "caddis_exit", "caddis_roadmap",
                         "caddis_worktree_safety"}:
         raise
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "claude-harness" / "scripts"))
     import caddis_created
     import caddis_exit
-    import caddis_checkout_guard
     import caddis_roadmap as roadmap
     import caddis_worktree_safety
 
@@ -120,14 +118,6 @@ def _main_repo(worktree: Path) -> Path:
         if line.startswith("worktree "):
             return Path(line[len("worktree "):]).resolve()
     raise DocsPrError(f"git worktree list gave no main worktree for {worktree}", caddis_exit.ERROR)
-
-
-def _is_under(path: Path, parent: Path) -> bool:
-    try:
-        path.relative_to(parent)
-    except ValueError:
-        return False
-    return path != parent
 
 
 def _check_owned(worktree: Path) -> tuple[Path, str]:

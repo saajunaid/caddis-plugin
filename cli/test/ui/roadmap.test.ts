@@ -11,7 +11,6 @@ import {
   planKpis,
   initiallyOpenPlan,
   filterRoadmap,
-  gateCount,
   listRow,
   opensDirectly,
   readyGates,
@@ -159,9 +158,6 @@ describe('list, one roadmap, errors, fallbacks (P14, P17, P18, R48, R49)', () =>
     });
     expect(row.dots.map((d) => d.id)).toEqual(['S1', 'S2', 'S3']);
     expect(listRow(deriveRoadmaps(repoOf(load('full'), 'shop')).roadmaps[1]!)).toMatchObject({ runner: 'idle', gates: 0, tone: 'todo' });
-  });
-  it('counts the open gates over the roadmaps', () => {
-    expect(gateCount(deriveRoadmaps(repoOf(load('full'), 'shop')))).toBe(1);
   });
   it('no roadmap but an active plan shows the plan rows', () => {
     const m = deriveRoadmaps(repoOf(load('full'), 'docs'));

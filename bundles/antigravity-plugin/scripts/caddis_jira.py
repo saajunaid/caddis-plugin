@@ -1009,10 +1009,6 @@ def leak_lint(text: str, secrets=(), allowed_origin: tuple | None = None) -> lis
     return hits
 
 
-def _lint_lines(hits: list[LintHit]) -> str:
-    return "; ".join(f"{h.rule} (line {h.line}: {h.excerpt})" for h in hits)
-
-
 # ---------------------------------------------------------------- body helpers: wiki markup and ADF for writes
 
 _WIKI_SPECIAL = re.compile(r"([{}\[\]|*_^~+])")

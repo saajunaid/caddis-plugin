@@ -46,10 +46,6 @@ class Classification:
     is_private: bool
     managed_region: ManagedRegionSpec | None = None
 
-    @property
-    def is_managed_region(self) -> bool:
-        return self.tier == TIER_MANAGED_REGION
-
 
 @dataclass(frozen=True)
 class PoolManifest:
@@ -378,87 +374,3 @@ def _matches_private_substring(relative_path: str, substrings: tuple[str, ...]) 
         if normalized in forward or pattern in backward:
             return True
     return False
-
-
-def profile_skill_globs(profile: str) -> list[str]:
-    manifest = load_manifest()
-    try:
-        return list(manifest.profiles[profile])
-    except KeyError as exc:
-        raise ManifestError(f"Unknown profile {profile!r}") from exc
-
-
-def is_profile_included_skill(path: str | Path, profile: str) -> bool:
-    manifest = load_manifest()
-    try:
-        globs = manifest.profiles[profile]
-    except KeyError as exc:
-        raise ManifestError(f"Unknown profile {profile!r}") from exc
-
-    classification = _classify_with_manifest(path, manifest)
-    if classification.top_level != "skills" or classification.is_private:
-        return False
-
-    skill_relative = _skill_relative_path(classification.path)
-    if skill_relative is None:
-        return False
-    if profile == "full":
-        return True
-    return any(_match_profile_skill_glob(skill_relative, pattern) for pattern in globs)
-
-
-def _skill_relative_path(relative_path: str) -> str | None:
-    if not relative_path.startswith("skills/"):
-        return None
-    skill_relative = relative_path[len("skills/") :]
-    if not skill_relative or skill_relative == "_registry.md":
-        return None
-    return skill_relative
-
-
-def _match_profile_skill_glob(skill_relative_path: str, pattern: str) -> bool:
-    candidate = skill_relative_path.replace("\\", "/").strip("/")
-    normalized = pattern.replace("\\", "/").strip("/")
-    if normalized == "**":
-        return True
-    if normalized.endswith("/**"):
-        prefix = normalized[:-3].rstrip("/")
-        return candidate == prefix or candidate.startswith(prefix + "/")
-    return candidate == normalized
-
-
-def managed_region_spec(path: str | Path) -> ManagedRegionSpec:
-    classification = classify(path)
-    if classification.managed_region is None:
-        raise ClassificationError(
-            f"Path {classification.path!r} is not a managed-region file"
-        )
-    return classification.managed_region
-
-
-def is_managed_region_path(path: str | Path) -> bool:
-    return classify(path).managed_region is not None
-
-
-def extract_managed_region(path: str | Path, text: str) -> str:
-    region = managed_region_spec(path)
-    start = text.find(region.start_marker)
-    end = text.find(region.end_marker)
-    if start == -1 or end == -1 or end < start:
-        raise ClassificationError(
-            f"Managed region markers not found in {region.path!r}"
-        )
-    start += len(region.start_marker)
-    return text[start:end]
-
-
-def replace_managed_region(path: str | Path, text: str, replacement: str) -> str:
-    region = managed_region_spec(path)
-    start = text.find(region.start_marker)
-    end = text.find(region.end_marker)
-    if start == -1 or end == -1 or end < start:
-        raise ClassificationError(
-            f"Managed region markers not found in {region.path!r}"
-        )
-    start += len(region.start_marker)
-    return text[:start] + replacement + text[end:]

@@ -148,10 +148,6 @@ def _write_records(records: list[tuple[dict | None, str]], p: Path) -> None:
         raise
 
 
-def _write_entries(entries: list[dict], p: Path) -> None:
-    _write_records([(e, "") for e in entries], p)
-
-
 def append_waiver(
     *,
     repo: str,

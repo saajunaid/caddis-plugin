@@ -85,7 +85,6 @@ DEFAULT_ROUTE_TREE = "frontend/src/routeTree.gen.ts"
 DEFAULT_PAGE_GUIDE = "UI_PAGE_GUIDE.md"
 # Nominal doc-map path. The real one is resolved per-repo by doc_map_path().
 DOC_MAP_REL = "kb/DOC-MAP.md"
-DEFAULT_DOC_MAP = f".caddis/{DOC_MAP_REL}"
 
 # Routes intentionally undocumented in the page guide (pure framework/internal paths). Keep tiny.
 IGNORE_ROUTES: frozenset[str] = frozenset()

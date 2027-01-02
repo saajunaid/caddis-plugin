@@ -49,18 +49,6 @@ export interface InboxModel {
   tiles: Tiles;
 }
 
-export const KIND_LABEL: Record<ItemKind, string> = {
-  prod: 'PROD release',
-  question: 'Question',
-  pr: 'Pull request',
-  waiting: 'Waiting',
-  'owner-gate': 'Owner gate',
-  blocked: 'Blocked',
-  'blocked-merge': 'Blocked merge',
-  coordinator: 'Coordinator',
-  hub: 'Hub',
-};
-
 const SOURCE_LABEL = {
   collector: 'Roadmap and relay data',
   agents: 'Session list',

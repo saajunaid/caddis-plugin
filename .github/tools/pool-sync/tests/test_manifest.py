@@ -9,13 +9,7 @@ from manifest import (
     ClassificationError,
     ManifestError,
     classify,
-    extract_managed_region,
-    is_managed_region_path,
-    is_profile_included_skill,
     load_manifest,
-    managed_region_spec,
-    profile_skill_globs,
-    replace_managed_region,
 )
 
 
@@ -57,7 +51,7 @@ def test_load_manifest_exposes_expected_profile_globs() -> None:
     manifest = load_manifest()
     assert manifest.version == 1
     assert manifest.private_patterns_path.name == "denylist-exceptions.txt"
-    assert profile_skill_globs("frontend-dashboard") == [
+    assert list(manifest.profiles["frontend-dashboard"]) == [
         "frontend/**",
         "coding/**",
         "data/**",
@@ -77,7 +71,6 @@ def test_private_vmie_skill_is_flagged_private() -> None:
     classification = classify("skills/vmie/windows-deployment/SKILL.md")
     assert classification.tier == "managed"
     assert classification.is_private is True
-    assert is_profile_included_skill("skills/vmie/windows-deployment/SKILL.md", "full") is False
 
 
 def test_denylist_exception_path_is_private_at_read_time() -> None:
@@ -92,38 +85,6 @@ def test_copilot_file_is_managed_region() -> None:
     assert classification.managed_region is not None
     assert classification.managed_region.start_marker == "<!-- junai:start -->"
     assert classification.managed_region.end_marker == "<!-- junai:end -->"
-    assert is_managed_region_path("copilot-instructions.md") is True
-
-
-def test_managed_region_helpers_extract_and_replace() -> None:
-    text = "prefix\n<!-- junai:start -->\nmanaged block\n<!-- junai:end -->\nsuffix\n"
-    assert extract_managed_region("copilot-instructions.md", text) == "\nmanaged block\n"
-    assert (
-        replace_managed_region("copilot-instructions.md", text, "\nreplacement\n")
-        == "prefix\n<!-- junai:start -->\nreplacement\n<!-- junai:end -->\nsuffix\n"
-    )
-    region = managed_region_spec("copilot-instructions.md")
-    assert region.path == "copilot-instructions.md"
-
-
-def test_full_profile_includes_non_private_skills() -> None:
-    assert is_profile_included_skill("skills/workflow/golden-nuggets/SKILL.md", "full") is True
-
-
-def test_frontend_dashboard_profile_filters_skill_categories() -> None:
-    assert is_profile_included_skill("skills/frontend/react-dev/SKILL.md", "frontend-dashboard") is True
-    assert is_profile_included_skill("skills/workflow/golden-nuggets/SKILL.md", "frontend-dashboard") is True
-    assert is_profile_included_skill("skills/cloud/aws-cdk-development/SKILL.md", "frontend-dashboard") is False
-
-
-def test_data_pipeline_profile_excludes_frontend_only_skills() -> None:
-    assert is_profile_included_skill("skills/data/database-design/SKILL.md", "data-pipeline") is True
-    assert is_profile_included_skill("skills/frontend/react-dev/SKILL.md", "data-pipeline") is False
-
-
-def test_unknown_profile_fails() -> None:
-    with pytest.raises(ManifestError):
-        profile_skill_globs("unknown-profile")
 
 
 def test_unknown_top_level_path_fails_closed() -> None:
