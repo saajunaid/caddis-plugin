@@ -200,7 +200,7 @@ main{padding:0 1.5rem 1.25rem}#top{padding:0 1.5rem;gap:1rem}.now{display:none}.
 .pipe.cam{--base:calc(var(--ph) - 4rem)}.cam .world{overflow:hidden;left:-1.5rem;right:-1.5rem}.fanned.cam .world{overflow:visible}.cam .floor{height:30rem}.cam .box{left:1.5rem}
 /* iPhone */
 @media (max-width:760px){
-body{font-size:1rem;padding-bottom:calc(5rem + env(safe-area-inset-bottom));background-attachment:scroll}
+html{scroll-padding-bottom:calc(5.5rem + env(safe-area-inset-bottom))}body{font-size:1rem;padding-bottom:calc(5rem + env(safe-area-inset-bottom));background-attachment:scroll}
 #top{height:3.75rem;padding:0 1rem;gap:.5rem}#top nav,#top .now,.fnd span,.fnd kbd,.fxb span,.syn span{display:none}.logo .cmark{width:32px;height:32px}.logo .cword{height:23px}.logo em{font-size:1rem;padding-bottom:.95rem}.fnd{border:0}#top .r{gap:0}#top .tb{min-width:44px;min-height:44px;justify-content:center}#top .tb svg{font-size:1.25rem}
 main{padding:0 .875rem 1rem}.head{margin:.35rem .25rem .6rem;gap:.35rem 1rem;min-height:0}.head h1{font-size:1.9375rem;width:100%}.head .since{margin:0;font-size:.875rem;min-height:44px;font-stretch:95%;gap:.35rem;white-space:nowrap}
 .pg-today{display:flex;flex-direction:column}.head .since{order:3;width:100%}

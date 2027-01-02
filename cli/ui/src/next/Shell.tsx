@@ -20,6 +20,7 @@ const PAGES: Record<Exclude<Page, 'today'>, React.LazyExoticComponent<() => JSX.
   plan: lazy(() => import('./plans/PlanPage')),
   notes: lazy(() => import('./notes/NotesPage')),
   learn: lazy(() => import('./learn/LearnPage')),
+  setup: lazy(() => import('./setup/SetupPage')),
 };
 const Search = lazy(() => import('./search/Search'));
 
@@ -73,6 +74,7 @@ function EffectsMenu({ onClose }: { onClose: () => void }): JSX.Element {
           </span>
         </div>
       )}
+      <a className="lk" href="#/setup" onClick={onClose}>Set up agents</a>
     </div>
   );
 }

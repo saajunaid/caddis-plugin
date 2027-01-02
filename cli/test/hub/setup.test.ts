@@ -170,6 +170,20 @@ describe('view', () => {
     expect(await freshPath(run, 'a', 'linux')).toBe('a');
     expect(calls).toHaveLength(1);
   });
+  it('freshPath keeps the current PATH when stdout is not valid base64 or decodes to empty text', async () => {
+    const keep = `a${path.delimiter}${path.delimiter}b`;
+    for (const bad of ['not valid base64!', 'abc', '====', 'YWJj!', '', '   \r\n', pathAnswer('').stdout, pathAnswer('   ').stdout, pathAnswer(';').stdout]) {
+      const badRun = async () => said(bad);
+      expect(await freshPath(badRun, keep, 'win32'), JSON.stringify(bad)).toBe(keep);
+    }
+  });
+  it.runIf(win)('freshPath with the real run function holds System32 or the PowerShell folder', async () => {
+    const out = await freshPath(realRun, '');
+    const norm = (p: string): string => path.normalize(p).replace(/[\\/]+$/, '').toLowerCase();
+    const system32 = norm(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32'));
+    const items = entriesOf(out).map(norm);
+    expect(items.some((p) => p === system32 || p.endsWith('\\system32') || p.includes('powershell'))).toBe(true);
+  });
 });
 
 describe('project folders', () => {
@@ -318,10 +332,45 @@ describe('install the plugin', () => {
     await s.install({ agent: 'claude' });
     await settled(s);
     expect((await s.view()).last).toEqual({ what: 'claude', ok: false, text: 'It failed: no network' });
+    drive.mockResolvedValue({
+      ok: false,
+      skipped: false,
+      message: 'It failed',
+      steps: [
+        { command: 'a', ok: false, code: 1, output: 'first\nreal reason' },
+        { command: 'b', ok: false, code: 1, output: '   \r\n\t  ' },
+      ],
+    });
+    await s.install({ agent: 'claude' });
+    await settled(s);
+    expect((await s.view()).last).toEqual({ what: 'claude', ok: false, text: 'It failed: real reason' });
     drive.mockRejectedValue(new Error('x'.repeat(900)));
     await s.install({ agent: 'claude' });
     await settled(s);
     expect((await s.view()).last?.text).toHaveLength(600);
+  });
+  it.runIf(win)('a look gives an added folder in the spelling of the list', async () => {
+    const root = path.join(home, 'Spelling');
+    mkdirSync(path.join(root, 'shop', '.git'), { recursive: true });
+    const s = createSetup({ home, ownerRepo: () => true });
+    expect(s.addRepos({ paths: [path.join(root, 'shop')] }).status).toBe(200);
+    expect((await s.scan(root.toLowerCase())).body).toMatchObject({ repos: [path.join(root, 'shop')] });
+  });
+  it('looks again after a refused install, because the page had an old state, and starts no program for it', async () => {
+    states = { claude: 'current', agy: 'missing' };
+    programs.python = said('Python 3.13.17');
+    const s = make();
+    await s.view();
+    expect(gather).toHaveBeenCalledTimes(1);
+    expect((await s.install({ agent: 'unknown-agent' })).status).toBe(400);
+    expect((await s.install({ agent: 'claude' })).status).toBe(409);
+    expect((await s.installPython()).status).toBe(409);
+    expect(drive).not.toHaveBeenCalled();
+    const before = gather.mock.calls.length;
+    await s.view();
+    expect(gather).toHaveBeenCalledTimes(before + 1);
+    await s.view();
+    expect(gather).toHaveBeenCalledTimes(before + 1);
   });
   it('starts nothing when the audit line cannot be written', async () => {
     states = { claude: 'missing' };

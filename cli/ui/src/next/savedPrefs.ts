@@ -31,6 +31,8 @@ function baseBrowserPrefs(raw: unknown): BrowserPrefs {
   };
 }
 
+const isStartHash = (hash: string): boolean => hash === '' || hash === '#' || hash === '#/';
+
 /**
  * Seed browser storage from `/api/prefs` before the first render, capped at `capMs`.
  * Any non-200 answer, timeout or failure leaves storage untouched and never throws.
@@ -53,6 +55,9 @@ export async function seedPrefs(capMs = 500): Promise<void> {
   try {
     const prefs = await Promise.race([getPrefs(controller?.signal), timeout]);
     if (done || !prefs) return;
+    if (inApp() && prefs.setupDone === false && isStartHash(window.location.hash)) {
+      window.location.hash = '#/setup';
+    }
     const store = browserStore();
     const base = baseBrowserPrefs(readJson(PREFS_KEY, store));
     const next: BrowserPrefs = {

@@ -1,0 +1,194 @@
+.setup {
+  max-width: 50rem;
+  margin: 0.5rem auto 2rem;
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+  color-scheme: dark;
+  accent-color: var(--tests);
+}
+[data-theme='light'] .setup {
+  color-scheme: light;
+}
+.setup-head {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  min-width: 0;
+}
+.setup-head .cmark {
+  width: 3rem;
+  height: 3rem;
+  flex: none;
+}
+.setup-head > div {
+  min-width: 0;
+}
+.setup-head p {
+  margin-top: 0.25rem;
+}
+.setup-sec {
+  padding: 1rem 1.25rem;
+  min-width: 0;
+}
+.setup-sec h2 {
+  font-size: 1.125rem;
+  font-weight: 700;
+  margin-bottom: 0.5rem;
+}
+.setup-rows {
+  display: grid;
+  min-width: 0;
+}
+.setup-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.65rem 0;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+.setup-row:first-child {
+  border-top: 0;
+  padding-top: 0.2rem;
+}
+.setup-info {
+  flex: 1 1 13rem;
+  min-width: 0;
+  display: grid;
+  gap: 0.2rem;
+}
+.setup-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.65rem;
+  min-width: 0;
+}
+.setup-line b {
+  font-weight: 650;
+}
+.setup-info .note-line {
+  margin-top: 0.2rem;
+  overflow-wrap: anywhere;
+}
+.setup .b {
+  min-height: 2.5rem;
+  flex: none;
+}
+.setup-paths {
+  max-height: 12rem;
+  overflow-y: auto;
+  display: grid;
+  min-width: 0;
+  margin-bottom: 0.5rem;
+}
+.setup-paths li,
+.setup-path {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.setup-paths li {
+  padding: 0.35rem 0;
+  border-top: 1px solid var(--line);
+}
+.setup-paths li:first-child {
+  border-top: 0;
+}
+.setup-look {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: 0.65rem;
+  min-width: 0;
+}
+.setup-label {
+  font-weight: 650;
+}
+.setup-field {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  min-width: 0;
+}
+.setup-field input {
+  flex: 1 1 12rem;
+  min-width: 0;
+  min-height: 2.5rem;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--ink3);
+  border-radius: 7px;
+  background: var(--panel2);
+}
+.setup-field input::placeholder {
+  color: var(--ink3);
+  opacity: 1;
+}
+.setup-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  margin-top: 0.65rem;
+}
+.setup-found {
+  display: grid;
+  margin-top: 0.35rem;
+  min-width: 0;
+  max-height: 24rem;
+  overflow-y: auto;
+  /* room for the focus ring */
+  padding: 4px;
+  margin-inline: -4px;
+}
+.setup-check {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-height: 2.5rem;
+  padding: 0.35rem 0;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+  cursor: pointer;
+}
+.setup-check:first-child {
+  border-top: 0;
+}
+.setup-check input[type='checkbox'] {
+  width: 1.125rem;
+  height: 1.125rem;
+  flex: none;
+  cursor: pointer;
+}
+.setup-add {
+  margin-top: 0.75rem;
+}
+.setup-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+}
+@media (pointer: coarse), (max-width: 760px) {
+  .setup .b,
+  .setup .lk,
+  .setup-field input,
+  .setup-check {
+    min-height: 44px;
+  }
+}
+@media (max-width: 760px) {
+  .setup-sec {
+    padding: 0.9rem 1rem;
+  }
+}
+.setup .lk {
+  display: inline-flex;
+  align-items: center;
+}

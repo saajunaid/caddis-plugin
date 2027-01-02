@@ -5,8 +5,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test as base, type Page } from '@playwright/test';
 import { createNotes } from '../src/hub/notes';
-import { createPrefs } from '../src/hub/prefs';
+import { createPrefs, type SavedPrefs } from '../src/hub/prefs';
 import { startServer, type HubServer } from '../src/hub/server';
+import type { Setup } from '../src/hub/setup';
 
 export type FixtureName = 'full' | 'empty' | 'no-coordinator' | 'degraded';
 // A fixture is plain JSON. Tests change it in place before or after sign-in.
@@ -64,9 +65,21 @@ export function acceptAction(body: Record<string, unknown>, s: State): ActionRep
   return { status: 202, body: { schema: 1, request: { id, created_at: NOW } } };
 }
 
+export interface OpenHubOptions {
+  setup?: Setup;
+  prefs?: Partial<Omit<SavedPrefs, 'schema'>>;
+  waitForSetup?: boolean;
+}
+
 interface Fixtures {
   /** Start a hub on port 0 with a fixture state (optionally changed), sign in, and open the page. */
-  openHub: (name: FixtureName, tweak?: (s: State) => void, hash?: string, guideRepos?: string[]) => Promise<Hub>;
+  openHub: (
+    name: FixtureName,
+    tweak?: (s: State) => void,
+    hash?: string,
+    guideRepos?: string[],
+    opts?: OpenHubOptions,
+  ) => Promise<Hub>;
 }
 
 const KEY_HEADER = 'x-caddis-hub-key';
@@ -75,7 +88,7 @@ export const test = base.extend<Fixtures>({
   openHub: async ({ page }, use) => {
     const servers: HubServer[] = [];
     const noteDirs: string[] = [];
-    await use(async (name, tweak, hash = '', guideRepos) => {
+    await use(async (name, tweak, hash = '', guideRepos, opts) => {
       const state = loadFixture(name);
       tweak?.(state);
       const key = randomBytes(32).toString('hex');
@@ -88,11 +101,14 @@ export const test = base.extend<Fixtures>({
       noteDirs.push(noteDir);
       const notes = createNotes(path.join(noteDir, 'notes'));
       const hidden = createNotes(path.join(noteDir, 'hidden'));
+      const prefs = createPrefs(noteDir);
+      if (opts?.prefs) prefs.change(opts.prefs);
       const start = (port: number): Promise<HubServer> => startServer({
         port,
         notes,
         hidden,
-        prefs: createPrefs(noteDir),
+        prefs,
+        setup: opts?.setup,
         key,
         getState: () => state,
         // The real hub always has the repos for the written guides.
@@ -118,7 +134,11 @@ export const test = base.extend<Fixtures>({
       const { code, name: host } = (await res.json()) as { code: string; name: string };
       // /login answers 303 to `/#tab=<token>`, and the page captures the token.
       await page.goto(`http://${host}.localhost:${srv.port}/login?code=${code}`);
-      await expect(page.getByTestId('headline')).toBeVisible();
+      if (opts?.waitForSetup) {
+        await expect(page.getByRole('heading', { level: 1, name: 'Set up caddis' })).toBeVisible();
+      } else {
+        await expect(page.getByTestId('headline')).toBeVisible();
+      }
       if (hash) {
         await page.evaluate((h) => {
           window.location.hash = h;

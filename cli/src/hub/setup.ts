@@ -16,7 +16,7 @@ import { actionable, gather as gatherAll, type DriftState, type Report } from '.
 import { run as runProgram, type RunOptions, type RunResult } from '../util/exec.js';
 import { appendLine } from './append.js';
 import { utcSeconds } from './actions.js';
-import { addRepos, isOwnerRepo, readRegistry } from './config.js';
+import { addRepos, isOwnerRepo, normalizeRepoPath, readRegistry, repoKey } from './config.js';
 import { auditPath } from './paths.js';
 
 /** The normal Python of python.org. The value was measured on the file of 29 Dec 2026 (29,941,280 bytes). */
@@ -107,6 +107,8 @@ function only(body: unknown, key: string): unknown {
   return keys.length === 1 && keys[0] === key ? (body as Record<string, unknown>)[key] : undefined;
 }
 
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
 /**
  * The PATH of Windows as it is now, for the machine and the user. A running program keeps the PATH of its start.
  * Entries that only `current` has stay, at the end.
@@ -117,7 +119,12 @@ export async function freshPath(run: Run, current: string, platform: NodeJS.Plat
   const both = "[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')";
   const script = `[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(${both}))`;
   const answer = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 20_000 });
-  return answer.ok ? joinPath(entries(Buffer.from(answer.stdout, 'base64').toString('utf8')), entries(current)) : current;
+  const raw = answer.ok ? answer.stdout.trim() : '';
+  if (!raw || !BASE64_RE.test(raw)) return current;
+  const decoded = Buffer.from(raw, 'base64').toString('utf8');
+  if (decoded.includes('\uFFFD') || decoded.includes('\0') || !decoded.replace(/;/g, '').trim()) return current;
+  const fresh = entries(decoded);
+  return fresh.length > 0 ? joinPath(fresh, entries(current)) : current;
 }
 
 /** The Microsoft Store puts a false `python` on a clean Windows. It prints no version, so it is "not found". */
@@ -179,7 +186,7 @@ const message = (e: unknown): string => (e instanceof Error ? e.message : String
 /** One line for the page: what the adapter says, and the last line of the step that failed. */
 function resultText(result: DriveResult): string {
   // The last one: an adapter goes on after a marketplace refresh that failed.
-  const failed = result.ok ? undefined : result.steps.filter((s) => !s.ok && s.output).at(-1);
+  const failed = result.ok ? undefined : result.steps.filter((s) => !s.ok && s.output?.trim()).at(-1);
   return [result.message, failed?.output?.trim().split(/\r?\n/).at(-1)].filter(Boolean).join(': ');
 }
 
@@ -298,6 +305,12 @@ export function createSetup(opts: SetupOptions = {}): Setup {
     return { ok: true, text: '' };
   }
 
+  /** A folder that is added already, in the spelling of the list: Windows ignores small and capital letters. */
+  function known(repos: string[]): string[] {
+    const spelling = new Map(readRegistry(home).value.repos.map((r) => [repoKey(r.path), r.path]));
+    return repos.map((p) => spelling.get(repoKey(normalizeRepoPath(p))) ?? p);
+  }
+
   async function view(fresh = false): Promise<SetupView> {
     const before = ended;
     const { agents, tools } = await found(fresh);
@@ -315,7 +328,7 @@ export function createSetup(opts: SetupOptions = {}): Setup {
         for (const place of USUAL_PLACES) {
           const dir = path.join(userHome, ...place);
           const repos = await findRepos(dir, ownerRepo);
-          if (repos.length > 0) return { status: 200, body: { schema: 1, root: dir, repos } };
+          if (repos.length > 0) return { status: 200, body: { schema: 1, root: dir, repos: known(repos) } };
         }
         return { status: 200, body: { schema: 1, root: null, repos: [] } };
       }
@@ -323,7 +336,7 @@ export function createSetup(opts: SetupOptions = {}): Setup {
       if (!dir) return refuse(400, 'bad_path');
       const isDir = await stat(dir).then((s) => s.isDirectory(), () => false);
       if (!isDir) return refuse(400, 'not_a_folder');
-      return { status: 200, body: { schema: 1, root: dir, repos: await findRepos(dir, ownerRepo) } };
+      return { status: 200, body: { schema: 1, root: dir, repos: known(await findRepos(dir, ownerRepo)) } };
     },
 
     addRepos(body) {

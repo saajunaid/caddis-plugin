@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { href } from './href';
 
 /** Hash routes. A drawer (`stage`, `blocked`, `changes`, `hidden`) opens over Today, so its page is `today`. */
-export type Page = 'today' | 'item' | 'plans' | 'plan' | 'notes' | 'learn';
+export type Page = 'today' | 'item' | 'plans' | 'plan' | 'notes' | 'learn' | 'setup';
 export type Drawer = 'stage' | 'blocked' | 'changes' | 'hidden';
 export interface Route {
   page: Page;
@@ -11,7 +11,7 @@ export interface Route {
   args: string[];
 }
 
-const PAGES: readonly string[] = ['today', 'item', 'plans', 'plan', 'notes', 'learn'];
+const PAGES: readonly string[] = ['today', 'item', 'plans', 'plan', 'notes', 'learn', 'setup'];
 const DRAWERS: readonly string[] = ['stage', 'blocked', 'changes', 'hidden'];
 
 /** The guide that holds an anchor of the guide data (`g-<kind>-<name>`). */
